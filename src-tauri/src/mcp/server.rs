@@ -569,7 +569,7 @@ pub fn builtin_tool_definitions() -> Vec<Value> {
                     "account_label": { "type": "string", "description": "Optional @handle or role tag e.g. '@creator', 'Brand', 'Agency'" },
                     "url": { "type": "string", "description": "Optional start URL (auto-filled for known platforms)" },
                     "color": { "type": "string", "description": "Optional hex badge color" },
-                    "auto_sleep_mins": { "type": "integer", "description": "Optional idle auto-hibernate timeout (1-240 mins)" }
+                    "auto_sleep_mins": { "type": "integer", "description": "Optional idle auto-hibernate timeout (0 = Keep Alive / never sleep, or 1-240 mins)" }
                 },
                 "required": ["action"]
             }

@@ -77,7 +77,7 @@ impl Database {
         } else {
             format!("https://{}", input.url.trim())
         };
-        let sleep_mins = input.auto_sleep_mins.unwrap_or(15).clamp(1, 240);
+        let sleep_mins = input.auto_sleep_mins.unwrap_or(15).clamp(0, 240);
         let account_label = input
             .account_label
             .as_deref()
@@ -144,7 +144,7 @@ impl Database {
             .unwrap_or(existing.color);
         let auto_sleep_mins = input
             .auto_sleep_mins
-            .map(|m| m.clamp(1, 240))
+            .map(|m| m.clamp(0, 240))
             .unwrap_or(existing.auto_sleep_mins);
         let is_pinned = input.is_pinned.unwrap_or(existing.is_pinned);
 
@@ -199,7 +199,7 @@ impl Database {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         conn.execute(
             "UPDATE social_accounts SET auto_sleep_mins = ?2 WHERE id = ?1",
-            params![id, mins.clamp(1, 240)],
+            params![id, mins.clamp(0, 240)],
         )
         .map_err(|e| e.to_string())?;
         Ok(())
@@ -292,6 +292,11 @@ mod multi_account_tests {
         assert_eq!(updated.account_label, "@darwin_creator");
         assert_eq!(updated.color, "#A855F7");
         assert_eq!(updated.auto_sleep_mins, 45);
+
+        // Verify Keep Alive (0 = Never auto-sleep) persists without clamping up to 1
+        db.set_social_sleep_mins(&a1.id, 0).expect("set keep alive");
+        let keep_alive = db.get_social_account(&a1.id).expect("read").expect("exists");
+        assert_eq!(keep_alive.auto_sleep_mins, 0);
         assert_eq!(updated.profile_dir_key, a1.profile_dir_key);
 
         let all_tiktok: Vec<_> = db

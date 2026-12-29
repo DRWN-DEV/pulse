@@ -1,6 +1,7 @@
 use crate::models::SystemMetrics;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -9,9 +10,15 @@ use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 
 const KEYRING_SERVICE: &str = "com.pulse.command";
 const KEYRING_AI_KEY: &str = "ai_api_key";
+const MIN_PROCESS_REFRESH_INTERVAL: Duration = Duration::from_millis(2000);
+
+struct TelemetryInner {
+    sys: System,
+    last_proc_refresh: Option<Instant>,
+}
 
 pub struct TelemetryState {
-    sys: Mutex<System>,
+    inner: Mutex<TelemetryInner>,
     logical_cpus: f32,
     started_at: Instant,
 }
@@ -22,35 +29,82 @@ impl Default for TelemetryState {
     }
 }
 
+fn collect_descendant_pids(sys: &System, root: Pid, skip: Option<Pid>) -> Vec<Pid> {
+    let mut children_map: HashMap<Pid, Vec<Pid>> = HashMap::new();
+    for (pid, proc) in sys.processes() {
+        if Some(*pid) == skip {
+            continue;
+        }
+        if let Some(parent) = proc.parent() {
+            children_map.entry(parent).or_default().push(*pid);
+        }
+    }
+    let mut visited = HashSet::new();
+    visited.insert(root);
+    let mut queue: VecDeque<(Pid, u8)> = VecDeque::new();
+    queue.push_back((root, 0));
+    let mut descendants = Vec::new();
+    // Up to 3 generations (pulse -> msedgewebview2 browser -> renderer/gpu)
+    while let Some((curr, depth)) = queue.pop_front() {
+        if depth >= 3 {
+            continue;
+        }
+        if let Some(kids) = children_map.get(&curr) {
+            for &kid in kids {
+                if visited.insert(kid) {
+                    descendants.push(kid);
+                    queue.push_back((kid, depth + 1));
+                }
+            }
+        }
+    }
+    descendants
+}
+
 impl TelemetryState {
     pub fn new() -> Self {
-        let mut sys = System::new().expect("Failed initializing sysinfo::System");
-        let kind = ProcessRefreshKind::nothing().with_memory().with_cpu();
-        sys.refresh_processes_specifics(ProcessesToUpdate::All, true, kind);
-        sys.refresh_cpu_usage();
-        sys.refresh_memory();
+        // Defer the initial OS process-table scan until the first off-thread telemetry poll
+        // so cold startup remains instant.
+        let sys = System::new().expect("Failed initializing sysinfo::System");
         let logical_cpus = std::thread::available_parallelism()
             .map(|n| n.get() as f32)
             .unwrap_or(1.0)
             .max(1.0);
         Self {
-            sys: Mutex::new(sys),
+            inner: Mutex::new(TelemetryInner {
+                sys,
+                last_proc_refresh: None,
+            }),
             logical_cpus,
             started_at: Instant::now(),
         }
     }
 
-    /// Fast combined PC System + Pulse + llama-server process metrics snapshot (~5ms).
+    fn refresh_processes_throttled(inner: &mut TelemetryInner) {
+        let should_refresh = inner
+            .last_proc_refresh
+            .is_none_or(|ts| ts.elapsed() >= MIN_PROCESS_REFRESH_INTERVAL);
+        if should_refresh {
+            // Lightweight targeted refresh: only memory + CPU (skips exe/cmd/env/disk scans)
+            let kind = ProcessRefreshKind::nothing().with_memory().with_cpu();
+            inner
+                .sys
+                .refresh_processes_specifics(ProcessesToUpdate::All, true, kind);
+            inner.last_proc_refresh = Some(Instant::now());
+        }
+    }
+
+    /// Fast combined PC System + Pulse + llama-server process metrics snapshot (~3-5ms).
     /// Returns: (sys_cpu_pct, sys_ram_used_gb, sys_ram_total_gb, sys_ram_pct, pulse_ram_mb, webview_ram_mb, llama_ram_mb, llama_cpu_pct)
     pub fn pc_and_llama_stats(&self, llama_pid: Option<u32>) -> (f32, f64, f64, f32, f64, f64, f64, f32) {
-        let mut sys = match self.sys.lock() {
+        let mut inner = match self.inner.lock() {
             Ok(g) => g,
             Err(p) => p.into_inner(),
         };
-        sys.refresh_cpu_usage();
-        sys.refresh_memory();
-        let kind = ProcessRefreshKind::nothing().with_memory().with_cpu();
-        sys.refresh_processes_specifics(ProcessesToUpdate::All, true, kind);
+        inner.sys.refresh_cpu_usage();
+        inner.sys.refresh_memory();
+        Self::refresh_processes_throttled(&mut inner);
+        let sys = &inner.sys;
 
         let sys_cpu_pct = (sys.global_cpu_usage().clamp(0.0, 100.0) * 10.0).round() / 10.0;
         let total_mem = sys.total_memory().max(1) as f64;
@@ -72,32 +126,8 @@ impl TelemetryState {
             }
         }
 
-        let mut owned_pids = std::collections::HashSet::new();
-        owned_pids.insert(my_pid);
-        for _ in 0..3 {
-            let mut added = Vec::new();
-            for (pid, proc) in sys.processes() {
-                if Some(*pid) == llama_pid_obj {
-                    continue;
-                }
-                if let Some(parent) = proc.parent() {
-                    if owned_pids.contains(&parent) && !owned_pids.contains(pid) {
-                        added.push(*pid);
-                    }
-                }
-            }
-            if added.is_empty() {
-                break;
-            }
-            for p in added {
-                owned_pids.insert(p);
-            }
-        }
         let mut webview_ram_bytes = 0u64;
-        for pid in owned_pids {
-            if pid == my_pid {
-                continue;
-            }
+        for pid in collect_descendant_pids(sys, my_pid, llama_pid_obj) {
             if let Some(proc) = sys.process(pid) {
                 webview_ram_bytes = webview_ram_bytes.saturating_add(proc.memory());
             }
@@ -126,13 +156,12 @@ impl TelemetryState {
         sleeping_webviews: usize,
         connected_mcp_servers: usize,
     ) -> SystemMetrics {
-        let mut sys = match self.sys.lock() {
+        let mut inner = match self.inner.lock() {
             Ok(g) => g,
             Err(p) => p.into_inner(),
         };
-        // Lightweight targeted refresh: only memory + CPU (skips exe/cmd/env/disk scans on 300+ OS procs)
-        let kind = ProcessRefreshKind::nothing().with_memory().with_cpu();
-        sys.refresh_processes_specifics(ProcessesToUpdate::All, true, kind);
+        Self::refresh_processes_throttled(&mut inner);
+        let sys = &inner.sys;
 
         let my_pid = Pid::from_u32(std::process::id());
         let mut app_ram_bytes = 0u64;
@@ -144,31 +173,7 @@ impl TelemetryState {
             cpu_percent = proc.cpu_usage();
         }
 
-        // Account for direct/descendant WebView2 processes owned by Pulse
-        let mut owned_pids = std::collections::HashSet::new();
-        owned_pids.insert(my_pid);
-        // Up to 3 generations (pulse -> msedgewebview2 browser -> renderer/gpu)
-        for _ in 0..3 {
-            let mut added = Vec::new();
-            for (pid, proc) in sys.processes() {
-                if let Some(parent) = proc.parent() {
-                    if owned_pids.contains(&parent) && !owned_pids.contains(pid) {
-                        added.push(*pid);
-                    }
-                }
-            }
-            if added.is_empty() {
-                break;
-            }
-            for p in added {
-                owned_pids.insert(p);
-            }
-        }
-
-        for pid in owned_pids {
-            if pid == my_pid {
-                continue;
-            }
+        for pid in collect_descendant_pids(sys, my_pid, None) {
             if let Some(proc) = sys.process(pid) {
                 webview_ram_bytes = webview_ram_bytes.saturating_add(proc.memory());
                 cpu_percent += proc.cpu_usage();

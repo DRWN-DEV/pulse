@@ -5,11 +5,10 @@ use chrono::{DateTime, Utc};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use tauri::webview::WebviewBuilder;
+use tauri::webview::{NewWindowResponse, WebviewBuilder};
 use tauri::{AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, Webview, WebviewUrl};
 use url::Url;
 
-const DESKTOP_CHROME_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36";
 const MOBILE_IPHONE_UA: &str = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_3 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.3 Mobile/15E148 Safari/604.1";
 /// Maximum number of social WebView2 renderers kept warm in RAM simultaneously.
 /// Supports instant zero-reload switching across multiple accounts on the same or different platforms;
@@ -25,6 +24,7 @@ struct LoadedSocialWebview {
     feed_blocker: bool,
     zoom_level: f64,
     user_agent_mode: String,
+    keep_alive: bool,
     visible: bool,
 }
 
@@ -66,6 +66,31 @@ impl SocialManager {
         let active = self.inner.lock().map(|g| g.loaded.len()).unwrap_or(0);
         let sleeping = total_accounts.saturating_sub(active);
         (active, sleeping)
+    }
+
+    pub fn enrich_account(&self, mut acc: SocialAccount) -> SocialAccount {
+        let guard = match self.inner.lock() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
+        if let Some(info) = guard.loaded.get(&acc.id) {
+            acc.current_url = info.current_url.clone();
+            acc.last_active_at = Some(info.last_active_at.to_rfc3339());
+            acc.muted = info.muted;
+            acc.feed_blocker = info.feed_blocker;
+            acc.zoom_level = info.zoom_level;
+            acc.user_agent_mode = info.user_agent_mode.clone();
+            acc.runtime_state = if guard.active_id.as_deref() == Some(&acc.id)
+                && !guard.focus_shield
+            {
+                "active".to_string()
+            } else {
+                "background".to_string()
+            };
+        } else {
+            acc.runtime_state = "sleeping".to_string();
+        }
+        acc
     }
 
     pub fn enrich_accounts(&self, accounts: Vec<SocialAccount>) -> Vec<SocialAccount> {
@@ -160,11 +185,7 @@ impl SocialManager {
 
         if focus_shield {
             let _ = app.emit("pulse://social-state-changed", ());
-            return Ok(self
-                .enrich_accounts(vec![account])
-                .into_iter()
-                .next()
-                .unwrap());
+            return Ok(self.enrich_account(account));
         }
 
         let label = webview_label_for(account_id);
@@ -194,15 +215,12 @@ impl SocialManager {
                 if let Ok(mut rt) = self.inner.lock() {
                     if let Some(info) = rt.loaded.get_mut(account_id) {
                         info.last_active_at = Utc::now();
+                        info.keep_alive = account.auto_sleep_mins == 0;
                         info.visible = still_active && !overlay_paused;
                     }
                 }
                 let _ = app.emit("pulse://social-state-changed", ());
-                return Ok(self
-                    .enrich_accounts(vec![account])
-                    .into_iter()
-                    .next()
-                    .unwrap());
+                return Ok(self.enrich_account(account));
             } else if let Ok(mut rt) = self.inner.lock() {
                 rt.loaded.remove(account_id);
             }
@@ -225,23 +243,28 @@ impl SocialManager {
             .map_err(|e| format!("Invalid URL `{target_url_str}`: {e}"))?;
 
         let profile_dir = self.profile_dir_for(app, &account.profile_dir_key)?;
-        let ua = if account.user_agent_mode == "mobile" {
-            MOBILE_IPHONE_UA
-        } else {
-            DESKTOP_CHROME_UA
-        };
-
         let app_nav = app.clone();
         let db_nav = db.clone();
         let mgr_nav = self.clone();
         let acc_id_nav = account_id.to_string();
         let platform_init = account.platform.clone();
-        let init_blocker_js = build_feed_blocker_script(&platform_init, account.feed_blocker);
+        let init_script = build_social_init_script(&platform_init, account.feed_blocker);
 
-        let builder = WebviewBuilder::new(&label, WebviewUrl::External(parsed_url))
+        // Desktop mode deliberately uses WebView2's authentic Evergreen Chromium User-Agent so
+        // `User-Agent` and `Sec-CH-UA` Client Hints always stay 100% consistent for Google OAuth,
+        // TikTok, Instagram, X, and Telegram. Only override UA when the user explicitly selects Mobile.
+        let mut builder = WebviewBuilder::new(&label, WebviewUrl::External(parsed_url))
             .data_directory(profile_dir)
-            .user_agent(ua)
-            .initialization_script(&init_blocker_js)
+            .initialization_script(&init_script)
+            .on_new_window(|url, _features| {
+                // Allow OAuth sign-in popups (Google, Apple, Facebook, X, etc.) and about:blank
+                // popups inside the same isolated WebView2 profile with `window.opener` intact.
+                if is_allowed_popup_url(&url) {
+                    NewWindowResponse::Allow
+                } else {
+                    NewWindowResponse::Deny
+                }
+            })
             .on_navigation(move |nav_url| {
                 let url_s = nav_url.to_string();
                 if url_s.starts_with("http://") || url_s.starts_with("https://") {
@@ -259,6 +282,9 @@ impl SocialManager {
                 }
                 true
             });
+        if account.user_agent_mode == "mobile" {
+            builder = builder.user_agent(MOBILE_IPHONE_UA);
+        }
 
         // Bail out before spawning a new WebView2 if the user already navigated away
         let still_wanted = self
@@ -273,11 +299,7 @@ impl SocialManager {
             .unwrap_or(false);
         if !still_wanted {
             let _ = app.emit("pulse://social-state-changed", ());
-            return Ok(self
-                .enrich_accounts(vec![account])
-                .into_iter()
-                .next()
-                .unwrap());
+            return Ok(self.enrich_account(account));
         }
 
         let wv = window
@@ -310,6 +332,7 @@ impl SocialManager {
                     feed_blocker: account.feed_blocker,
                     zoom_level: account.zoom_level,
                     user_agent_mode: account.user_agent_mode.clone(),
+                    keep_alive: account.auto_sleep_mins == 0,
                     visible: valid,
                 },
             );
@@ -325,11 +348,7 @@ impl SocialManager {
         }
 
         let _ = app.emit("pulse://social-state-changed", ());
-        Ok(self
-            .enrich_accounts(vec![account])
-            .into_iter()
-            .next()
-            .unwrap())
+        Ok(self.enrich_account(account))
     }
 
     fn evict_excess_warm_webviews(&self, app: &AppHandle, keep_id: &str, max_others: usize) {
@@ -341,7 +360,7 @@ impl SocialManager {
             let mut candidates: Vec<(String, DateTime<Utc>, String)> = rt
                 .loaded
                 .iter()
-                .filter(|(k, _)| k.as_str() != keep_id)
+                .filter(|(k, v)| k.as_str() != keep_id && !v.keep_alive)
                 .map(|(k, v)| (k.clone(), v.last_active_at, v.label.clone()))
                 .collect();
             if candidates.len() <= max_others {
@@ -584,15 +603,25 @@ impl SocialManager {
             let rt = self.inner.lock().map_err(|e| e.to_string())?;
             rt.last_bounds.clone()
         };
-        // Recreate webview cleanly with the new UA while preserving its isolated persistent profile
+        // Recreate webview cleanly with the new UA while preserving its isolated persistent profile.
+        // Give WebView2 a brief settle window so LevelDB/Cookie file locks flush & release cleanly.
         let _ = self.sleep_account(app, account_id);
+        std::thread::sleep(std::time::Duration::from_millis(180));
         if let Some(b) = bounds {
             self.activate(app, db, account_id, b)
         } else {
             let acc = db
                 .get_social_account(account_id)?
                 .ok_or_else(|| "Account not found".to_string())?;
-            Ok(self.enrich_accounts(vec![acc]).into_iter().next().unwrap())
+            Ok(self.enrich_account(acc))
+        }
+    }
+
+    pub fn sync_keep_alive(&self, account_id: &str, auto_sleep_mins: i64) {
+        if let Ok(mut rt) = self.inner.lock() {
+            if let Some(info) = rt.loaded.get_mut(account_id) {
+                info.keep_alive = auto_sleep_mins == 0;
+            }
         }
     }
 
@@ -674,6 +703,52 @@ impl SocialManager {
         count
     }
 
+    /// Hibernates standard social accounts when minimizing to tray, while keeping any user-pinned
+    /// `Keep Alive` accounts (`auto_sleep_mins == 0`, e.g. Telegram) quietly suspended in background.
+    pub fn sleep_for_tray(&self, app: &AppHandle) -> usize {
+        let (to_close, to_suspend): (Vec<String>, Vec<String>) = {
+            let mut rt = match self.inner.lock() {
+                Ok(g) => g,
+                Err(p) => p.into_inner(),
+            };
+            rt.active_id = None;
+            rt.epoch = rt.epoch.wrapping_add(1);
+            let mut close_ids = Vec::new();
+            let mut suspend_labels = Vec::new();
+            for (id, info) in rt.loaded.iter_mut() {
+                info.visible = false;
+                if info.keep_alive {
+                    suspend_labels.push(info.label.clone());
+                } else {
+                    close_ids.push((id.clone(), info.label.clone()));
+                }
+            }
+            let close_labels: Vec<String> = close_ids
+                .into_iter()
+                .map(|(id, lbl)| {
+                    rt.loaded.remove(&id);
+                    lbl
+                })
+                .collect();
+            (close_labels, suspend_labels)
+        };
+
+        for lbl in &to_suspend {
+            if let Some(wv) = app.get_webview(lbl) {
+                suspend_background_webview(&wv);
+            }
+        }
+        let count = to_close.len();
+        for lbl in to_close {
+            if let Some(wv) = app.get_webview(&lbl) {
+                suspend_background_webview(&wv);
+                let _ = wv.close();
+            }
+        }
+        let _ = app.emit("pulse://social-state-changed", ());
+        count
+    }
+
     pub fn navigate_action(
         &self,
         app: &AppHandle,
@@ -710,9 +785,14 @@ impl SocialManager {
             .ok_or_else(|| format!("Social account not found: {account_id}"))?;
         let _ = self.sleep_account(app, account_id);
         let profile_dir = self.profile_dir_for(app, &account.profile_dir_key)?;
-        std::thread::sleep(std::time::Duration::from_millis(250));
-        if profile_dir.exists() {
-            let _ = std::fs::remove_dir_all(&profile_dir);
+        for attempt in 0..3 {
+            std::thread::sleep(std::time::Duration::from_millis(180 + attempt * 120));
+            if !profile_dir.exists() {
+                break;
+            }
+            if std::fs::remove_dir_all(&profile_dir).is_ok() {
+                break;
+            }
         }
         let _ = db.update_social_current_url(account_id, &account.url);
         Ok(())
@@ -730,7 +810,7 @@ impl SocialManager {
                 };
                 let sleep_map: HashMap<String, i64> = accounts
                     .into_iter()
-                    .map(|a| (a.id, a.auto_sleep_mins.max(1)))
+                    .map(|a| (a.id, a.auto_sleep_mins.max(0)))
                     .collect();
 
                 let now = Utc::now();
@@ -744,10 +824,13 @@ impl SocialManager {
                         .filter(|(id, info)| {
                             let is_active =
                                 rt.active_id.as_deref() == Some(id.as_str()) && !rt.focus_shield;
-                            if is_active {
+                            if is_active || info.keep_alive {
                                 return false;
                             }
                             let timeout_mins = *sleep_map.get(*id).unwrap_or(&15);
+                            if timeout_mins == 0 {
+                                return false;
+                            }
                             (now - info.last_active_at).num_minutes() >= timeout_mins
                         })
                         .map(|(id, _)| id.clone())
@@ -760,6 +843,33 @@ impl SocialManager {
             }
         });
     }
+}
+
+fn is_allowed_popup_url(url: &Url) -> bool {
+    matches!(url.scheme(), "https" | "http" | "about")
+}
+
+/// Combined initialization script for every Social WebView2:
+/// 1) Requests Chromium Persistent Storage (`navigator.storage.persist()`) so IndexedDB /
+///    localStorage session keys (e.g. Telegram Web MTProto auth keys) are never evicted under
+///    disk pressure.
+/// 2) Applies per-platform Distraction-Free Feed Blocker CSS when enabled.
+fn build_social_init_script(platform: &str, feed_blocker_enabled: bool) -> String {
+    let persist_js = r#"
+        (() => {
+            try {
+                if (navigator.storage && typeof navigator.storage.persist === 'function') {
+                    navigator.storage.persisted().then((already) => {
+                        if (!already) {
+                            navigator.storage.persist().catch(() => {});
+                        }
+                    }).catch(() => {});
+                }
+            } catch (_) {}
+        })();
+    "#;
+    let blocker_js = build_feed_blocker_script(platform, feed_blocker_enabled);
+    format!("{persist_js}\n{blocker_js}")
 }
 
 fn webview_label_for(account_id: &str) -> String {
@@ -887,4 +997,33 @@ fn apply_native_mute(wv: &Webview, muted: bool) {
         "try {{ document.querySelectorAll('video,audio').forEach(el => {{ el.muted = {muted}; }}); }} catch(_) {{}}"
     );
     let _ = wv.eval(&js);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn allows_oauth_and_blank_popups_while_blocking_unsafe_schemes() {
+        let google = Url::parse("https://accounts.google.com/o/oauth2/v2/auth?client_id=tiktok").unwrap();
+        let blank = Url::parse("about:blank").unwrap();
+        let http = Url::parse("http://localhost:8080/callback").unwrap();
+        let js = Url::parse("javascript:alert(1)").unwrap();
+        let file = Url::parse("file:///C:/Windows/System32").unwrap();
+        let data = Url::parse("data:text/html,<h1>x</h1>").unwrap();
+
+        assert!(is_allowed_popup_url(&google));
+        assert!(is_allowed_popup_url(&blank));
+        assert!(is_allowed_popup_url(&http));
+        assert!(!is_allowed_popup_url(&js));
+        assert!(!is_allowed_popup_url(&file));
+        assert!(!is_allowed_popup_url(&data));
+    }
+
+    #[test]
+    fn social_init_script_requests_persistent_storage_for_telegram_and_others() {
+        let script = build_social_init_script("telegram", false);
+        assert!(script.contains("navigator.storage.persist"));
+        assert!(script.contains("pulse-feed-blocker-style"));
+    }
 }

@@ -1,5 +1,6 @@
 use crate::llm::LocalLlmManager;
 use crate::models::{AppUpdateInfo, AppUpdateProgressEvent};
+use crate::social::SocialManager;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -135,11 +136,12 @@ impl UpdaterManager {
     }
 
     /// Downloads, cryptographically verifies (Ed25519), installs the pending update,
-    /// cleanly stops background AI servers, and restarts Pulse.
+    /// cleanly stops background AI servers & flushes Social WebView2 profiles, and restarts Pulse.
     pub async fn install_pending(
         &self,
         app: &AppHandle,
         llm: &LocalLlmManager,
+        social: &SocialManager,
     ) -> Result<(), String> {
         if self
             .installing
@@ -207,6 +209,7 @@ impl UpdaterManager {
 
         let app_finish = app.clone();
         let llm_finish = llm.clone();
+        let social_finish = social.clone();
         let ver_finish = target_ver.clone();
 
         let result = update
@@ -266,8 +269,11 @@ impl UpdaterManager {
                             ),
                         },
                     );
-                    // Cleanly stop local GPU LLM server so installer replaces files without locks.
+                    // Cleanly stop local GPU LLM server & close Social WebView2s so cookies/IndexedDB
+                    // flush cleanly to disk before the installer replaces files and restarts Pulse.
                     llm_finish.stop_server();
+                    let _ = social_finish.sleep_all(&app_finish);
+                    std::thread::sleep(Duration::from_millis(180));
                 },
             )
             .await;

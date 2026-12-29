@@ -68,6 +68,8 @@ export const SocialViewport: React.FC = () => {
   const dockRef = useRef<HTMLDivElement>(null);
   const activatedIdRef = useRef<string | null>(null);
   const activatingRef = useRef(false);
+  const lastSyncedBoundsRef = useRef<string | null>(null);
+  const resizeRafRef = useRef<number | null>(null);
   const sectionRef = useRef(section);
   sectionRef.current = section;
   const mountedRef = useRef(true);
@@ -116,6 +118,7 @@ export const SocialViewport: React.FC = () => {
         if (activate) {
           if (activatingRef.current) return;
           activatingRef.current = true;
+          lastSyncedBoundsRef.current = null;
           setDockStatus("docking");
           setDockError(null);
           await api.activateSocial(account.id, bounds);
@@ -124,6 +127,7 @@ export const SocialViewport: React.FC = () => {
             return;
           }
           activatedIdRef.current = account.id;
+          lastSyncedBoundsRef.current = `${bounds.x},${bounds.y},${bounds.width},${bounds.height}`;
           setDockStatus("ready");
           await refreshSocial();
         } else {
@@ -132,6 +136,9 @@ export const SocialViewport: React.FC = () => {
             void measureAndSync(true);
             return;
           }
+          const boundsKey = `${bounds.x},${bounds.y},${bounds.width},${bounds.height}`;
+          if (lastSyncedBoundsRef.current === boundsKey) return;
+          lastSyncedBoundsRef.current = boundsKey;
           await api.syncSocialBounds(bounds);
         }
       } catch (e) {
@@ -152,11 +159,13 @@ export const SocialViewport: React.FC = () => {
   useEffect(() => {
     if (section !== "social") {
       activatedIdRef.current = null;
+      lastSyncedBoundsRef.current = null;
       void api.hideAllSocial(true);
       return;
     }
     if (!account) return;
     activatedIdRef.current = null;
+    lastSyncedBoundsRef.current = null;
     if (focusShield || manuallySleptId === account.id) {
       void api.hideAllSocial(false);
       return;
@@ -180,31 +189,28 @@ export const SocialViewport: React.FC = () => {
     if (section !== "social") return;
     const el = dockRef.current;
     if (!el) return;
-    const ro = new ResizeObserver(() => {
-      if (mountedRef.current && sectionRef.current === "social") {
-        void measureAndSync(false);
-      }
-    });
-    ro.observe(el);
-    const onResize = () => {
-      if (mountedRef.current && sectionRef.current === "social") {
-        void measureAndSync(false);
-      }
+    const scheduleBoundsSync = () => {
+      if (!mountedRef.current || sectionRef.current !== "social") return;
+      if (resizeRafRef.current !== null) return;
+      resizeRafRef.current = window.requestAnimationFrame(() => {
+        resizeRafRef.current = null;
+        if (mountedRef.current && sectionRef.current === "social") {
+          void measureAndSync(false);
+        }
+      });
     };
-    window.addEventListener("resize", onResize);
-    const transTimer = window.setTimeout(() => {
-      if (mountedRef.current && sectionRef.current === "social") {
-        void measureAndSync(false);
-      }
-    }, 260);
-    const settleTimer = window.setTimeout(() => {
-      if (mountedRef.current && sectionRef.current === "social") {
-        void measureAndSync(false);
-      }
-    }, 360);
+    const ro = new ResizeObserver(scheduleBoundsSync);
+    ro.observe(el);
+    window.addEventListener("resize", scheduleBoundsSync);
+    const transTimer = window.setTimeout(scheduleBoundsSync, 260);
+    const settleTimer = window.setTimeout(scheduleBoundsSync, 360);
     return () => {
       ro.disconnect();
-      window.removeEventListener("resize", onResize);
+      window.removeEventListener("resize", scheduleBoundsSync);
+      if (resizeRafRef.current !== null) {
+        window.cancelAnimationFrame(resizeRafRef.current);
+        resizeRafRef.current = null;
+      }
       window.clearTimeout(transTimer);
       window.clearTimeout(settleTimer);
     };
@@ -251,14 +257,14 @@ export const SocialViewport: React.FC = () => {
     <div className="h-full flex flex-col overflow-hidden">
       {/* Multi-Account Isolated Profile Switcher Strip */}
       <div
-        className="h-9 shrink-0 px-2.5 border-b flex items-center gap-1.5 overflow-x-auto"
+        className="h-9 shrink-0 px-2.5 border-b flex items-center gap-2 min-w-0 overflow-hidden"
         style={{
           backgroundColor: "var(--bg-rail)",
           borderColor: "var(--border-subtle)",
         }}
       >
         <span
-          className="text-[10px] font-mono uppercase tracking-wider flex items-center gap-1 shrink-0 mr-1"
+          className="text-[10px] font-mono uppercase tracking-wider flex items-center gap-1 shrink-0"
           style={{ color: "var(--text-muted)" }}
         >
           <Users className="w-3 h-3" />
@@ -267,7 +273,7 @@ export const SocialViewport: React.FC = () => {
             : "Account"}
         </span>
 
-        <div className="flex items-center gap-1 min-w-0">
+        <div className="flex-1 flex items-center gap-1 min-w-0 overflow-x-auto no-scrollbar">
           {platformSiblings.map((sib, idx) => {
             const isCurrent = sib.id === account.id;
             const dotColor =
@@ -347,24 +353,24 @@ export const SocialViewport: React.FC = () => {
           </button>
         </div>
 
-        <div className="ml-auto flex items-center gap-1.5 shrink-0">
+        <div className="flex items-center gap-1.5 shrink-0 pl-1">
           <span
-            className="hidden lg:inline-flex items-center gap-1 text-[10px] font-mono px-2 py-0.5 rounded-md"
+            className="hidden xl:inline-flex items-center gap-1 text-[10px] font-mono px-2 py-0.5 rounded-md max-w-[155px] truncate"
             style={{
               backgroundColor: "var(--bg-canvas)",
               color: "var(--text-muted)",
             }}
-            title={`Cookies, cache & localStorage are isolated inside social_profiles/${account.profile_dir_key}`}
+            title={`Cookies, cache & localStorage are isolated inside social_profiles/${account.profile_dir_key}${account.auto_sleep_mins === 0 ? " · Keep Alive ON" : ""}`}
           >
-            <ShieldCheck className="w-3 h-3 text-emerald-400" />
-            {account.profile_dir_key}
+            <ShieldCheck className="w-3 h-3 text-emerald-400 shrink-0" />
+            <span className="truncate">{account.profile_dir_key}</span>
           </span>
           <button
             type="button"
             onClick={() => openEditSocialModal(account)}
-            className="flex items-center gap-1 px-2 py-1 rounded-lg border text-[10.5px] cursor-pointer hover:bg-white/10 transition-colors"
+            className="flex items-center gap-1 px-2 py-1 rounded-lg border text-[10.5px] cursor-pointer hover:bg-white/10 transition-colors shrink-0"
             style={{ borderColor: "var(--border-subtle)", color: "var(--text-secondary)" }}
-            title="Edit account name, @handle, badge color, or sleep timeout"
+            title="Edit account name, @handle, badge color, or Keep Alive / sleep timeout"
           >
             <Pencil className="w-3 h-3" />
             <span className="hidden md:inline">Edit</span>
@@ -374,7 +380,7 @@ export const SocialViewport: React.FC = () => {
 
       {/* Native Social Quick Navigation + Creator Controls Bar */}
       <div
-        className="h-11 shrink-0 px-2.5 border-b flex items-center gap-1.5 overflow-x-auto"
+        className="h-11 shrink-0 px-2.5 border-b flex items-center gap-1.5 min-w-0 overflow-x-auto"
         style={{
           backgroundColor: "var(--bg-surface)",
           borderColor: "var(--border-subtle)",
@@ -409,9 +415,9 @@ export const SocialViewport: React.FC = () => {
         </div>
 
         {/* Profile Pill + Editable URL Bar */}
-        <form onSubmit={handleNavSubmit} className="flex-1 flex items-center gap-1.5 min-w-[160px]">
+        <form onSubmit={handleNavSubmit} className="flex-1 flex items-center gap-1.5 min-w-[110px]">
           <span
-            className="px-2 py-0.5 rounded-md text-[10.5px] font-semibold shrink-0 hidden sm:inline-flex items-center gap-1.5"
+            className="px-2 py-0.5 rounded-md text-[10.5px] font-semibold shrink-0 hidden 2xl:inline-flex items-center gap-1.5"
             style={{
               backgroundColor: `${account.color}24`,
               color: account.color === "#E4E4E7" ? "var(--text-primary)" : account.color,

@@ -555,8 +555,34 @@ export const PulseProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         api.listSocialAccounts(),
         api.getFocusShield(),
       ]);
-      setSocialAccounts(accounts);
-      setFocusShieldState(shield);
+      setSocialAccounts((prev) => {
+        if (
+          prev.length === accounts.length &&
+          prev.every((p, i) => {
+            const n = accounts[i];
+            return (
+              p.id === n.id &&
+              p.name === n.name &&
+              p.account_label === n.account_label &&
+              p.url === n.url &&
+              p.current_url === n.current_url &&
+              p.color === n.color &&
+              p.runtime_state === n.runtime_state &&
+              p.muted === n.muted &&
+              p.feed_blocker === n.feed_blocker &&
+              p.zoom_level === n.zoom_level &&
+              p.user_agent_mode === n.user_agent_mode &&
+              p.auto_sleep_mins === n.auto_sleep_mins &&
+              p.is_pinned === n.is_pinned &&
+              p.sort_order === n.sort_order
+            );
+          })
+        ) {
+          return prev;
+        }
+        return accounts;
+      });
+      setFocusShieldState((prev) => (prev === shield ? prev : shield));
     } catch (e) {
       console.error("refreshSocial failed", e);
     }
@@ -855,9 +881,18 @@ export const PulseProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       }, 65);
     }
 
-    const onWindowFocus = () => scheduleLiveSync("all");
+    let lastFocusSyncAt = 0;
+    const triggerFocusSync = () => {
+      const now = Date.now();
+      // Clicking between a native Social WebView2 and the Pulse UI fires `window.focus` on every
+      // click — throttle focus-triggered full reloads so normal navigation stays instant.
+      if (now - lastFocusSyncAt < 4000) return;
+      lastFocusSyncAt = now;
+      scheduleLiveSync("all");
+    };
+    const onWindowFocus = () => triggerFocusSync();
     const onVisibility = () => {
-      if (document.visibilityState === "visible") scheduleLiveSync("all");
+      if (document.visibilityState === "visible") triggerFocusSync();
     };
     window.addEventListener("focus", onWindowFocus);
     document.addEventListener("visibilitychange", onVisibility);

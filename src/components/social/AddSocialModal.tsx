@@ -107,7 +107,7 @@ export const AddSocialModal: React.FC = () => {
       setIcon(acc.icon || "globe");
       setUrl(acc.url);
       setColor(acc.color || "#6366F1");
-      setSleepMins(acc.auto_sleep_mins || 15);
+      setSleepMins(acc.auto_sleep_mins ?? 15);
       return;
     }
     if (socialModalDraft?.mode === "add_to_platform" && socialModalDraft.platform) {
@@ -432,6 +432,7 @@ export const AddSocialModal: React.FC = () => {
                         borderColor: "var(--border-subtle)",
                       }}
                     >
+                      <option value={0}>Never (Keep Alive)</option>
                       <option value={5}>5 min idle</option>
                       <option value={15}>15 min idle</option>
                       <option value={30}>30 min idle</option>

@@ -353,12 +353,7 @@ pub fn create_social_account(
     input: CreateSocialAccountInput,
 ) -> Result<SocialAccount, String> {
     let created = state.db.create_social_account(input)?;
-    Ok(state
-        .social
-        .enrich_accounts(vec![created])
-        .into_iter()
-        .next()
-        .unwrap())
+    Ok(state.social.enrich_account(created))
 }
 
 #[tauri::command]
@@ -367,12 +362,8 @@ pub fn update_social_account(
     input: crate::models::UpdateSocialAccountInput,
 ) -> Result<SocialAccount, String> {
     let updated = state.db.update_social_account(input)?;
-    Ok(state
-        .social
-        .enrich_accounts(vec![updated])
-        .into_iter()
-        .next()
-        .unwrap())
+    state.social.sync_keep_alive(&updated.id, updated.auto_sleep_mins);
+    Ok(state.social.enrich_account(updated))
 }
 
 #[tauri::command]
@@ -465,7 +456,10 @@ pub fn set_social_sleep_mins(
     account_id: String,
     mins: i64,
 ) -> Result<(), String> {
-    state.db.set_social_sleep_mins(&account_id, mins)
+    let clamped = mins.clamp(0, 240);
+    state.db.set_social_sleep_mins(&account_id, clamped)?;
+    state.social.sync_keep_alive(&account_id, clamped);
+    Ok(())
 }
 
 #[tauri::command]
@@ -536,13 +530,14 @@ pub async fn upsert_mcp_server(
     input: UpsertMcpServerInput,
 ) -> Result<McpServerConfig, String> {
     let saved = state.db.upsert_mcp_server(input)?;
+    let fallback = saved.clone();
     Ok(state
         .mcp
         .enrich_servers(vec![saved])
         .await
         .into_iter()
         .next()
-        .unwrap())
+        .unwrap_or(fallback))
 }
 
 #[tauri::command]
@@ -1116,7 +1111,7 @@ pub async fn window_close(app: AppHandle, state: State<'_, AppState>) -> Result<
         }
         let social = state.social.clone();
         let app_clone = app.clone();
-        let _ = tokio::task::spawn_blocking(move || social.sleep_all(&app_clone)).await;
+        let _ = tokio::task::spawn_blocking(move || social.sleep_for_tray(&app_clone)).await;
         return Ok(());
     }
     if let Some(win) = app.get_window("main") {
@@ -1931,7 +1926,10 @@ pub async fn install_app_update(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
-    state.updater.install_pending(&app, &state.llm).await
+    state
+        .updater
+        .install_pending(&app, &state.llm, &state.social)
+        .await
 }
 
 #[tauri::command]

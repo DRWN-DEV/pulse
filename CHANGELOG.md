@@ -3,6 +3,24 @@
 All notable changes to **Pulse** will be documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.3] - 2026-12-29
+
+### Fixed
+- **OAuth Sign-In Popups (TikTok / Google / Apple / Facebook):** Wired `WebviewBuilder::on_new_window` (`NewWindowResponse::Allow` for `https://`, `http://`, and `about:blank`, denying unsafe schemes) so "Continue with Google" and other OAuth login popups open natively inside each account's isolated WebView2 profile with `window.opener` intact.
+- **Evergreen Native Desktop User-Agent:** Removed the hardcoded stale `Chrome/134.0.0.0` desktop User-Agent override so Desktop Social Spaces use WebView2's authentic Evergreen Chromium UA matching live `Sec-CH-UA` Client Hints.
+- **Sidebar Multi-Account Collapse Toggle:** Fixed the sidebar platform chevron (`v`) snapping back open on `window.focus` / `socialAccounts` refresh events.
+- **Social Toolbar Right-Edge Clipping:** Made the multi-account switcher strip independently scrollable while pinning the profile badge and **Edit** button cleanly inside viewport bounds.
+
+### Added
+- **Social Session Persistence Hardening & Keep Alive (`Never Auto-Sleep`):**
+  - Added `navigator.storage.persist()` protection inside Social WebViews so Chromium protects Telegram Web's `IndexedDB` and `localStorage` session keys from storage eviction.
+  - Added **Never (Keep Alive)** (`auto_sleep_mins = 0`) in account settings so pinned messengers like Telegram stay exempt from idle reaping, 4-tab LRU eviction, and tray hibernation.
+  - Added clean WebView2 storage flushes on app exit, signed auto-updates, and User-Agent switches, plus retry-safe session clearing and panic-free account enrichment.
+
+### Performance
+- **31% Smaller Cold-Start Bundle:** Lazy-loaded 11 secondary modals and drawers (`SettingsModal`, `PulseManual`, `AiCommandDrawer`, `CommandPalette`, `ReviewPublishModal`, etc.) on first open (`index.js` reduced from `529.6 kB` to `363.4 kB`, zero Vite warnings).
+- **Zero-Churn Focus & Resize Sync:** Throttled `window.focus` full reloads (`4s`), deduplicated unchanged `refreshSocial()` state, coalesced WebView2 `ResizeObserver` bounds updates via `requestAnimationFrame`, consolidated sidebar task badge loops into a single pass, and made Rust `TelemetryState` startup lazy with throttled single-pass BFS process scanning.
+
 ## [1.0.2] - 2026-12-29
 
 ### Added

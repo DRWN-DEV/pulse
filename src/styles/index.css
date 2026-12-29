@@ -140,6 +140,15 @@ a:focus-visible {
   background: var(--scrollbar-hover);
 }
 
+.no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
 /* ============================================================
    APPLE / LINEAR / RAYCAST SURFACE & AURORA RIM PRIMITIVES
    ============================================================ */

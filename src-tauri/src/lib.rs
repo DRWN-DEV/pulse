@@ -374,6 +374,7 @@ pub fn run() {
             if let tauri::RunEvent::Exit = event {
                 if let Some(state) = app_handle.try_state::<AppState>() {
                     state.llm.stop_server();
+                    let _ = state.social.sleep_all(app_handle);
                 }
             }
         });

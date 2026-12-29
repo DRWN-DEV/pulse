@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import {
   BarChart3,
@@ -119,6 +119,13 @@ export const LeftRail: React.FC = () => {
   } = usePulse();
 
   const [expandedPlatforms, setExpandedPlatforms] = useState<Record<string, boolean>>({});
+  const prevAutoExpandedSocialRef = useRef<string | null>(null);
+  const togglePlatformGroup = useCallback((platformKey: string) => {
+    setExpandedPlatforms((prev) => ({
+      ...prev,
+      [platformKey]: !(prev[platformKey] ?? true),
+    }));
+  }, []);
   const [lastSectionPerChamber, setLastSectionPerChamber] = useState<Record<PulseChamber, AppSection>>({
     plan: "today",
     studio: "storyboard",
@@ -153,15 +160,23 @@ export const LeftRail: React.FC = () => {
     }));
   }, [socialAccounts]);
 
-  // Auto-expand active multi-account platform group
+  // Auto-expand a multi-account platform group only on initial transition to a new account;
+  // never re-open a group that the user explicitly collapsed when socialAccounts refreshes.
   useEffect(() => {
-    if (section !== "social" || !activeSocialId) return;
+    if (section !== "social" || !activeSocialId) {
+      prevAutoExpandedSocialRef.current = null;
+      return;
+    }
+    if (prevAutoExpandedSocialRef.current === activeSocialId) return;
     const active = socialAccounts.find((a) => a.id === activeSocialId);
     if (!active) return;
+    prevAutoExpandedSocialRef.current = activeSocialId;
     const key = (active.platform || "custom").toLowerCase();
     const siblings = socialAccounts.filter((a) => (a.platform || "custom").toLowerCase() === key);
     if (siblings.length > 1) {
-      setExpandedPlatforms((prev) => (prev[key] ? prev : { ...prev, [key]: true }));
+      setExpandedPlatforms((prev) =>
+        prev[key] === undefined ? { ...prev, [key]: true } : prev
+      );
     }
   }, [section, activeSocialId, socialAccounts]);
 
@@ -172,24 +187,36 @@ export const LeftRail: React.FC = () => {
   );
   const currentMonthPrefix = today.slice(0, 7);
 
-  const openTasks = tasks.filter((t) => t.status !== "done" && t.status !== "archived");
-  const inboxCount = openTasks.filter((t) => t.horizon === "inbox" || t.status === "inbox").length;
-  const todayCount = openTasks.filter((t) => {
-    const eff = normalizeDateISO(t.scheduled_date || t.due_date);
-    return t.horizon === "today" || eff === today;
-  }).length;
-  const weekCount = openTasks.filter((t) => {
-    const eff = normalizeDateISO(t.scheduled_date || t.due_date);
-    return t.horizon === "week" || (eff ? weekDates.has(eff) : false) || (!eff && t.horizon === "today");
-  }).length;
-  const monthCount = openTasks.filter((t) => {
-    const eff = normalizeDateISO(t.scheduled_date || t.due_date);
-    return Boolean(eff && eff.startsWith(currentMonthPrefix));
-  }).length;
+  // Single-pass memoized badge counters (avoids 6x task array rescans per sidebar render)
+  const { inboxCount, todayCount, weekCount, monthCount, overdueCount } = useMemo(() => {
+    let inbox = 0;
+    let todayC = 0;
+    let weekC = 0;
+    let monthC = 0;
+    let overdue = 0;
+    for (const t of tasks) {
+      if (isOverdue(t.due_date, t.status)) overdue++;
+      if (t.status === "done" || t.status === "archived") continue;
+      if (t.horizon === "inbox" || t.status === "inbox") inbox++;
+      const eff = normalizeDateISO(t.scheduled_date || t.due_date);
+      if (t.horizon === "today" || eff === today) todayC++;
+      if (t.horizon === "week" || (eff ? weekDates.has(eff) : false) || (!eff && t.horizon === "today")) {
+        weekC++;
+      }
+      if (eff && eff.startsWith(currentMonthPrefix)) monthC++;
+    }
+    return { inboxCount: inbox, todayCount: todayC, weekCount: weekC, monthCount: monthC, overdueCount: overdue };
+  }, [tasks, today, weekDates, currentMonthPrefix]);
+
   const goalsCount = goals.length;
-  const overdueCount = tasks.filter((t) => isOverdue(t.due_date, t.status)).length;
-  const warmSocialAccounts = socialAccounts.filter((a) => a.runtime_state !== "sleeping");
-  const connectedMcpCount = mcpServers.filter((s) => s.status === "connected").length;
+  const warmSocialAccounts = useMemo(
+    () => socialAccounts.filter((a) => a.runtime_state !== "sleeping"),
+    [socialAccounts]
+  );
+  const connectedMcpCount = useMemo(
+    () => mcpServers.filter((s) => s.status === "connected").length,
+    [mcpServers]
+  );
   const enabledAutomationsCount =
     automationStatus?.enabled_automations ?? automations.filter((a) => a.enabled).length;
   const waitingApprovalsCount = automationStatus?.waiting_approvals ?? 0;
@@ -842,12 +869,7 @@ export const LeftRail: React.FC = () => {
                             <div className="group relative flex items-center">
                               <button
                                 type="button"
-                                onClick={() =>
-                                  setExpandedPlatforms((prev) => ({
-                                    ...prev,
-                                    [group.platformKey]: !(prev[group.platformKey] ?? true),
-                                  }))
-                                }
+                                onClick={() => togglePlatformGroup(group.platformKey)}
                                 className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-[12.5px] font-semibold cursor-pointer transition-colors hover:bg-white/5 pr-12"
                                 style={{
                                   color: groupHasSelected
@@ -903,15 +925,15 @@ export const LeftRail: React.FC = () => {
                                 </button>
                                 <button
                                   type="button"
-                                  onClick={() =>
-                                    setExpandedPlatforms((prev) => ({
-                                      ...prev,
-                                      [group.platformKey]: !(prev[group.platformKey] ?? true),
-                                    }))
-                                  }
-                                  className="p-0.5 rounded hover:bg-white/10 cursor-pointer"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    togglePlatformGroup(group.platformKey);
+                                  }}
+                                  className="p-1 rounded-lg hover:bg-white/10 cursor-pointer transition-colors"
                                   style={{ color: "var(--text-muted)" }}
+                                  title={isExpanded ? "Collapse accounts" : "Expand accounts"}
                                   aria-label={isExpanded ? "Collapse accounts" : "Expand accounts"}
+                                  aria-expanded={isExpanded}
                                 >
                                   {isExpanded ? (
                                     <ChevronDown className="w-3.5 h-3.5" />
@@ -925,6 +947,7 @@ export const LeftRail: React.FC = () => {
                             <AnimatePresence initial={false}>
                               {isExpanded && (
                                 <motion.div
+                                  key={`group-list-${group.platformKey}`}
                                   initial={{ height: 0, opacity: 0 }}
                                   animate={{ height: "auto", opacity: 1 }}
                                   exit={{ height: 0, opacity: 0 }}

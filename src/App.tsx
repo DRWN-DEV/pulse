@@ -1,25 +1,61 @@
-import React, { Suspense, lazy, useEffect } from "react";
+import React, { Suspense, lazy, useEffect, useRef } from "react";
 import { AnimatePresence, MotionConfig, motion } from "motion/react";
 import { ErrorBoundary } from "./components/common/ErrorBoundary";
-import { SettingsModal } from "./components/common/SettingsModal";
-import { ShortcutsModal } from "./components/common/ShortcutsModal";
 import { ToastContainer } from "./components/common/ToastContainer";
-import { UpdateModal } from "./components/common/UpdateModal";
-import { CommandPalette } from "./components/layout/CommandPalette";
 import { LeftRail } from "./components/layout/LeftRail";
 import { StatusDeck } from "./components/layout/StatusDeck";
 import { Titlebar } from "./components/layout/Titlebar";
-import { AiCommandDrawer } from "./components/mcp/AiCommandDrawer";
-import { McpElicitationModal } from "./components/mcp/McpElicitationModal";
-import { DailyRolloverModal } from "./components/productivity/DailyRolloverModal";
-import { TaskDetailDrawer } from "./components/productivity/TaskDetailDrawer";
 import { TodayView } from "./components/productivity/TodayView";
-import { TriageDeckModal } from "./components/productivity/TriageDeckModal";
-import { AddSocialModal } from "./components/social/AddSocialModal";
-import { ReviewPublishModal } from "./components/automations/ReviewPublishModal";
 import { pageVariants, springs } from "./lib/motion";
 import { api } from "./lib/tauri";
 import { PulseProvider, usePulse } from "./store/PulseContext";
+
+// Lazy-loaded modals & drawers: zero parse/eval cost during cold boot, instant load from local assets on first open
+const SettingsModal = lazy(() =>
+  import("./components/common/SettingsModal").then((m) => ({ default: m.SettingsModal }))
+);
+const ShortcutsModal = lazy(() =>
+  import("./components/common/ShortcutsModal").then((m) => ({ default: m.ShortcutsModal }))
+);
+const UpdateModal = lazy(() =>
+  import("./components/common/UpdateModal").then((m) => ({ default: m.UpdateModal }))
+);
+const CommandPalette = lazy(() =>
+  import("./components/layout/CommandPalette").then((m) => ({ default: m.CommandPalette }))
+);
+const AiCommandDrawer = lazy(() =>
+  import("./components/mcp/AiCommandDrawer").then((m) => ({ default: m.AiCommandDrawer }))
+);
+const McpElicitationModal = lazy(() =>
+  import("./components/mcp/McpElicitationModal").then((m) => ({ default: m.McpElicitationModal }))
+);
+const DailyRolloverModal = lazy(() =>
+  import("./components/productivity/DailyRolloverModal").then((m) => ({
+    default: m.DailyRolloverModal,
+  }))
+);
+const TaskDetailDrawer = lazy(() =>
+  import("./components/productivity/TaskDetailDrawer").then((m) => ({
+    default: m.TaskDetailDrawer,
+  }))
+);
+const TriageDeckModal = lazy(() =>
+  import("./components/productivity/TriageDeckModal").then((m) => ({ default: m.TriageDeckModal }))
+);
+const AddSocialModal = lazy(() =>
+  import("./components/social/AddSocialModal").then((m) => ({ default: m.AddSocialModal }))
+);
+const ReviewPublishModal = lazy(() =>
+  import("./components/automations/ReviewPublishModal").then((m) => ({
+    default: m.ReviewPublishModal,
+  }))
+);
+
+function useOpenedOnce(open: boolean): boolean {
+  const openedRef = useRef(false);
+  if (open) openedRef.current = true;
+  return openedRef.current;
+}
 
 // Route-level code splitting: TodayView stays eager for instant boot, secondary views load on demand
 const AutomationsView = lazy(() =>
@@ -88,11 +124,16 @@ const PulseShell: React.FC = () => {
     settings,
     commandPaletteOpen,
     setCommandPaletteOpen,
+    shortcutsOpen,
     setShortcutsOpen,
+    settingsOpen,
     setSettingsOpen,
+    updateModalOpen,
     setUpdateModalOpen,
     updateInstalling,
+    addSocialOpen,
     setAddSocialOpen,
+    rolloverOpen,
     setRolloverOpen,
     remindersRadarOpen,
     setRemindersRadarOpen,
@@ -102,7 +143,9 @@ const PulseShell: React.FC = () => {
     aiDrawerOpen,
     sidebarCollapsed,
     setSidebarCollapsed,
+    selectedTaskId,
     setSelectedTaskId,
+    pendingElicitation,
     toggleFocusShield,
     automations,
     automationRuns,
@@ -111,6 +154,17 @@ const PulseShell: React.FC = () => {
     refreshAutomations,
     pushToast,
   } = usePulse();
+
+  const mountCommandPalette = useOpenedOnce(commandPaletteOpen);
+  const mountTaskDrawer = useOpenedOnce(selectedTaskId !== null);
+  const mountRollover = useOpenedOnce(rolloverOpen);
+  const mountTriage = useOpenedOnce(triageDeckOpen);
+  const mountAddSocial = useOpenedOnce(addSocialOpen);
+  const mountAiDrawer = useOpenedOnce(aiDrawerOpen);
+  const mountElicitation = useOpenedOnce(pendingElicitation !== null);
+  const mountSettings = useOpenedOnce(settingsOpen);
+  const mountUpdate = useOpenedOnce(updateModalOpen);
+  const mountShortcuts = useOpenedOnce(shortcutsOpen);
 
   const activeReviewRun = activeReviewRunId
     ? automationRuns.find((r) => r.id === activeReviewRunId && r.status === "waiting_approval") ?? null
@@ -340,49 +394,51 @@ const PulseShell: React.FC = () => {
           <StatusDeck />
         </div>
 
-        {/* Spring-Animated Modals, Drawers & Toasts */}
-        <CommandPalette />
-        <TaskDetailDrawer />
-        <DailyRolloverModal />
-        <TriageDeckModal />
-        <AddSocialModal />
-        <AiCommandDrawer />
-        <McpElicitationModal />
-        <AnimatePresence>
-          {activeReviewRun && (
-            <ReviewPublishModal
-              key={activeReviewRun.id}
-              run={activeReviewRun}
-              automationName={activeReviewAutoName}
-              onClose={() => setActiveReviewRunId(null)}
-              onResolve={async (runId, approved, editedPayload) => {
-                try {
-                  const res = await api.resolveAutomationApproval(
-                    runId,
-                    approved,
-                    editedPayload ?? null
-                  );
-                  await refreshAutomations();
-                  pushToast(
-                    approved
-                      ? `Approved & completed (${res.status}) — captions staged!`
-                      : "Workflow stopped at review gate.",
-                    approved ? "success" : "warning"
-                  );
-                } catch (err) {
-                  pushToast(`Review action failed: ${String(err)}`, "error");
-                }
-              }}
-              onCopyText={(txt) => {
-                void api.copyTextToClipboard(txt);
-                pushToast("Copied post to clipboard", "success");
-              }}
-            />
-          )}
-        </AnimatePresence>
-        <SettingsModal />
-        <UpdateModal />
-        <ShortcutsModal />
+        {/* Spring-Animated Modals, Drawers & Toasts (loaded lazily on first open for fast startup) */}
+        <Suspense fallback={null}>
+          {mountCommandPalette && <CommandPalette />}
+          {mountTaskDrawer && <TaskDetailDrawer />}
+          {mountRollover && <DailyRolloverModal />}
+          {mountTriage && <TriageDeckModal />}
+          {mountAddSocial && <AddSocialModal />}
+          {mountAiDrawer && <AiCommandDrawer />}
+          {mountElicitation && <McpElicitationModal />}
+          <AnimatePresence>
+            {activeReviewRun && (
+              <ReviewPublishModal
+                key={activeReviewRun.id}
+                run={activeReviewRun}
+                automationName={activeReviewAutoName}
+                onClose={() => setActiveReviewRunId(null)}
+                onResolve={async (runId, approved, editedPayload) => {
+                  try {
+                    const res = await api.resolveAutomationApproval(
+                      runId,
+                      approved,
+                      editedPayload ?? null
+                    );
+                    await refreshAutomations();
+                    pushToast(
+                      approved
+                        ? `Approved & completed (${res.status}) — captions staged!`
+                        : "Workflow stopped at review gate.",
+                      approved ? "success" : "warning"
+                    );
+                  } catch (err) {
+                    pushToast(`Review action failed: ${String(err)}`, "error");
+                  }
+                }}
+                onCopyText={(txt) => {
+                  void api.copyTextToClipboard(txt);
+                  pushToast("Copied post to clipboard", "success");
+                }}
+              />
+            )}
+          </AnimatePresence>
+          {mountSettings && <SettingsModal />}
+          {mountUpdate && <UpdateModal />}
+          {mountShortcuts && <ShortcutsModal />}
+        </Suspense>
         <ToastContainer />
       </div>
     </MotionConfig>
