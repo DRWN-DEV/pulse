@@ -3,6 +3,22 @@
 All notable changes to **Pulse** will be documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.0] - 2026-12-29
+
+### Added
+- **Pulse Browser (Native Rust WebView2 Browser + Compiled Ad-Block + Live Analytics & Trend Scraper):**
+  - Added a dedicated **Browser** chamber (`G` / `9` / `Ctrl+K`) powered by native multi-tab WebView2 sharing a single persistent Chromium process (`browser_profile/default`), a zero-RAM React Startpage (`pulse://newtab`) with Speed Dial & live privacy stats, warm LRU cap (`MAX_WARM_BROWSER_TABS = 6` preserving pinned tabs), and idle RAM hibernation.
+  - **Compiled Rust Ad & Tracker Shield (`src-tauri/src/browser/adblock.rs`):** Native `ICoreWebView2::add_WebResourceRequested` network-layer blocking (O(1) suffix matching over 260+ curated ad, tracker, popunder, telemetry, and crypto-miner domains + URL patterns) with 3 levels (`Off` / `Standard` / `Aggressive`), per-site allowlist, custom blocklist, cosmetic banner/cookie hiding, YouTube ad-skip helper, and live blocked counters + estimated MB saved.
+  - **Dual-Engine Analytics & Trend Scraper + Historical Trend Diffing (`src-tauri/src/browser/scraper.rs`):** Extracts metadata, headings, JSON-LD, HTML tables, repeated feed cards/items, top trending keywords, prices/metrics, `#hashtags`, `@handles`, links, and images via CSP-immune live WebView2 `postMessage` OR pure-Rust headless scraping, automatically computing diffs (`new_items`, `rising_keywords`) against prior snapshots.
+  - **Full UI Customization (`BrowserCustomizeModal` & `BrowserView`):** Switch between Top Horizontal Tabs and Arc-Style Vertical Sidebar Tabs, pick default Search Engine (Google, DuckDuckGo, Brave, Perplexity, Bing, YouTube, GitHub, Reddit, or Custom `%s`), inject Per-Domain Custom CSS, toggle Reader Mode, Force Dark Mode, Find-in-Page (`Ctrl+F`), Bookmarks Bar, and Compact Chrome.
+  - **1-Click Pulse Workflow Harmony (`ScrapeIntelligenceDrawer`):** Send any scrape straight into **AI Studio** (*Analyze Trends*), **Scratchpad** (Markdown brief indexed in Pulse Brain `sqlite-vec`), **Caption Vault** (viral hook draft), **Storyboard** (live screenshot or scraped image pin), **Today Tasks**, or schedule a recurring **6h Trend Monitor Automation** (`scrape_url` → `local_ai_prompt` → `notify`).
+  - **52 Built-In AI & MCP Tools + Automation Node Parity:** Added `pulse_scrape_url`, `pulse_list_scrapes`, `pulse_manage_bookmarks`, `pulse_browser_open`, semantic Brain indexing for scrapes, and the `scrape_url` (**Website Trend Scraper**) Automation node.
+
+### Fixed
+- **Telegram Web Full Desktop Browser Parity (`src-tauri/src/social/mod.rs` & `SocialViewport.tsx`):**
+  - Enabled native HTML5 drag-and-drop file uploads, clipboard read/write, zoom hotkeys, browser accelerator keys, DevTools, autofill/password autosave, status bar, context menus, native video fullscreen (`ContainsFullScreenElementChanged`), and `on_permission_request` grants (Microphone, Camera, Notifications, Autoplay, Automatic Downloads, File System Access, Local Fonts, Window Management) across all Social Spaces.
+  - Guarded Feed Blocker CSS so Telegram's chat UI is never hidden, and added a 1-click **`Web A` / `Web K`** switcher right in Telegram's toolbar.
+
 ## [1.0.5] - 2026-12-29
 
 ### Improved

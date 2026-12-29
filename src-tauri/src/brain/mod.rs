@@ -700,6 +700,20 @@ impl BrainManager {
                 json!({ "enabled": a.enabled, "strict_local": a.strict_local }),
             ));
         }
+        for snap in self.db.list_scrape_snapshots(40).unwrap_or_default() {
+            let body = format!(
+                "URL: {} | Domain: {} | Words: {} | Items: {} | Summary: {}",
+                snap.url, snap.domain, snap.word_count, snap.items_count, snap.summary_json
+            );
+            docs.push((
+                format!("scrape:{}", snap.id),
+                "scrape".to_string(),
+                snap.id,
+                snap.title,
+                body,
+                json!({ "url": snap.url, "domain": snap.domain, "items_count": snap.items_count }),
+            ));
+        }
         for t in self.mcp.list_all_tools().await {
             let body = format!(
                 "MCP Server: {} | Tool: {} | {} | Schema: {}",
@@ -968,6 +982,7 @@ pub fn validate_automation_spec(spec: &Value) -> Result<crate::models::UpsertAut
         "switch_workspace",
         "notify",
         "http_request",
+        "scrape_url",
         "condition",
         "delay",
         "approval_gate",

@@ -1,25 +1,28 @@
 use crate::automations::AutomationManager;
 use crate::brain::{validate_automation_spec, BrainManager};
+use crate::browser::BrowserManager;
 use crate::db::Database;
 use crate::llm::{make_custom_model_record, LocalLlmManager};
 use crate::mcp::ai::{run_ai_command, run_ai_command_streaming};
 use crate::mcp::server::execute_mcp_macro;
 use crate::mcp::McpManager;
 use crate::models::{
-    ActionLedgerEntry, AiChatMessage, AiChatRequest, AiChatSession, AiPcTelemetrySnapshot,
-    AnalyticsSummary, AppSettings, AppUpdateInfo,
-    AssetRecord, Automation, AutomationEngineStatus, AutomationRun, BackupInfo, BrainStatus,
-    BuiltInMcpStatus, ClipboardItem, ContentDraft, CreateGoalInput, CreateHabitInput,
-    CreateNoteInput, CreateSocialAccountInput, CreateStoryboardCardInput,
-    CreateStoryboardEdgeInput, CreateTaskInput, FocusSession, GlobalSearchResult, Goal, Habit,
-    HfModelSearchHit, HfRepoGgufFile, LocalLlmConfig, LocalLlmModel, LocalLlmStatus, McpLogEntry,
-    McpMacro, McpMacroRunResult, McpPromptInfo, McpResourceInfo, McpServerConfig, McpToolInfo,
-    Note, ParsedQuickCapture, SemanticMemoryHit, SocialAccount, SocialBounds, Storyboard,
-    StoryboardCard, StoryboardEdge, Subtask, SystemMetrics, Tag, Task, TimelineEvent,
-    UiContextSnapshot, UpdateGoalInput, UpdateLocalLlmConfigInput, UpdateNoteInput,
-    UpdateSettingsInput, UpdateStoryboardCardInput, UpdateStoryboardEdgeInput, UpdateTaskInput,
-    UpsertAutomationInput, UpsertContentDraftInput, UpsertMcpMacroInput, UpsertMcpServerInput,
-    UpsertWorkspacePresetInput, VideoAnalysisResult, VideoEngineStatus, WorkspacePreset,
+    ActionLedgerEntry, AdBlockStats, AiChatMessage, AiChatRequest, AiChatSession,
+    AiPcTelemetrySnapshot, AnalyticsSummary, AppSettings, AppUpdateInfo, AssetRecord, Automation,
+    AutomationEngineStatus, AutomationRun, BackupInfo, BrainStatus, BrowserBookmark,
+    BrowserHistoryEntry, BrowserSettings, BrowserTab, BuiltInMcpStatus, ClipboardItem,
+    ContentDraft, CreateGoalInput, CreateHabitInput, CreateNoteInput, CreateSocialAccountInput,
+    CreateStoryboardCardInput, CreateStoryboardEdgeInput, CreateTaskInput, FocusSession,
+    GlobalSearchResult, Goal, Habit, HfModelSearchHit, HfRepoGgufFile, LocalLlmConfig,
+    LocalLlmModel, LocalLlmStatus, McpLogEntry, McpMacro, McpMacroRunResult, McpPromptInfo,
+    McpResourceInfo, McpServerConfig, McpToolInfo, Note, ParsedQuickCapture, ScrapeRecipe,
+    ScrapeSnapshot, SemanticMemoryHit, SocialAccount, SocialBounds, Storyboard, StoryboardCard,
+    StoryboardEdge, Subtask, SystemMetrics, Tag, Task, TimelineEvent, UiContextSnapshot,
+    UpdateGoalInput, UpdateLocalLlmConfigInput, UpdateNoteInput, UpdateSettingsInput,
+    UpdateStoryboardCardInput, UpdateStoryboardEdgeInput, UpdateTaskInput, UpsertAutomationInput,
+    UpsertBookmarkInput, UpsertContentDraftInput, UpsertMcpMacroInput, UpsertMcpServerInput,
+    UpsertScrapeRecipeInput, UpsertWorkspacePresetInput, VideoAnalysisResult, VideoEngineStatus,
+    WorkspacePreset,
 };
 use crate::nlp::parse_quick_capture;
 use crate::social::SocialManager;
@@ -40,6 +43,7 @@ use tauri_plugin_notification::NotificationExt;
 pub struct AppState {
     pub db: Database,
     pub social: SocialManager,
+    pub browser: BrowserManager,
     pub mcp: McpManager,
     pub llm: LocalLlmManager,
     pub automations: AutomationManager,
@@ -1064,7 +1068,10 @@ pub async fn test_ai_provider_connection(
 #[tauri::command]
 pub async fn get_system_metrics(state: State<'_, AppState>) -> Result<SystemMetrics, String> {
     let total_social = state.db.count_social_accounts();
-    let (active_wv, sleeping_wv) = state.social.counts(total_social);
+    let (social_active, social_sleeping) = state.social.counts(total_social);
+    let (browser_active, browser_sleeping) = state.browser.counts();
+    let active_wv = social_active + browser_active;
+    let sleeping_wv = social_sleeping + browser_sleeping;
     let connected_mcp = state.mcp.connected_count().await;
     let telemetry = state.telemetry.clone();
     tokio::task::spawn_blocking(move || telemetry.snapshot(active_wv, sleeping_wv, connected_mcp))
@@ -1110,8 +1117,13 @@ pub async fn window_close(app: AppHandle, state: State<'_, AppState>) -> Result<
             win.hide().map_err(|e| e.to_string())?;
         }
         let social = state.social.clone();
+        let browser = state.browser.clone();
         let app_clone = app.clone();
-        let _ = tokio::task::spawn_blocking(move || social.sleep_for_tray(&app_clone)).await;
+        let _ = tokio::task::spawn_blocking(move || {
+            let _ = social.sleep_for_tray(&app_clone);
+            browser.hide_all(&app_clone);
+        })
+        .await;
         return Ok(());
     }
     if let Some(win) = app.get_window("main") {
@@ -1928,8 +1940,353 @@ pub async fn install_app_update(
 ) -> Result<(), String> {
     state
         .updater
-        .install_pending(&app, &state.llm, &state.social)
+        .install_pending(&app, &state.llm, &state.social, &state.browser)
         .await
+}
+
+// ============================================================
+// PULSE BROWSER (NATIVE RUST WEBVIEW2 + AD-BLOCK + ANALYTICS SCRAPER)
+// ============================================================
+
+#[tauri::command]
+pub fn browser_list_tabs(state: State<'_, AppState>) -> Vec<BrowserTab> {
+    state.browser.list_tabs()
+}
+
+#[tauri::command]
+pub fn browser_create_tab(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    url: Option<String>,
+    title: Option<String>,
+    pinned: Option<bool>,
+) -> Result<BrowserTab, String> {
+    state.browser.create_tab(&app, url.as_deref(), title.as_deref(), pinned.unwrap_or(false))
+}
+
+#[tauri::command]
+pub async fn browser_close_tab(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    tab_id: String,
+) -> Result<Vec<BrowserTab>, String> {
+    let browser = state.browser.clone();
+    tokio::task::spawn_blocking(move || browser.close_tab(&app, &tab_id))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub fn browser_duplicate_tab(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    tab_id: String,
+) -> Result<BrowserTab, String> {
+    state.browser.duplicate_tab(&app, &tab_id)
+}
+
+#[tauri::command]
+pub fn browser_toggle_pin_tab(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    tab_id: String,
+) -> Result<Vec<BrowserTab>, String> {
+    state.browser.toggle_pin_tab(&app, &tab_id)
+}
+
+#[tauri::command]
+pub async fn browser_activate_tab(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    tab_id: String,
+    bounds: SocialBounds,
+) -> Result<BrowserTab, String> {
+    let browser = state.browser.clone();
+    let db = state.db.clone();
+    tokio::task::spawn_blocking(move || browser.activate_tab(&app, &db, &tab_id, bounds))
+        .await
+        .map_err(|e| format!("Browser activation failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn browser_navigate_tab(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    tab_id: String,
+    input: String,
+    bounds: Option<SocialBounds>,
+) -> Result<BrowserTab, String> {
+    let browser = state.browser.clone();
+    let db = state.db.clone();
+    tokio::task::spawn_blocking(move || browser.navigate_tab(&app, &db, &tab_id, &input, bounds))
+        .await
+        .map_err(|e| format!("Browser navigation failed: {e}"))?
+}
+
+#[tauri::command]
+pub fn browser_nav_action(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    tab_id: String,
+    action: String,
+) -> Result<(), String> {
+    state.browser.nav_action(&app, &tab_id, &action)
+}
+
+#[tauri::command]
+pub fn browser_sync_bounds(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    bounds: SocialBounds,
+) -> Result<(), String> {
+    state.browser.sync_bounds(&app, bounds)
+}
+
+#[tauri::command]
+pub fn browser_hide_all(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    state.browser.hide_all(&app);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn browser_set_overlay_paused(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    paused: bool,
+) -> Result<(), String> {
+    state.browser.set_overlay_paused(&app, paused);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn browser_set_muted(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    tab_id: String,
+    muted: bool,
+) -> Result<(), String> {
+    state.browser.set_tab_muted(&app, &tab_id, muted)
+}
+
+#[tauri::command]
+pub fn browser_set_zoom(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    tab_id: String,
+    zoom: f64,
+) -> Result<(), String> {
+    state.browser.set_tab_zoom(&app, &tab_id, zoom)
+}
+
+#[tauri::command]
+pub fn browser_toggle_reader_mode(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    tab_id: String,
+) -> Result<bool, String> {
+    state.browser.toggle_reader_mode(&app, &tab_id)
+}
+
+#[tauri::command]
+pub fn browser_toggle_force_dark(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    tab_id: String,
+) -> Result<bool, String> {
+    state.browser.toggle_force_dark(&app, &tab_id)
+}
+
+#[tauri::command]
+pub fn browser_find_in_page(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    tab_id: String,
+    query: String,
+) -> Result<(), String> {
+    state.browser.find_in_page(&app, &tab_id, &query)
+}
+
+#[tauri::command]
+pub async fn browser_sleep_tab(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    tab_id: String,
+) -> Result<(), String> {
+    let browser = state.browser.clone();
+    tokio::task::spawn_blocking(move || browser.sleep_tab(&app, &tab_id))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn browser_sleep_all(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<usize, String> {
+    let browser = state.browser.clone();
+    tokio::task::spawn_blocking(move || browser.sleep_all(&app))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn browser_get_settings(state: State<'_, AppState>) -> BrowserSettings {
+    state.browser.get_settings()
+}
+
+#[tauri::command]
+pub fn browser_update_settings(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    settings: BrowserSettings,
+) -> Result<BrowserSettings, String> {
+    state.browser.update_settings(&app, &state.db, settings)
+}
+
+#[tauri::command]
+pub fn browser_get_adblock_stats(state: State<'_, AppState>) -> AdBlockStats {
+    state.browser.adblock_stats()
+}
+
+#[tauri::command]
+pub fn browser_list_bookmarks(state: State<'_, AppState>) -> Result<Vec<BrowserBookmark>, String> {
+    state.db.list_browser_bookmarks()
+}
+
+#[tauri::command]
+pub fn browser_upsert_bookmark(
+    state: State<'_, AppState>,
+    input: UpsertBookmarkInput,
+) -> Result<BrowserBookmark, String> {
+    state.db.upsert_browser_bookmark(input)
+}
+
+#[tauri::command]
+pub fn browser_delete_bookmark(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    state.db.delete_browser_bookmark(&id)
+}
+
+#[tauri::command]
+pub fn browser_list_history(
+    state: State<'_, AppState>,
+    query: Option<String>,
+    limit: Option<usize>,
+) -> Result<Vec<BrowserHistoryEntry>, String> {
+    state.db.list_browser_history(query.as_deref(), limit.unwrap_or(50))
+}
+
+#[tauri::command]
+pub fn browser_clear_history(state: State<'_, AppState>) -> Result<(), String> {
+    state.db.clear_browser_history()
+}
+
+#[tauri::command]
+pub fn browser_list_scrape_recipes(state: State<'_, AppState>) -> Result<Vec<ScrapeRecipe>, String> {
+    state.db.list_scrape_recipes()
+}
+
+#[tauri::command]
+pub fn browser_upsert_scrape_recipe(
+    state: State<'_, AppState>,
+    input: UpsertScrapeRecipeInput,
+) -> Result<ScrapeRecipe, String> {
+    state.db.upsert_scrape_recipe(input)
+}
+
+#[tauri::command]
+pub fn browser_delete_scrape_recipe(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    state.db.delete_scrape_recipe(&id)
+}
+
+#[tauri::command]
+pub async fn browser_scrape_page(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    tab_id: Option<String>,
+    url: Option<String>,
+    selector: Option<String>,
+    recipe_name: Option<String>,
+) -> Result<ScrapeSnapshot, String> {
+    let snap = state
+        .browser
+        .scrape_and_store(
+            &app,
+            &state.db,
+            tab_id.as_deref(),
+            url.as_deref(),
+            selector.as_deref(),
+            recipe_name.as_deref(),
+        )
+        .await?;
+    spawn_brain_reindex(&state.brain);
+    Ok(snap)
+}
+
+#[tauri::command]
+pub fn browser_list_scrape_snapshots(
+    state: State<'_, AppState>,
+    limit: Option<usize>,
+) -> Result<Vec<ScrapeSnapshot>, String> {
+    state.db.list_scrape_snapshots(limit.unwrap_or(30))
+}
+
+#[tauri::command]
+pub fn browser_delete_scrape_snapshot(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    state.db.delete_scrape_snapshot(&id)
+}
+
+#[tauri::command]
+pub async fn browser_capture_screenshot(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    tab_id: String,
+    board_id: Option<String>,
+) -> Result<StoryboardCard, String> {
+    let browser = state.browser.clone();
+    let db = state.db.clone();
+    let vault = state.vault.clone();
+    let app_cap = app.clone();
+    let tid = tab_id.clone();
+    let asset = tokio::task::spawn_blocking(move || {
+        browser.capture_tab_screenshot(&app_cap, &db, &vault, &tid)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+
+    let target_board = match board_id.filter(|s| !s.trim().is_empty()) {
+        Some(b) => b,
+        None => {
+            let boards = state.db.list_storyboards()?;
+            if let Some(first) = boards.first() {
+                first.id.clone()
+            } else {
+                state
+                    .db
+                    .create_storyboard(
+                        "Research Board",
+                        Some("Captured from Pulse Browser".to_string()),
+                        Some("16:9".to_string()),
+                    )?
+                    .id
+            }
+        }
+    };
+    let card = state.db.create_storyboard_card(CreateStoryboardCardInput {
+        board_id: target_board,
+        card_type: "image".to_string(),
+        title: format!("Web Capture · {}", asset.file_name),
+        x: Some(120.0),
+        y: Some(120.0),
+        width: Some(360.0),
+        height: Some(240.0),
+        duration_secs: Some(4.0),
+        asset_hash: Some(asset.hash),
+        data_json: Some(json!({ "source": "pulse_browser", "media_url": asset.media_url })),
+        annotations_json: None,
+    })?;
+    let _ = app.emit("pulse://storyboard-updated", ());
+    let _ = app.emit("pulse://external-data-mutated", ());
+    Ok(card)
 }
 
 #[tauri::command]

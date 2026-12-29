@@ -5,7 +5,7 @@ use chrono::{DateTime, Utc};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use tauri::webview::{NewWindowResponse, WebviewBuilder};
+use tauri::webview::{NewWindowResponse, PermissionKind, PermissionResponse, WebviewBuilder};
 use tauri::{AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, Webview, WebviewUrl};
 use url::Url;
 
@@ -255,7 +255,25 @@ impl SocialManager {
         // TikTok, Instagram, X, and Telegram. Only override UA when the user explicitly selects Mobile.
         let mut builder = WebviewBuilder::new(&label, WebviewUrl::External(parsed_url))
             .data_directory(profile_dir)
+            .disable_drag_drop_handler()
+            .enable_clipboard_access()
+            .zoom_hotkeys_enabled(true)
+            .browser_accelerator_keys(true)
+            .accept_first_mouse(true)
+            .devtools(true)
             .initialization_script(&init_script)
+            .on_permission_request(|_wv, kind| match kind {
+                PermissionKind::Microphone
+                | PermissionKind::Camera
+                | PermissionKind::Notifications
+                | PermissionKind::ClipboardRead
+                | PermissionKind::Autoplay
+                | PermissionKind::AutomaticDownloads
+                | PermissionKind::FileSystemAccess
+                | PermissionKind::LocalFonts
+                | PermissionKind::WindowManagement => PermissionResponse::Allow,
+                _ => PermissionResponse::Default,
+            })
             .on_new_window(|url, _features| {
                 // Allow OAuth sign-in popups (Google, Apple, Facebook, X, etc.) and about:blank
                 // popups inside the same isolated WebView2 profile with `window.opener` intact.
@@ -309,6 +327,8 @@ impl SocialManager {
                 LogicalSize::new(safe_w, safe_h),
             )
             .map_err(|e| format!("Failed creating native social WebView: {e}"))?;
+
+        apply_full_browser_webview2_settings(&wv, app);
 
         if (account.zoom_level - 1.0).abs() > 0.01 {
             let _ = wv.set_zoom(account.zoom_level);
@@ -936,6 +956,7 @@ fn build_feed_blocker_script(platform: &str, enabled: bool) -> String {
             aside.scaffold-layout__aside { display: none !important; }
             "#
         }
+        "telegram" => "",
         _ => {
             r#"
             [role="feed"], [data-testid="sidebarColumn"], ytd-reel-shelf-renderer { display: none !important; }
@@ -978,6 +999,61 @@ fn suspend_background_webview(wv: &Webview) {
     let _ = wv.set_size(LogicalSize::new(1.0, 1.0));
     apply_native_mute(wv, true);
     pause_media_in_webview(wv);
+}
+
+pub fn apply_full_browser_webview2_settings(wv: &Webview, app: &AppHandle) {
+    #[cfg(windows)]
+    {
+        use webview2_com::ContainsFullScreenElementChangedEventHandler;
+        use webview2_com::Microsoft::Web::WebView2::Win32::{
+            ICoreWebView2Settings4, ICoreWebView2Settings5, ICoreWebView2Settings6,
+        };
+        use windows::core::{Interface, BOOL};
+
+        let app_fs = app.clone();
+        let _ = wv.with_webview(move |platform_wv| unsafe {
+            if let Ok(core) = platform_wv.controller().CoreWebView2() {
+                if let Ok(settings) = core.Settings() {
+                    let _ = settings.SetAreDefaultContextMenusEnabled(true);
+                    let _ = settings.SetIsStatusBarEnabled(true);
+                    let _ = settings.SetIsZoomControlEnabled(true);
+                    let _ = settings.SetAreDevToolsEnabled(true);
+                    let _ = settings.SetAreDefaultScriptDialogsEnabled(true);
+                    if let Ok(s4) = settings.cast::<ICoreWebView2Settings4>() {
+                        let _ = s4.SetIsGeneralAutofillEnabled(true);
+                        let _ = s4.SetIsPasswordAutosaveEnabled(true);
+                    }
+                    if let Ok(s5) = settings.cast::<ICoreWebView2Settings5>() {
+                        let _ = s5.SetIsPinchZoomEnabled(true);
+                    }
+                    if let Ok(s6) = settings.cast::<ICoreWebView2Settings6>() {
+                        let _ = s6.SetIsSwipeNavigationEnabled(true);
+                    }
+                }
+                let mut token: i64 = 0;
+                let _ = core.add_ContainsFullScreenElementChanged(
+                    &ContainsFullScreenElementChangedEventHandler::create(Box::new(
+                        move |wv_opt, _| {
+                            if let Some(c) = wv_opt {
+                                let mut is_fs = BOOL(0);
+                                if c.ContainsFullScreenElement(&mut is_fs).is_ok() {
+                                    if let Some(win) = app_fs.get_window("main") {
+                                        let _ = win.set_fullscreen(is_fs.as_bool());
+                                    }
+                                }
+                            }
+                            Ok(())
+                        },
+                    )),
+                    &mut token,
+                );
+            }
+        });
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (wv, app);
+    }
 }
 
 fn apply_native_mute(wv: &Webview, muted: bool) {

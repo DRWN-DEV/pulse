@@ -1,3 +1,4 @@
+use crate::browser::BrowserManager;
 use crate::llm::LocalLlmManager;
 use crate::models::{AppUpdateInfo, AppUpdateProgressEvent};
 use crate::social::SocialManager;
@@ -142,6 +143,7 @@ impl UpdaterManager {
         app: &AppHandle,
         llm: &LocalLlmManager,
         social: &SocialManager,
+        browser: &BrowserManager,
     ) -> Result<(), String> {
         if self
             .installing
@@ -210,6 +212,7 @@ impl UpdaterManager {
         let app_finish = app.clone();
         let llm_finish = llm.clone();
         let social_finish = social.clone();
+        let browser_finish = browser.clone();
         let ver_finish = target_ver.clone();
 
         let result = update
@@ -269,10 +272,11 @@ impl UpdaterManager {
                             ),
                         },
                     );
-                    // Cleanly stop local GPU LLM server & close Social WebView2s so cookies/IndexedDB
+                    // Cleanly stop local GPU LLM server & close Social/Browser WebView2s so cookies/IndexedDB
                     // flush cleanly to disk before the installer replaces files and restarts Pulse.
                     llm_finish.stop_server();
                     let _ = social_finish.sleep_all(&app_finish);
+                    let _ = browser_finish.sleep_all(&app_finish);
                     std::thread::sleep(Duration::from_millis(180));
                 },
             )

@@ -1278,6 +1278,50 @@ export const AutomationInspector: React.FC<AutomationInspectorProps> = ({
             </>
           )}
 
+          {selectedNode.node_type === "scrape_url" && (
+            <>
+              <div className="space-y-1">
+                <label className="text-[10.5px] opacity-70">Target Website URL</label>
+                <input
+                  value={String(cfg.url ?? "")}
+                  onChange={(e) => setCfg({ url: e.target.value })}
+                  className={`${inputCls} font-mono`}
+                  style={inputStyle}
+                  placeholder="https://news.ycombinator.com or {{trigger.url}}"
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="text-[10.5px] opacity-70">Optional CSS Selector</label>
+                <input
+                  value={String(cfg.selector ?? "")}
+                  onChange={(e) => setCfg({ selector: e.target.value })}
+                  className={`${inputCls} font-mono`}
+                  style={inputStyle}
+                  placeholder="Leave blank for auto-detection, or e.g. article, .card"
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="text-[10.5px] opacity-70">Monitor / Recipe Label</label>
+                <input
+                  value={String(cfg.recipe_name ?? "")}
+                  onChange={(e) => setCfg({ recipe_name: e.target.value })}
+                  className={inputCls}
+                  style={inputStyle}
+                  placeholder="Daily Trend Monitor"
+                />
+              </div>
+              <div
+                className="p-2 rounded-lg border text-[10px] font-mono space-y-0.5"
+                style={{ borderColor: "var(--border-subtle)", backgroundColor: "var(--bg-canvas)", color: "var(--text-muted)" }}
+              >
+                <div className="text-cyan-400 font-semibold">Downstream Output Variables:</div>
+                <div>{`{{steps.${selectedNode.id}.title}}`} · {`{{steps.${selectedNode.id}.items_count}}`}</div>
+                <div>{`{{steps.${selectedNode.id}.diff_summary}}`}</div>
+                <div>{`{{steps.${selectedNode.id}.top_keywords}}`}</div>
+              </div>
+            </>
+          )}
+
           {selectedNode.node_type === "http_request" && (
             <>
               <div className="grid grid-cols-3 gap-2">

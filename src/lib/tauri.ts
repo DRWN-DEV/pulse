@@ -3,6 +3,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import type {
   ActionLedgerEntry,
+  AdBlockStats,
   AiChatMessage,
   AiChatSession,
   AiPcTelemetrySnapshot,
@@ -15,6 +16,10 @@ import type {
   AutomationRun,
   BackupInfo,
   BrainStatus,
+  BrowserBookmark,
+  BrowserHistoryEntry,
+  BrowserSettings,
+  BrowserTab,
   BuiltInMcpStatus,
   ClipboardItem,
   ContentDraft,
@@ -42,6 +47,8 @@ import type {
   McpToolInfo,
   Note,
   ParsedQuickCapture,
+  ScrapeRecipe,
+  ScrapeSnapshot,
   SemanticMemoryHit,
   SocialAccount,
   Storyboard,
@@ -59,6 +66,8 @@ import type {
   UpdateSocialAccountInput,
   UpdateTaskInput,
   UpsertAutomationInput,
+  UpsertBookmarkInput,
+  UpsertScrapeRecipeInput,
   VideoAnalysisResult,
   VideoEngineStatus,
   WorkspacePreset,
@@ -596,6 +605,84 @@ export const api = {
     }),
   resolveMcpElicitation: (requestId: string, response: Record<string, unknown>) =>
     invoke<void>("resolve_mcp_elicitation", { requestId, response }),
+
+  // Pulse Browser (Native Rust WebView2 + Ad-Block + Analytics & Trend Scraper)
+  browserListTabs: () => invoke<BrowserTab[]>("browser_list_tabs"),
+  browserCreateTab: (url?: string | null, title?: string | null, pinned?: boolean) =>
+    invoke<BrowserTab>("browser_create_tab", {
+      url: url ?? null,
+      title: title ?? null,
+      pinned: pinned ?? false,
+    }),
+  browserCloseTab: (tabId: string) => invoke<BrowserTab[]>("browser_close_tab", { tabId }),
+  browserDuplicateTab: (tabId: string) => invoke<BrowserTab>("browser_duplicate_tab", { tabId }),
+  browserTogglePinTab: (tabId: string) => invoke<BrowserTab[]>("browser_toggle_pin_tab", { tabId }),
+  browserActivateTab: (
+    tabId: string,
+    bounds: { x: number; y: number; width: number; height: number }
+  ) => invoke<BrowserTab>("browser_activate_tab", { tabId, bounds }),
+  browserNavigateTab: (
+    tabId: string,
+    input: string,
+    bounds?: { x: number; y: number; width: number; height: number } | null
+  ) => invoke<BrowserTab>("browser_navigate_tab", { tabId, input, bounds: bounds ?? null }),
+  browserNavAction: (
+    tabId: string,
+    action: "back" | "forward" | "reload" | "stop" | "devtools"
+  ) => invoke<void>("browser_nav_action", { tabId, action }),
+  browserSyncBounds: (bounds: { x: number; y: number; width: number; height: number }) =>
+    invoke<void>("browser_sync_bounds", { bounds }),
+  browserHideAll: () => invoke<void>("browser_hide_all"),
+  browserSetOverlayPaused: (paused: boolean) =>
+    invoke<void>("browser_set_overlay_paused", { paused }),
+  browserSetMuted: (tabId: string, muted: boolean) =>
+    invoke<void>("browser_set_muted", { tabId, muted }),
+  browserSetZoom: (tabId: string, zoom: number) =>
+    invoke<void>("browser_set_zoom", { tabId, zoom }),
+  browserToggleReaderMode: (tabId: string) =>
+    invoke<boolean>("browser_toggle_reader_mode", { tabId }),
+  browserToggleForceDark: (tabId: string) =>
+    invoke<boolean>("browser_toggle_force_dark", { tabId }),
+  browserFindInPage: (tabId: string, query: string) =>
+    invoke<void>("browser_find_in_page", { tabId, query }),
+  browserSleepTab: (tabId: string) => invoke<void>("browser_sleep_tab", { tabId }),
+  browserSleepAll: () => invoke<number>("browser_sleep_all"),
+  browserGetSettings: () => invoke<BrowserSettings>("browser_get_settings"),
+  browserUpdateSettings: (settings: BrowserSettings) =>
+    invoke<BrowserSettings>("browser_update_settings", { settings }),
+  browserGetAdblockStats: () => invoke<AdBlockStats>("browser_get_adblock_stats"),
+  browserListBookmarks: () => invoke<BrowserBookmark[]>("browser_list_bookmarks"),
+  browserUpsertBookmark: (input: UpsertBookmarkInput) =>
+    invoke<BrowserBookmark>("browser_upsert_bookmark", { input }),
+  browserDeleteBookmark: (id: string) => invoke<void>("browser_delete_bookmark", { id }),
+  browserListHistory: (query?: string | null, limit?: number) =>
+    invoke<BrowserHistoryEntry[]>("browser_list_history", {
+      query: query ?? null,
+      limit: limit ?? 50,
+    }),
+  browserClearHistory: () => invoke<void>("browser_clear_history"),
+  browserListScrapeRecipes: () => invoke<ScrapeRecipe[]>("browser_list_scrape_recipes"),
+  browserUpsertScrapeRecipe: (input: UpsertScrapeRecipeInput) =>
+    invoke<ScrapeRecipe>("browser_upsert_scrape_recipe", { input }),
+  browserDeleteScrapeRecipe: (id: string) => invoke<void>("browser_delete_scrape_recipe", { id }),
+  browserScrapePage: (opts: {
+    tabId?: string | null;
+    url?: string | null;
+    selector?: string | null;
+    recipeName?: string | null;
+  }) =>
+    invoke<ScrapeSnapshot>("browser_scrape_page", {
+      tabId: opts.tabId ?? null,
+      url: opts.url ?? null,
+      selector: opts.selector ?? null,
+      recipeName: opts.recipeName ?? null,
+    }),
+  browserListScrapeSnapshots: (limit?: number) =>
+    invoke<ScrapeSnapshot[]>("browser_list_scrape_snapshots", { limit: limit ?? 30 }),
+  browserDeleteScrapeSnapshot: (id: string) =>
+    invoke<void>("browser_delete_scrape_snapshot", { id }),
+  browserCaptureScreenshot: (tabId: string, boardId?: string | null) =>
+    invoke<StoryboardCard>("browser_capture_screenshot", { tabId, boardId: boardId ?? null }),
 
   // Settings, Keychain, Telemetry, Window
   getSettings: () => invoke<AppSettings>("get_settings"),

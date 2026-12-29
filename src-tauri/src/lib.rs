@@ -1,5 +1,6 @@
 pub mod automations;
 pub mod brain;
+pub mod browser;
 pub mod commands;
 pub mod db;
 pub mod llm;
@@ -15,6 +16,7 @@ pub mod windows;
 
 use automations::AutomationManager;
 use brain::BrainManager;
+use browser::BrowserManager;
 use commands::AppState;
 use db::Database;
 use llm::LocalLlmManager;
@@ -123,6 +125,8 @@ pub fn run() {
                 AssetVault::init(&data_dir).expect("Failed initializing Rust Asset Vault");
 
             let social = SocialManager::new();
+            let browser = BrowserManager::new();
+            browser.load_settings_from_db(&db);
             let mcp_mgr = McpManager::new();
             let llm_mgr =
                 LocalLlmManager::init(&data_dir).expect("Failed initializing Local LLM Engine");
@@ -173,6 +177,7 @@ pub fn run() {
             // Background Rust Daemons: Social RAM Hibernation, Native Clipboard History Watcher,
             // Auto-Backups + Scheduled Task OS Reminders, and Native Automations Engine!
             social.spawn_hibernation_reaper(handle.clone(), db.clone());
+            browser.spawn_hibernation_reaper(handle.clone());
             spawn_clipboard_watcher(
                 handle.clone(),
                 db.clone(),
@@ -209,6 +214,7 @@ pub fn run() {
             app.manage(AppState {
                 db,
                 social,
+                browser,
                 mcp: mcp_mgr,
                 llm: llm_mgr,
                 automations: automations_mgr,
@@ -270,6 +276,40 @@ pub fn run() {
             commands::set_social_zoom,
             commands::set_social_ua_mode,
             commands::capture_social_frame,
+            // Pulse Browser (Native WebView2 + Ad-Block + Analytics Scraper)
+            commands::browser_list_tabs,
+            commands::browser_create_tab,
+            commands::browser_close_tab,
+            commands::browser_duplicate_tab,
+            commands::browser_toggle_pin_tab,
+            commands::browser_activate_tab,
+            commands::browser_navigate_tab,
+            commands::browser_nav_action,
+            commands::browser_sync_bounds,
+            commands::browser_hide_all,
+            commands::browser_set_overlay_paused,
+            commands::browser_set_muted,
+            commands::browser_set_zoom,
+            commands::browser_toggle_reader_mode,
+            commands::browser_toggle_force_dark,
+            commands::browser_find_in_page,
+            commands::browser_sleep_tab,
+            commands::browser_sleep_all,
+            commands::browser_get_settings,
+            commands::browser_update_settings,
+            commands::browser_get_adblock_stats,
+            commands::browser_list_bookmarks,
+            commands::browser_upsert_bookmark,
+            commands::browser_delete_bookmark,
+            commands::browser_list_history,
+            commands::browser_clear_history,
+            commands::browser_list_scrape_recipes,
+            commands::browser_upsert_scrape_recipe,
+            commands::browser_delete_scrape_recipe,
+            commands::browser_scrape_page,
+            commands::browser_list_scrape_snapshots,
+            commands::browser_delete_scrape_snapshot,
+            commands::browser_capture_screenshot,
             // Storyboards, Asset Vault & PureRef Pop-Outs
             commands::list_storyboards,
             commands::create_storyboard,
@@ -420,6 +460,7 @@ pub fn run() {
                 if let Some(state) = app_handle.try_state::<AppState>() {
                     state.llm.stop_server();
                     let _ = state.social.sleep_all(app_handle);
+                    let _ = state.browser.sleep_all(app_handle);
                 }
             }
         });

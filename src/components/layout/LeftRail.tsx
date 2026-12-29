@@ -24,20 +24,27 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   Pencil,
+  Pin,
   Plus,
+  Radar,
   RotateCcw,
   Settings,
   Shield,
+  ShieldCheck,
+  SlidersHorizontal,
   Sparkles,
+  Star,
   Sun,
   Target,
   VolumeX,
   Workflow,
+  X,
   Zap,
 } from "lucide-react";
 import { CHAMBERS, chamberForSection, getChamberMeta, type PulseChamber } from "../../lib/chambers";
 import { addDaysISO, isOverdue, normalizeDateISO, todayISO } from "../../lib/dates";
 import { springs } from "../../lib/motion";
+import { api } from "../../lib/tauri";
 import { usePulse } from "../../store/PulseContext";
 import type { AppSection, SocialAccount } from "../../types";
 
@@ -71,6 +78,7 @@ const CHAMBER_ICONS: Record<PulseChamber, React.ReactNode> = {
   plan: <Compass className="w-[18px] h-[18px]" />,
   studio: <Clapperboard className="w-[18px] h-[18px]" />,
   social: <Globe className="w-[18px] h-[18px]" />,
+  browser: <Radar className="w-[18px] h-[18px]" />,
   neural: <Brain className="w-[18px] h-[18px]" />,
 };
 
@@ -116,6 +124,20 @@ export const LeftRail: React.FC = () => {
     setAiDrawerOpen,
     sleepSocial,
     sleepAllSocial,
+    browserTabs,
+    activeBrowserTabId,
+    selectBrowserTab,
+    createBrowserTab,
+    closeBrowserTab,
+    browserBookmarks,
+    scrapeSnapshots,
+    adBlockStats,
+    setBrowserCustomizeOpen,
+    setBrowserScraperOpen,
+    setActiveScrapeSnapshotId,
+    openBrowserUrl,
+    refreshBrowser,
+    pushToast,
   } = usePulse();
 
   const [expandedPlatforms, setExpandedPlatforms] = useState<Record<string, boolean>>({});
@@ -130,6 +152,7 @@ export const LeftRail: React.FC = () => {
     plan: "today",
     studio: "storyboard",
     social: "social",
+    browser: "browser",
     neural: "local_ai",
   });
 
@@ -411,11 +434,14 @@ export const LeftRail: React.FC = () => {
                 ? "#F43F5E"
                 : ch.id === "social" && warmSocialAccounts.length > 0
                   ? "#10B981"
-                  : ch.id === "neural" && waitingApprovalsCount > 0
-                    ? "#F59E0B"
-                    : ch.id === "neural" && localLlmStatus?.state === "ready"
-                      ? "#10B981"
-                      : null;
+                  : ch.id === "browser" &&
+                      browserTabs.some((t) => t.url !== "pulse://newtab" && t.runtime_state !== "sleeping")
+                    ? "#06B6D4"
+                    : ch.id === "neural" && waitingApprovalsCount > 0
+                      ? "#F59E0B"
+                      : ch.id === "neural" && localLlmStatus?.state === "ready"
+                        ? "#10B981"
+                        : null;
 
             return (
               <motion.button
@@ -1064,6 +1090,203 @@ export const LeftRail: React.FC = () => {
                     >
                       <Plus className="w-3.5 h-3.5" />
                       Add Account / App
+                    </button>
+                  </div>
+                )}
+
+                {activeChamber === "browser" && (
+                  <div className="space-y-3.5">
+                    {/* Live Rust Shield Summary Pill */}
+                    <div
+                      className="p-2.5 rounded-xl border flex items-center justify-between gap-2"
+                      style={{
+                        backgroundColor: "rgba(6, 182, 212, 0.08)",
+                        borderColor: "rgba(6, 182, 212, 0.25)",
+                      }}
+                    >
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <ShieldCheck className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                        <span className="text-[11px] font-semibold truncate">Rust Shield</span>
+                      </div>
+                      <span className="text-[10px] font-mono text-emerald-400 shrink-0">
+                        {(adBlockStats?.total_blocked ?? 0).toLocaleString()} blocked
+                      </span>
+                    </div>
+
+                    {/* Vertical Open Tabs (Arc Style) */}
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between px-1">
+                        <span className="text-[10px] font-semibold uppercase tracking-wider" style={{ color: "var(--text-muted)" }}>
+                          Tabs ({browserTabs.length})
+                        </span>
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              const count = await api.browserSleepAll();
+                              await refreshBrowser();
+                              pushToast(`Hibernated ${count} browser tab(s)`, "success");
+                            }}
+                            className="p-1 rounded hover:bg-white/10 cursor-pointer"
+                            style={{ color: "var(--text-muted)" }}
+                            title="Hibernate idle browser tabs (Free RAM)"
+                          >
+                            <MoonStar className="w-3 h-3" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void createBrowserTab("pulse://newtab", "New Tab")}
+                            className="p-1 rounded hover:bg-white/10 cursor-pointer text-cyan-400"
+                            title="New Browser Tab (Ctrl+T)"
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="space-y-0.5">
+                        {browserTabs.map((tab) => {
+                          const isSelected = section === "browser" && activeBrowserTabId === tab.id;
+                          const isNew = tab.url === "pulse://newtab";
+                          return (
+                            <div
+                              key={tab.id}
+                              onClick={() => selectBrowserTab(tab.id)}
+                              className="group relative flex items-center gap-2 px-2 py-1.5 rounded-xl cursor-pointer transition-colors"
+                              style={{
+                                backgroundColor: isSelected ? "var(--bg-surface)" : "transparent",
+                                boxShadow: isSelected ? "inset 2px 0 0 #06B6D4" : undefined,
+                                color: isSelected ? "var(--text-primary)" : "var(--text-secondary)",
+                              }}
+                              title={`${tab.title} — ${tab.url}`}
+                            >
+                              {tab.pinned ? (
+                                <Pin className="w-3 h-3 text-cyan-400 shrink-0" />
+                              ) : (
+                                <span
+                                  className="w-2 h-2 rounded-full shrink-0"
+                                  style={{
+                                    backgroundColor:
+                                      tab.runtime_state === "active"
+                                        ? "#06B6D4"
+                                        : tab.runtime_state === "background"
+                                          ? "#10B981"
+                                          : "#64748B",
+                                  }}
+                                />
+                              )}
+                              <span className="text-[12px] font-medium truncate flex-1">
+                                {isNew ? "Startpage" : tab.title || tab.url}
+                              </span>
+                              {tab.blocked_count > 0 && (
+                                <span className="text-[9px] font-mono px-1 rounded bg-emerald-500/15 text-emerald-400 group-hover:hidden">
+                                  {tab.blocked_count}
+                                </span>
+                              )}
+                              <div className="hidden group-hover:flex items-center gap-0.5 shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={async (e) => {
+                                    e.stopPropagation();
+                                    await api.browserTogglePinTab(tab.id);
+                                    await refreshBrowser();
+                                  }}
+                                  className="p-0.5 rounded hover:bg-white/15 cursor-pointer"
+                                  title={tab.pinned ? "Unpin tab" : "Pin tab"}
+                                >
+                                  <Pin className="w-2.5 h-2.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    void closeBrowserTab(tab.id);
+                                  }}
+                                  className="p-0.5 rounded hover:bg-white/15 cursor-pointer"
+                                  title="Close tab"
+                                >
+                                  <X className="w-2.5 h-2.5" />
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {/* Bookmarks */}
+                    {browserBookmarks.length > 0 && (
+                      <div className="space-y-1">
+                        <div className="px-1 text-[10px] font-semibold uppercase tracking-wider flex items-center gap-1" style={{ color: "var(--text-muted)" }}>
+                          <Star className="w-2.5 h-2.5 text-amber-400" />
+                          Bookmarks ({browserBookmarks.length})
+                        </div>
+                        <div className="space-y-0.5 max-h-40 overflow-y-auto">
+                          {browserBookmarks.slice(0, 10).map((bm) => (
+                            <button
+                              key={bm.id}
+                              type="button"
+                              onClick={() => void openBrowserUrl(bm.url, bm.title)}
+                              className="w-full flex items-center gap-2 px-2 py-1 rounded-lg hover:bg-white/5 text-left text-[11.5px] cursor-pointer transition-colors"
+                              style={{ color: "var(--text-secondary)" }}
+                              title={bm.url}
+                            >
+                              <span
+                                className="w-2 h-2 rounded-full shrink-0"
+                                style={{ backgroundColor: bm.favicon_color || "#06B6D4" }}
+                              />
+                              <span className="truncate flex-1">{bm.title}</span>
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Recent Trend Scrapes */}
+                    {scrapeSnapshots.length > 0 && (
+                      <div className="space-y-1">
+                        <div className="px-1 text-[10px] font-semibold uppercase tracking-wider flex items-center gap-1" style={{ color: "var(--text-muted)" }}>
+                          <Radar className="w-2.5 h-2.5 text-cyan-400" />
+                          Trend Scrapes ({scrapeSnapshots.length})
+                        </div>
+                        <div className="space-y-1 max-h-36 overflow-y-auto">
+                          {scrapeSnapshots.slice(0, 5).map((snap) => (
+                            <button
+                              key={snap.id}
+                              type="button"
+                              onClick={() => {
+                                setActiveScrapeSnapshotId(snap.id);
+                                setBrowserScraperOpen(true);
+                                setSection("browser");
+                              }}
+                              className="w-full px-2 py-1.5 rounded-lg border text-left hover:border-cyan-500/40 cursor-pointer transition-colors"
+                              style={{
+                                backgroundColor: "var(--bg-canvas)",
+                                borderColor: "var(--border-subtle)",
+                              }}
+                            >
+                              <div className="text-[11px] font-medium truncate">{snap.title}</div>
+                              <div className="text-[9.5px] font-mono truncate" style={{ color: "var(--text-muted)" }}>
+                                {snap.domain} · {snap.items_count} items
+                              </div>
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Customize Browser Footer Button */}
+                    <button
+                      type="button"
+                      onClick={() => setBrowserCustomizeOpen(true)}
+                      className="w-full flex items-center justify-center gap-1.5 py-2 rounded-xl border border-dashed text-[11.5px] font-medium cursor-pointer hover:bg-white/5 transition-colors"
+                      style={{
+                        borderColor: "var(--border-strong)",
+                        color: "#22D3EE",
+                      }}
+                    >
+                      <SlidersHorizontal className="w-3.5 h-3.5" />
+                      Customize Browser
                     </button>
                   </div>
                 )}

@@ -32,14 +32,14 @@ interface ManualSection {
 const MANUAL_SECTIONS: ManualSection[] = [
   {
     id: "layout",
-    title: "Spatial Layout & Four Chambers",
+    title: "Spatial Layout & Five Chambers",
     subtitle: "How Pulse organizes your workflow without clutter",
     icon: <Compass className="w-4 h-4" />,
     accent: "#6366F1",
     items: [
       {
-        heading: "The Four Chambers (Far-Left Mode Dock)",
-        body: "Pulse splits your workspace into 4 focused phases: Plan (tasks, calendar, goals, notes), Studio (storyboards, video analysis, captions, clipboard), Social (isolated multi-account browsers), and Neural (Local GPU AI, Cloud APIs, Automations, MCP). Only the active chamber's tools appear in the sidebar.",
+        heading: "The Five Chambers (Far-Left Mode Dock)",
+        body: "Pulse splits your workspace into 5 focused phases: Plan (tasks, calendar, goals, notes), Studio (storyboards, video analysis, captions, clipboard), Social (isolated multi-account browsers), Browser (native Rust ad-blocked web + live trend scraper), and Neural (Local GPU AI, Cloud APIs, Automations, MCP). Only the active chamber's tools appear in the sidebar.",
       },
       {
         heading: "Zen Stage Mode",
@@ -132,8 +132,38 @@ const MANUAL_SECTIONS: ManualSection[] = [
         body: "Click Snip → Board to capture any social reference frame straight onto your active Storyboard. Toggle Split-View (Tasks, Captions, or Notes) beside any social account — Captions auto-link to that exact account.",
       },
       {
+        heading: "Full Desktop Browser Mode (Telegram Web A / K & All Socials)",
+        body: "Social Spaces enable native HTML5 drag-and-drop file uploads, clipboard access, microphone/camera/notifications/autoplay permissions, zoom hotkeys, autofill, context menus, and video fullscreen. Telegram includes a 1-click Web A / Web K switcher.",
+      },
+      {
         heading: "RAM Hibernation (Tab Sleep)",
         body: "Idle tabs auto-hibernate to 0 MB active RAM while keeping logins on disk. Up to 4 accounts stay warm for instant zero-reload switching; background tabs are automatically muted & paused.",
+      },
+    ],
+  },
+  {
+    id: "browser",
+    title: "Pulse Browser (Ad-Free Rust Web & Trend Scraper)",
+    subtitle: "High-performance multi-tab Chromium WebView2 with compiled Rust Ad-Block & live analytics extraction",
+    icon: <Compass className="w-4 h-4" />,
+    accent: "#06B6D4",
+    items: [
+      {
+        heading: "Compiled Rust Network Ad & Tracker Shield",
+        body: "Blocks 260+ ad/tracker/popunder/miner domains and URL patterns natively at WebView2 WebResourceRequested before bytes download, plus cosmetic banner/cookie hiding and YouTube ad-skip. Choose Off, Standard, or Aggressive, pause per-site, or add custom blocked domains.",
+        shortcut: "G",
+      },
+      {
+        heading: "Dual-Engine Analytics & Trend Scraper + Historical Diffs",
+        body: "Click Scrape & Trends on any webpage to extract metadata, headings, HTML tables, repeated cards, top keywords, prices/metrics, #hashtags, @handles, links, and images. Re-scraping the same URL computes a live Trend Diff showing newly added items and rising keywords.",
+      },
+      {
+        heading: "1-Click Pulse Workflow Harmony",
+        body: "Send any scrape straight into AI Studio (Analyze Trends), Scratchpad (Markdown brief indexed in semantic Brain), Caption Vault (pre-filled viral hook), Storyboard (screenshot or image pin), Today Tasks, or schedule a recurring Cron Trend Monitor Automation.",
+      },
+      {
+        heading: "Full UI Customization",
+        body: "Switch between Top Horizontal Tabs and Arc-Style Vertical Sidebar Tabs, pick your default Search Engine (Google, DuckDuckGo, Brave, Perplexity, YouTube, GitHub, Reddit, or Custom %s), inject Per-Domain Custom CSS, toggle Reader Mode or Force Dark, and tune idle RAM hibernation.",
       },
     ],
   },
@@ -149,8 +179,8 @@ const MANUAL_SECTIONS: ManualSection[] = [
         body: "Run 100% locally on your GPU (Ornith-1.5 9B, Qwen 3.5, or any HuggingFace GGUF) OR configure API keys in Settings → AI & Cloud APIs for Google Gemini, Anthropic Claude, OpenAI ChatGPT, OpenRouter, DeepSeek, Groq, or local Ollama. Switch providers directly from AI Studio's top bar.",
       },
       {
-        heading: "Full 48-Tool Workflow Authority",
-        body: "Both Local AI and Cloud APIs see your live Spatial World Map (including which Storyboard/Social/Tab is currently active) and can create, edit, bulk-clear, or automate anything across Tasks, Schedules, Storyboards, Captions, Notes, Goals, Multi-Account Socials, Focus Shield, Clipboard, Presets, and external MCP tools.",
+        heading: "Full 52-Tool Workflow Authority",
+        body: "Both Local AI and Cloud APIs see your live Spatial World Map (including which Storyboard/Social/Tab is currently active) and can create, edit, bulk-clear, scrape websites/trends, or automate anything across Tasks, Schedules, Storyboards, Captions, Notes, Goals, Multi-Account Socials, Pulse Browser, Focus Shield, Clipboard, Presets, and external MCP tools.",
       },
       {
         heading: "Try These Real Commands",
@@ -186,7 +216,7 @@ const MANUAL_SECTIONS: ManualSection[] = [
       },
       {
         heading: "Connect External AI Agents to Pulse MCP",
-        body: "Pulse runs a built-in MCP server exposing all 48 tools, 10 resources, and 5 prompts over Streamable HTTP (http://127.0.0.1:41937/mcp) or headless stdio (pulse.exe --mcp-stdio) for Antigravity, Claude Desktop, or Cursor.",
+        body: "Pulse runs a built-in MCP server exposing all 52 tools, 10 resources, and 5 prompts over Streamable HTTP (http://127.0.0.1:41937/mcp) or headless stdio (pulse.exe --mcp-stdio) for Antigravity, Claude Desktop, or Cursor.",
         example: "http://127.0.0.1:41937/mcp",
         shortcut: "M",
       },
@@ -269,7 +299,7 @@ export const PulseManual: React.FC = () => {
             className="text-[10px] font-mono px-2 py-0.5 rounded-full shrink-0 flex items-center gap-1"
             style={{ backgroundColor: "var(--accent-soft)", color: "var(--accent-hover)" }}
           >
-            <Sparkles className="w-2.5 h-2.5" /> 48 AI/MCP Tools
+            <Sparkles className="w-2.5 h-2.5" /> 52 AI/MCP Tools
           </span>
         </div>
 

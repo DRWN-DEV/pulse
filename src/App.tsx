@@ -45,6 +45,11 @@ const TriageDeckModal = lazy(() =>
 const AddSocialModal = lazy(() =>
   import("./components/social/AddSocialModal").then((m) => ({ default: m.AddSocialModal }))
 );
+const BrowserCustomizeModal = lazy(() =>
+  import("./components/browser/BrowserCustomizeModal").then((m) => ({
+    default: m.BrowserCustomizeModal,
+  }))
+);
 const ReviewPublishModal = lazy(() =>
   import("./components/automations/ReviewPublishModal").then((m) => ({
     default: m.ReviewPublishModal,
@@ -91,6 +96,9 @@ const WeekView = lazy(() =>
 const SocialViewport = lazy(() =>
   import("./components/social/SocialViewport").then((m) => ({ default: m.SocialViewport }))
 );
+const BrowserView = lazy(() =>
+  import("./components/browser/BrowserView").then((m) => ({ default: m.BrowserView }))
+);
 const StoryboardView = lazy(() =>
   import("./components/storyboard/StoryboardView").then((m) => ({ default: m.StoryboardView }))
 );
@@ -133,6 +141,8 @@ const PulseShell: React.FC = () => {
     updateInstalling,
     addSocialOpen,
     setAddSocialOpen,
+    browserCustomizeOpen,
+    setBrowserCustomizeOpen,
     rolloverOpen,
     setRolloverOpen,
     remindersRadarOpen,
@@ -160,6 +170,7 @@ const PulseShell: React.FC = () => {
   const mountRollover = useOpenedOnce(rolloverOpen);
   const mountTriage = useOpenedOnce(triageDeckOpen);
   const mountAddSocial = useOpenedOnce(addSocialOpen);
+  const mountBrowserCustomize = useOpenedOnce(browserCustomizeOpen);
   const mountAiDrawer = useOpenedOnce(aiDrawerOpen);
   const mountElicitation = useOpenedOnce(pendingElicitation !== null);
   const mountSettings = useOpenedOnce(settingsOpen);
@@ -201,6 +212,7 @@ const PulseShell: React.FC = () => {
         setSettingsOpen(false);
         if (!updateInstalling) setUpdateModalOpen(false);
         setAddSocialOpen(false);
+        setBrowserCustomizeOpen(false);
         setRolloverOpen(false);
         setRemindersRadarOpen(false);
         setTriageDeckOpen(false);
@@ -235,6 +247,11 @@ const PulseShell: React.FC = () => {
           break;
         case "8":
           setSection("clipboard");
+          break;
+        case "9":
+        case "g":
+        case "G":
+          setSection("browser");
           break;
         case "n":
         case "N":
@@ -289,6 +306,7 @@ const PulseShell: React.FC = () => {
     aiDrawerOpen,
     commandPaletteOpen,
     setAddSocialOpen,
+    setBrowserCustomizeOpen,
     setAiDrawerOpen,
     setCommandPaletteOpen,
     remindersRadarOpen,
@@ -350,6 +368,8 @@ const PulseShell: React.FC = () => {
         return <McpHubView />;
       case "social":
         return <SocialViewport />;
+      case "browser":
+        return <BrowserView />;
     }
   };
 
@@ -401,6 +421,7 @@ const PulseShell: React.FC = () => {
           {mountRollover && <DailyRolloverModal />}
           {mountTriage && <TriageDeckModal />}
           {mountAddSocial && <AddSocialModal />}
+          {mountBrowserCustomize && <BrowserCustomizeModal />}
           {mountAiDrawer && <AiCommandDrawer />}
           {mountElicitation && <McpElicitationModal />}
           <AnimatePresence>

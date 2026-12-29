@@ -42,7 +42,12 @@ export function getNodeLane(nodeType: string): AutomationLane {
   ) {
     return "local_gpu";
   }
-  if (nodeType === "http_request" || nodeType === "mcp_tool" || nodeType === "cloud_ai_prompt") {
+  if (
+    nodeType === "http_request" ||
+    nodeType === "scrape_url" ||
+    nodeType === "mcp_tool" ||
+    nodeType === "cloud_ai_prompt"
+  ) {
     return "external_cloud";
   }
   return "native_local";
@@ -440,6 +445,20 @@ export const NODE_CATALOG: NodeMeta[] = [
       timeout_secs: 15,
       max_retries: 2,
       backoff_ms: 400,
+    },
+  },
+  {
+    type: "scrape_url",
+    label: "Website Trend Scraper",
+    lane: "external_cloud",
+    category: "AI & MCP",
+    description:
+      "Scrape any webpage using Pulse's Rust Trend Engine — extracts headings, tables, trending keywords, metrics & diffs vs prior snapshot.",
+    color: "#06B6D4",
+    defaultConfig: {
+      url: "https://news.ycombinator.com",
+      selector: "",
+      recipe_name: "Scheduled Trend Monitor",
     },
   },
   {

@@ -18,7 +18,8 @@ export type AppSection =
   | "local_ai"
   | "automations"
   | "mcp"
-  | "social";
+  | "social"
+  | "browser";
 
 export interface Tag {
   id: string;
@@ -748,6 +749,7 @@ export type AutomationNodeType =
   | "switch_workspace"
   | "notify"
   | "http_request"
+  | "scrape_url"
   | "condition"
   | "delay"
   | "approval_gate";
@@ -1128,4 +1130,128 @@ export interface AppUpdateProgressEvent {
   total_bytes?: number | null;
   percent: number;
   detail: string;
+}
+
+// ============================================================
+// PULSE BROWSER (NATIVE RUST WEBVIEW2 + AD-BLOCK + ANALYTICS SCRAPER)
+// ============================================================
+
+export type BrowserTabLayout = "top" | "sidebar";
+export type BrowserSearchEngine =
+  | "google"
+  | "duckduckgo"
+  | "brave"
+  | "perplexity"
+  | "bing"
+  | "youtube"
+  | "github"
+  | "reddit"
+  | "custom";
+export type AdBlockLevel = "off" | "standard" | "aggressive";
+
+export interface BrowserTab {
+  id: string;
+  title: string;
+  url: string;
+  pinned: boolean;
+  muted: boolean;
+  zoom_level: number;
+  user_agent_mode: "desktop" | "mobile" | string;
+  reader_mode: boolean;
+  force_dark: boolean;
+  loading: boolean;
+  is_active: boolean;
+  runtime_state: "newtab" | "active" | "background" | "sleeping" | string;
+  blocked_count: number;
+  blocked_hosts: string[];
+  last_active_at: string;
+}
+
+export interface BrowserSettings {
+  tab_layout: BrowserTabLayout | string;
+  search_engine: BrowserSearchEngine | string;
+  custom_search_url: string;
+  adblock_level: AdBlockLevel | string;
+  allowlisted_domains: string[];
+  custom_block_domains: string[];
+  auto_sleep_mins: number;
+  force_dark: boolean;
+  show_bookmarks_bar: boolean;
+  compact_chrome: boolean;
+  homepage_url: string;
+  custom_css_by_domain: Record<string, string>;
+}
+
+export interface AdBlockStats {
+  level: AdBlockLevel | string;
+  total_blocked: number;
+  tab_blocked: number;
+  recent_hosts: string[];
+  rules_count: number;
+  est_mb_saved: number;
+  allowlisted_domains: string[];
+}
+
+export interface BrowserBookmark {
+  id: string;
+  title: string;
+  url: string;
+  folder: string;
+  favicon_color: string;
+  is_speed_dial: boolean;
+  sort_order: number;
+  created_at: string;
+}
+
+export interface UpsertBookmarkInput {
+  id?: string | null;
+  title: string;
+  url: string;
+  folder?: string | null;
+  favicon_color?: string | null;
+  is_speed_dial?: boolean | null;
+}
+
+export interface BrowserHistoryEntry {
+  id: string;
+  url: string;
+  title: string;
+  visit_count: number;
+  last_visited_at: string;
+}
+
+export interface ScrapeRecipe {
+  id: string;
+  name: string;
+  domain_pattern: string;
+  selector: string;
+  extract_mode: string;
+  notes: string;
+  created_at: string;
+}
+
+export interface UpsertScrapeRecipeInput {
+  id?: string | null;
+  name: string;
+  domain_pattern?: string | null;
+  selector: string;
+  extract_mode?: string | null;
+  notes?: string | null;
+}
+
+export interface ScrapeSnapshot {
+  id: string;
+  url: string;
+  domain: string;
+  title: string;
+  recipe_name: string;
+  word_count: number;
+  links_count: number;
+  images_count: number;
+  tables_count: number;
+  items_count: number;
+  summary_json: string;
+  payload_json: string;
+  diff_json: string;
+  created_at: string;
 }

@@ -298,10 +298,10 @@ pub async fn run_ai_command_streaming(
         };
         let system_prompt = format!(
             "You are Pulse Omniscient Overseer running inside Pulse Command OS (today: {}). \
-             You have FULL UNRESTRICTED WORKFLOW AUTHORITY across ALL 48 Pulse tools AND all connected MCP servers. \
+             You have FULL UNRESTRICTED WORKFLOW AUTHORITY across ALL 52 Pulse tools AND all connected MCP servers. \
              Below you have the live **Spatial World Map** (exact live IDs, `[CURRENT/ACTIVE]` markers, Tasks, Storyboards + Cards, Caption Drafts, Goals, Notes, Automations, Multi-Account Social Spaces, and Presets) plus the **Shared Workflow Action Ledger**.\n\
              EXECUTION RULES:\n\
-             - Execute user requests directly and completely using the exact tools (tasks, bulk clear/complete/move via `pulse_bulk_tasks`, schedules via `pulse_create_schedule`, storyboards create/edit/delete/connect/run via `pulse_delete_storyboard` etc., multi-account socials via `pulse_manage_social_account`, captions, notes, goals, focus timer/shield, clipboard, presets, automations, UI navigation via `drive_ui`, and connected MCP tools).\n\
+             - Execute user requests directly and completely using the exact tools (tasks, bulk clear/complete/move via `pulse_bulk_tasks`, schedules via `pulse_create_schedule`, storyboards create/edit/delete/connect/run via `pulse_delete_storyboard` etc., multi-account socials via `pulse_manage_social_account`, Pulse Browser & web trend scraping via `pulse_scrape_url`/`pulse_list_scrapes`/`pulse_browser_open`/`pulse_manage_bookmarks`, captions, notes, goals, focus timer/shield, clipboard, presets, automations, UI navigation via `drive_ui`, and connected MCP tools).\n\
              - For requests to post on TikTok/Instagram/X/YouTube: immediately open that Social Space in Split-View via `pulse_switch_workspace` / `drive_ui`, stage or create the Caption Vault draft via `pulse_create_content_draft`, and tell the user it is ready for 1-click publish.\n\
              - NEVER narrate intentions without calling the tool. NEVER fabricate results — execute the tool first, then confirm clearly in concise Markdown.\n\
              - Copy exact `YYYY-MM-DD` dates from Calendar Reference and format times as 24-hour `HH:MM`.{live_ctx}",
@@ -658,6 +658,26 @@ async fn run_local_compat_loop(
         &latest_prompt,
         &["switch", "open ", "go to", "navigate", "preset", "workspace", "split", "deep work", "mode"],
     );
+    let want_browser = contains_any(
+        &latest_prompt,
+        &[
+            "browser",
+            "scrape",
+            "scraper",
+            "website",
+            "webpage",
+            "url",
+            "http://",
+            "https://",
+            "trend",
+            "trends",
+            "bookmark",
+            "crawl",
+            "extract",
+            "competitor",
+            "analytics",
+        ],
+    );
 
     // @Context Precision Pins + Zero-Round-Trip Intent Auto-Hydration:
     // Inject compact live snapshots directly into Round 0 so 9B answers/executes in ONE fast pass without inspect_pulse loops!
@@ -792,6 +812,9 @@ async fn run_local_compat_loop(
                 domain_tools.push(compress_tool_for_local_9b(t));
             }
             "pulse_update_note" | "pulse_delete_note" if want_notes && want_task_edit => {
+                domain_tools.push(compress_tool_for_local_9b(t));
+            }
+            "pulse_scrape_url" | "pulse_list_scrapes" | "pulse_browser_open" | "pulse_manage_bookmarks" if want_browser => {
                 domain_tools.push(compress_tool_for_local_9b(t));
             }
             _ => {}

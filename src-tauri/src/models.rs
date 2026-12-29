@@ -1252,3 +1252,143 @@ pub struct AppUpdateProgressEvent {
     pub percent: f64,
     pub detail: String,
 }
+
+// ============================================================
+// PULSE BROWSER (NATIVE RUST WEBVIEW2 + AD-BLOCK + ANALYTICS SCRAPER)
+// ============================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BrowserTab {
+    pub id: String,
+    pub title: String,
+    pub url: String,
+    pub pinned: bool,
+    pub muted: bool,
+    pub zoom_level: f64,
+    pub user_agent_mode: String, // "desktop" | "mobile"
+    pub reader_mode: bool,
+    pub force_dark: bool,
+    pub loading: bool,
+    pub is_active: bool,
+    pub runtime_state: String, // "newtab" | "active" | "background" | "sleeping"
+    pub blocked_count: u64,
+    pub blocked_hosts: Vec<String>,
+    pub last_active_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BrowserSettings {
+    pub tab_layout: String, // "top" | "sidebar"
+    pub search_engine: String, // "google" | "duckduckgo" | "brave" | "perplexity" | "bing" | "youtube" | "github" | "reddit" | "custom"
+    pub custom_search_url: String,
+    pub adblock_level: String, // "off" | "standard" | "aggressive"
+    pub allowlisted_domains: Vec<String>,
+    pub custom_block_domains: Vec<String>,
+    pub auto_sleep_mins: i64, // 0 = never sleep
+    pub force_dark: bool,
+    pub show_bookmarks_bar: bool,
+    pub compact_chrome: bool,
+    pub homepage_url: String,
+    pub custom_css_by_domain: std::collections::HashMap<String, String>,
+}
+
+impl Default for BrowserSettings {
+    fn default() -> Self {
+        Self {
+            tab_layout: "top".to_string(),
+            search_engine: "google".to_string(),
+            custom_search_url: "https://www.google.com/search?q=%s".to_string(),
+            adblock_level: "standard".to_string(),
+            allowlisted_domains: Vec::new(),
+            custom_block_domains: Vec::new(),
+            auto_sleep_mins: 20,
+            force_dark: false,
+            show_bookmarks_bar: true,
+            compact_chrome: false,
+            homepage_url: "pulse://newtab".to_string(),
+            custom_css_by_domain: std::collections::HashMap::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct AdBlockStats {
+    pub level: String,
+    pub total_blocked: u64,
+    pub tab_blocked: u64,
+    pub recent_hosts: Vec<String>,
+    pub rules_count: usize,
+    pub est_mb_saved: f64,
+    pub allowlisted_domains: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BrowserBookmark {
+    pub id: String,
+    pub title: String,
+    pub url: String,
+    pub folder: String,
+    pub favicon_color: String,
+    pub is_speed_dial: bool,
+    pub sort_order: i64,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct UpsertBookmarkInput {
+    pub id: Option<String>,
+    pub title: String,
+    pub url: String,
+    pub folder: Option<String>,
+    pub favicon_color: Option<String>,
+    pub is_speed_dial: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BrowserHistoryEntry {
+    pub id: String,
+    pub url: String,
+    pub title: String,
+    pub visit_count: i64,
+    pub last_visited_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ScrapeRecipe {
+    pub id: String,
+    pub name: String,
+    pub domain_pattern: String,
+    pub selector: String,
+    pub extract_mode: String,
+    pub notes: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct UpsertScrapeRecipeInput {
+    pub id: Option<String>,
+    pub name: String,
+    pub domain_pattern: Option<String>,
+    pub selector: String,
+    pub extract_mode: Option<String>,
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ScrapeSnapshot {
+    pub id: String,
+    pub url: String,
+    pub domain: String,
+    pub title: String,
+    pub recipe_name: String,
+    pub word_count: i64,
+    pub links_count: i64,
+    pub images_count: i64,
+    pub tables_count: i64,
+    pub items_count: i64,
+    pub summary_json: String,
+    pub payload_json: String,
+    pub diff_json: String,
+    pub created_at: String,
+}

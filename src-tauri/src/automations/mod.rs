@@ -2315,6 +2315,65 @@ impl AutomationManager {
             attempts = attempt + 1;
             let step_res = match node.node_type.as_str() {
                 "http_request" => self.run_http_once(cfg, timeout_secs).await,
+                "scrape_url" => {
+                    let target_url = cfg
+                        .get("url")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .trim();
+                    if target_url.is_empty() {
+                        Err("scrape_url node requires `config.url`".to_string())
+                    } else {
+                        let selector = cfg.get("selector").and_then(|v| v.as_str());
+                        let recipe = cfg.get("recipe_name").and_then(|v| v.as_str()).unwrap_or("Automation Scrape");
+                        match crate::browser::scraper::scrape_url_headless(target_url, selector).await {
+                            Ok(payload) => {
+                                let url = payload.get("url").and_then(|v| v.as_str()).unwrap_or(target_url).to_string();
+                                let domain = payload.get("domain").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                                let title = payload.get("title").and_then(|v| v.as_str()).unwrap_or(&domain).to_string();
+                                let prev = self.db.get_latest_scrape_for_url(&url).ok().flatten();
+                                let diff = crate::browser::scraper::compute_scrape_diff(prev.as_ref(), &payload);
+                                let summary = json!({
+                                    "source": "automation_scrape",
+                                    "top_keywords": payload.get("top_keywords").cloned().unwrap_or_else(|| json!([])),
+                                    "metrics": payload.get("metrics").cloned().unwrap_or_else(|| json!([])),
+                                    "diff_summary": diff.get("summary").and_then(|v| v.as_str()).unwrap_or("")
+                                });
+                                let saved = self.db.save_scrape_snapshot(
+                                    &url,
+                                    &domain,
+                                    &title,
+                                    recipe,
+                                    payload.get("word_count").and_then(|v| v.as_i64()).unwrap_or(0),
+                                    payload.get("links").and_then(|v| v.as_array()).map(|a| a.len() as i64).unwrap_or(0),
+                                    payload.get("images").and_then(|v| v.as_array()).map(|a| a.len() as i64).unwrap_or(0),
+                                    payload.get("tables").and_then(|v| v.as_array()).map(|a| a.len() as i64).unwrap_or(0),
+                                    payload.get("items").and_then(|v| v.as_array()).map(|a| a.len() as i64).unwrap_or(0),
+                                    &summary.to_string(),
+                                    &payload.to_string(),
+                                    &diff.to_string(),
+                                );
+                                if let Ok(ref snap) = saved {
+                                    self.emit_frontend("pulse://browser-scrape-ready", json!(snap)).await;
+                                    self.emit_frontend("pulse://external-data-mutated", Value::Null).await;
+                                }
+                                Ok(json!({
+                                    "snapshot_id": saved.as_ref().ok().map(|s| s.id.clone()),
+                                    "url": url,
+                                    "domain": domain,
+                                    "title": title,
+                                    "word_count": payload.get("word_count").and_then(|v| v.as_i64()).unwrap_or(0),
+                                    "top_keywords": payload.get("top_keywords").cloned().unwrap_or_else(|| json!([])),
+                                    "metrics": payload.get("metrics").cloned().unwrap_or_else(|| json!([])),
+                                    "items": payload.get("items").and_then(|v| v.as_array()).map(|a| a.iter().take(20).cloned().collect::<Vec<_>>()).unwrap_or_default(),
+                                    "diff": diff,
+                                    "excerpt": payload.get("excerpt").and_then(|v| v.as_str()).unwrap_or("").chars().take(1200).collect::<String>()
+                                }))
+                            }
+                            Err(e) => Err(e),
+                        }
+                    }
+                }
                 "mcp_tool" => self.run_mcp_tool_once(auto, cfg, timeout_secs).await,
                 "cloud_ai_prompt" => {
                     let prompt = cfg
@@ -2487,7 +2546,7 @@ impl AutomationManager {
 pub fn classify_node_lane(node_type: &str) -> &'static str {
     match node_type {
         "local_ai_prompt" | "analyze_video" | "generate_social_pack" => "local_gpu",
-        "http_request" | "mcp_tool" | "cloud_ai_prompt" => "external_cloud",
+        "http_request" | "scrape_url" | "mcp_tool" | "cloud_ai_prompt" => "external_cloud",
         _ => "native_local",
     }
 }

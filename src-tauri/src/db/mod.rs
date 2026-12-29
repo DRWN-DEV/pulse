@@ -1,5 +1,6 @@
 pub mod analytics;
 pub mod automations;
+pub mod browser;
 pub mod habits;
 pub mod mcp_store;
 pub mod notes;
@@ -571,6 +572,55 @@ impl Database {
                 created_at TEXT NOT NULL
             );
             CREATE INDEX IF NOT EXISTS idx_video_analyses_created ON video_analyses(created_at DESC);
+
+            CREATE TABLE IF NOT EXISTS browser_bookmarks (
+                id TEXT PRIMARY KEY,
+                title TEXT NOT NULL,
+                url TEXT NOT NULL,
+                folder TEXT NOT NULL DEFAULT 'General',
+                favicon_color TEXT NOT NULL DEFAULT '#06B6D4',
+                is_speed_dial INTEGER NOT NULL DEFAULT 1,
+                sort_order INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS browser_history (
+                id TEXT PRIMARY KEY,
+                url TEXT NOT NULL UNIQUE,
+                title TEXT NOT NULL,
+                visit_count INTEGER NOT NULL DEFAULT 1,
+                last_visited_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_browser_history_visited ON browser_history(last_visited_at DESC);
+
+            CREATE TABLE IF NOT EXISTS scrape_recipes (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                domain_pattern TEXT NOT NULL DEFAULT '',
+                selector TEXT NOT NULL DEFAULT '',
+                extract_mode TEXT NOT NULL DEFAULT 'auto',
+                notes TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS scrape_snapshots (
+                id TEXT PRIMARY KEY,
+                url TEXT NOT NULL,
+                domain TEXT NOT NULL,
+                title TEXT NOT NULL,
+                recipe_name TEXT NOT NULL DEFAULT '',
+                word_count INTEGER NOT NULL DEFAULT 0,
+                links_count INTEGER NOT NULL DEFAULT 0,
+                images_count INTEGER NOT NULL DEFAULT 0,
+                tables_count INTEGER NOT NULL DEFAULT 0,
+                items_count INTEGER NOT NULL DEFAULT 0,
+                summary_json TEXT NOT NULL DEFAULT '{}',
+                payload_json TEXT NOT NULL DEFAULT '{}',
+                diff_json TEXT NOT NULL DEFAULT '{}',
+                created_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_scrape_snapshots_created ON scrape_snapshots(created_at DESC);
+            CREATE INDEX IF NOT EXISTS idx_scrape_snapshots_url ON scrape_snapshots(url);
             ",
         )
         .map_err(|e| format!("Migration failed: {e}"))?;
@@ -624,6 +674,29 @@ impl Database {
                     params![id, name, platform, url, icon, color, profile_key, order, now],
                 )
                 .map_err(|e| e.to_string())?;
+            }
+        }
+
+        let bookmark_count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM browser_bookmarks", [], |r| r.get(0))
+            .unwrap_or(0);
+        if bookmark_count == 0 {
+            let speed_dials = [
+                ("bmk-gtrends", "Google Trends", "https://trends.google.com/trending", "Trends", "#3B82F6", 0),
+                ("bmk-ph", "Product Hunt", "https://www.producthunt.com", "Trends", "#F97316", 1),
+                ("bmk-hn", "Hacker News", "https://news.ycombinator.com", "Research", "#F59E0B", 2),
+                ("bmk-gh-trend", "GitHub Trending", "https://github.com/trending", "Research", "#A855F7", 3),
+                ("bmk-reddit", "Reddit Popular", "https://www.reddit.com/r/popular/", "Trends", "#FF4500", 4),
+                ("bmk-yt", "YouTube", "https://www.youtube.com", "Media", "#EF4444", 5),
+                ("bmk-perplexity", "Perplexity", "https://www.perplexity.ai", "Research", "#06B6D4", 6),
+                ("bmk-wiki", "Wikipedia", "https://en.wikipedia.org", "Research", "#10B981", 7),
+            ];
+            for (id, title, url, folder, color, order) in speed_dials {
+                let _ = conn.execute(
+                    "INSERT OR IGNORE INTO browser_bookmarks (id, title, url, folder, favicon_color, is_speed_dial, sort_order, created_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, 1, ?6, ?7)",
+                    params![id, title, url, folder, color, order, now],
+                );
             }
         }
 

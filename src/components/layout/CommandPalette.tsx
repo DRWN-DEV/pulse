@@ -17,6 +17,7 @@ import {
   LocateFixed,
   Play,
   Plus,
+  Radar,
   Repeat,
   Search,
   Shield,
@@ -54,6 +55,7 @@ export const CommandPalette: React.FC = () => {
     setRolloverOpen,
     sleepAllSocial,
     checkForUpdates,
+    openBrowserUrl,
   } = usePulse();
 
   const [query, setQuery] = useState("");
@@ -135,6 +137,22 @@ export const CommandPalette: React.FC = () => {
     const q = query.trim().toLowerCase();
     const all = [
       {
+        id: "act-browser",
+        label: "Open Pulse Browser (Ad-Free Rust WebView + Trend Scraper) [G]",
+        icon: <Radar className="w-4 h-4 text-cyan-400" />,
+        run: () => setSection("browser"),
+      },
+      ...(query.trim().length > 2
+        ? [
+            {
+              id: "act-browser-open-query",
+              label: `Browse / Search "${query.trim().slice(0, 48)}" in Pulse Browser`,
+              icon: <Globe className="w-4 h-4 text-cyan-400" />,
+              run: () => void openBrowserUrl(query.trim()),
+            },
+          ]
+        : []),
+      {
         id: "act-radar",
         label: "Open Reminders & Upcoming Schedule Radar (R)",
         icon: <Bell className="w-4 h-4 text-cyan-400" />,
@@ -203,7 +221,7 @@ export const CommandPalette: React.FC = () => {
     ];
     if (!q) return all;
     return all.filter((a) => a.label.toLowerCase().includes(q));
-  }, [checkForUpdates, query, setAiDrawerOpen, setRemindersRadarOpen, setRolloverOpen, setSection, setSettingsOpen, setTriageDeckOpen, sleepAllSocial, toggleFocusShield]);
+  }, [checkForUpdates, openBrowserUrl, query, setAiDrawerOpen, setRemindersRadarOpen, setRolloverOpen, setSection, setSettingsOpen, setTriageDeckOpen, sleepAllSocial, toggleFocusShield]);
 
   const handleCaptureSubmit = async (e?: React.FormEvent) => {
     e?.preventDefault();

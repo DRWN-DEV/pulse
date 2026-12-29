@@ -439,31 +439,66 @@ export const SocialViewport: React.FC = () => {
           />
         </form>
 
-        {/* Creator Superpowers: Distraction Feed Blocker, Instant Reference Snip, Zoom, UA Switcher */}
+        {/* Creator Superpowers: Telegram Web A/K Switcher OR Distraction Feed Blocker, Instant Reference Snip, Zoom, UA Switcher */}
         <div className="flex items-center gap-1 shrink-0">
-          {/* Distraction-Free Feed Blocker */}
-          <button
-            onClick={async () => {
-              await api.setSocialFeedBlocker(account.id, !account.feed_blocker);
-              await refreshSocial();
-              pushToast(
-                !account.feed_blocker
-                  ? `Feed Blocker ON for ${account.name} — algorithmic feeds hidden!`
-                  : `Feed Blocker OFF for ${account.name}`,
-                !account.feed_blocker ? "success" : "info"
-              );
-            }}
-            className="flex items-center gap-1 px-2 py-1 rounded-lg border text-[10.5px] font-medium cursor-pointer transition-all"
-            style={{
-              backgroundColor: account.feed_blocker ? "rgba(16,185,129,0.18)" : "transparent",
-              borderColor: account.feed_blocker ? "rgba(16,185,129,0.45)" : "var(--border-subtle)",
-              color: account.feed_blocker ? "#34D399" : "var(--text-secondary)",
-            }}
-            title="Distraction-Free Feed Blocker (hides Home feed / Reels / Shorts / Trending via CSS injection)"
-          >
-            {account.feed_blocker ? <EyeOff className="w-3 h-3" /> : <Eye className="w-3 h-3" />}
-            <span className="hidden lg:inline">No-Feed</span>
-          </button>
+          {account.platform.toLowerCase() === "telegram" ? (
+            <div
+              className="flex items-center rounded-lg border p-0.5 h-7"
+              style={{ borderColor: "rgba(38, 165, 228, 0.35)", backgroundColor: "var(--bg-canvas)" }}
+              title="Full Desktop Browser Mode active (Drag-Drop, Mic/Cam, Clipboard, Fullscreen). Switch between Telegram Web A and Web K."
+            >
+              {(
+                [
+                  { id: "a", label: "Web A", url: "https://web.telegram.org/a/" },
+                  { id: "k", label: "Web K", url: "https://web.telegram.org/k/" },
+                ] as const
+              ).map((ver) => {
+                const isVer = urlBar.toLowerCase().includes(`/web.telegram.org/${ver.id}`) || urlBar.toLowerCase().includes(`telegram.org/${ver.id}`);
+                return (
+                  <button
+                    key={ver.id}
+                    type="button"
+                    onClick={async () => {
+                      setUrlBar(ver.url);
+                      await api.socialNavAction(account.id, "goto", ver.url);
+                      pushToast(`Switched Telegram to ${ver.label} (Full Desktop Browser)`, "info");
+                    }}
+                    className="px-2 py-0.5 rounded-md text-[10px] font-semibold cursor-pointer transition-colors"
+                    style={{
+                      backgroundColor: isVer ? "rgba(38, 165, 228, 0.22)" : "transparent",
+                      color: isVer ? "#38BDF8" : "var(--text-muted)",
+                    }}
+                  >
+                    {ver.label}
+                  </button>
+                );
+              })}
+            </div>
+          ) : (
+            /* Distraction-Free Feed Blocker */
+            <button
+              onClick={async () => {
+                await api.setSocialFeedBlocker(account.id, !account.feed_blocker);
+                await refreshSocial();
+                pushToast(
+                  !account.feed_blocker
+                    ? `Feed Blocker ON for ${account.name} — algorithmic feeds hidden!`
+                    : `Feed Blocker OFF for ${account.name}`,
+                  !account.feed_blocker ? "success" : "info"
+                );
+              }}
+              className="flex items-center gap-1 px-2 py-1 rounded-lg border text-[10.5px] font-medium cursor-pointer transition-all"
+              style={{
+                backgroundColor: account.feed_blocker ? "rgba(16,185,129,0.18)" : "transparent",
+                borderColor: account.feed_blocker ? "rgba(16,185,129,0.45)" : "var(--border-subtle)",
+                color: account.feed_blocker ? "#34D399" : "var(--text-secondary)",
+              }}
+              title="Distraction-Free Feed Blocker (hides Home feed / Reels / Shorts / Trending via CSS injection)"
+            >
+              {account.feed_blocker ? <EyeOff className="w-3 h-3" /> : <Eye className="w-3 h-3" />}
+              <span className="hidden lg:inline">No-Feed</span>
+            </button>
+          )}
 
           {/* Instant Reference Capture -> Storyboard */}
           <button

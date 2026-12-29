@@ -23,6 +23,7 @@ import {
 } from "../lib/sound";
 import { api } from "../lib/tauri";
 import type {
+  AdBlockStats,
   AiUiActionEvent,
   AnalyticsSummary,
   AppSection,
@@ -34,6 +35,9 @@ import type {
   AutomationRun,
   BackupInfo,
   BrainStatus,
+  BrowserBookmark,
+  BrowserSettings,
+  BrowserTab,
   BuiltInMcpStatus,
   ClipboardItem,
   ContentDraft,
@@ -53,6 +57,8 @@ import type {
   McpServerConfig,
   McpToolInfo,
   Note,
+  ScrapeRecipe,
+  ScrapeSnapshot,
   SocialAccount,
   SocialModalDraft,
   Storyboard,
@@ -200,6 +206,27 @@ interface PulseContextValue {
   analytics: AnalyticsSummary | null;
   socialAccounts: SocialAccount[];
   focusShield: boolean;
+  // Pulse Browser
+  browserTabs: BrowserTab[];
+  activeBrowserTabId: string | null;
+  setActiveBrowserTabId: (id: string | null) => void;
+  browserSettings: BrowserSettings;
+  adBlockStats: AdBlockStats | null;
+  browserBookmarks: BrowserBookmark[];
+  scrapeRecipes: ScrapeRecipe[];
+  scrapeSnapshots: ScrapeSnapshot[];
+  browserCustomizeOpen: boolean;
+  setBrowserCustomizeOpen: (v: boolean) => void;
+  browserScraperOpen: boolean;
+  setBrowserScraperOpen: (v: boolean) => void;
+  activeScrapeSnapshotId: string | null;
+  setActiveScrapeSnapshotId: (id: string | null) => void;
+  refreshBrowser: () => Promise<void>;
+  openBrowserUrl: (url: string, title?: string) => Promise<void>;
+  createBrowserTab: (url?: string, title?: string, pinned?: boolean) => Promise<BrowserTab | null>;
+  closeBrowserTab: (tabId: string) => Promise<void>;
+  selectBrowserTab: (tabId: string) => void;
+  updateBrowserSettings: (next: BrowserSettings) => Promise<void>;
   mcpServers: McpServerConfig[];
   mcpTools: McpToolInfo[];
   mcpResources: McpResourceInfo[];
@@ -300,6 +327,21 @@ const DEFAULT_SETTINGS: AppSettings = {
   has_api_key: false,
 };
 
+const DEFAULT_BROWSER_SETTINGS: BrowserSettings = {
+  tab_layout: "top",
+  search_engine: "google",
+  custom_search_url: "https://www.google.com/search?q=%s",
+  adblock_level: "standard",
+  allowlisted_domains: [],
+  custom_block_domains: [],
+  auto_sleep_mins: 20,
+  force_dark: false,
+  show_bookmarks_bar: true,
+  compact_chrome: false,
+  homepage_url: "pulse://newtab",
+  custom_css_by_domain: {},
+};
+
 const PulseContext = createContext<PulseContextValue | null>(null);
 const TelemetryContext = createContext<SystemMetrics | null>(null);
 const FocusTimerContext = createContext<FocusTimerState | null>(null);
@@ -361,6 +403,16 @@ export const PulseProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [browserCustomizeOpen, setBrowserCustomizeOpen] = useState(false);
+  const [browserScraperOpen, setBrowserScraperOpen] = useState(false);
+  const [activeScrapeSnapshotId, setActiveScrapeSnapshotId] = useState<string | null>(null);
+  const [browserTabs, setBrowserTabs] = useState<BrowserTab[]>([]);
+  const [activeBrowserTabId, setActiveBrowserTabId] = useState<string | null>(null);
+  const [browserSettings, setBrowserSettings] = useState<BrowserSettings>(DEFAULT_BROWSER_SETTINGS);
+  const [adBlockStats, setAdBlockStats] = useState<AdBlockStats | null>(null);
+  const [browserBookmarks, setBrowserBookmarks] = useState<BrowserBookmark[]>([]);
+  const [scrapeRecipes, setScrapeRecipes] = useState<ScrapeRecipe[]>([]);
+  const [scrapeSnapshots, setScrapeSnapshots] = useState<ScrapeSnapshot[]>([]);
   const [addSocialOpen, setAddSocialOpenState] = useState(false);
   const [socialModalDraft, setSocialModalDraft] = useState<SocialModalDraft | null>(null);
   const setAddSocialOpen = useCallback((v: boolean) => {
@@ -498,9 +550,13 @@ export const PulseProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     if (next !== "social") {
       void api.hideAllSocial(true);
     }
+    if (next !== "browser") {
+      void api.browserHideAll();
+    }
   }, []);
 
   const selectSocialAccount = useCallback((id: string) => {
+    void api.browserHideAll();
     setActiveSocialId(id);
     setSectionRaw("social");
   }, []);
@@ -511,6 +567,7 @@ export const PulseProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     setPendingAiPrompt(clean);
     setSectionRaw("local_ai");
     void api.hideAllSocial(true);
+    void api.browserHideAll();
   }, []);
 
   const clearPendingAiPrompt = useCallback(() => {
@@ -704,6 +761,98 @@ export const PulseProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       .catch(() => {});
   }, [activeBoardId]);
 
+  const refreshBrowser = useCallback(async () => {
+    try {
+      const [tabs, bSettings, stats, bookmarks, recipes, snaps] = await Promise.all([
+        api.browserListTabs().catch(() => [] as BrowserTab[]),
+        api.browserGetSettings().catch(() => DEFAULT_BROWSER_SETTINGS),
+        api.browserGetAdblockStats().catch(() => null),
+        api.browserListBookmarks().catch(() => [] as BrowserBookmark[]),
+        api.browserListScrapeRecipes().catch(() => [] as ScrapeRecipe[]),
+        api.browserListScrapeSnapshots(30).catch(() => [] as ScrapeSnapshot[]),
+      ]);
+      setBrowserTabs(tabs);
+      setBrowserSettings(bSettings);
+      if (stats) setAdBlockStats(stats);
+      setBrowserBookmarks(bookmarks);
+      setScrapeRecipes(recipes);
+      setScrapeSnapshots(snaps);
+      setActiveBrowserTabId((prev) => {
+        if (prev && tabs.some((t) => t.id === prev)) return prev;
+        const active = tabs.find((t) => t.is_active) ?? tabs[0];
+        return active?.id ?? null;
+      });
+    } catch (e) {
+      console.error("Failed to refresh browser state", e);
+    }
+  }, []);
+
+  const selectBrowserTab = useCallback((tabId: string) => {
+    void api.hideAllSocial(true);
+    setActiveBrowserTabId(tabId);
+    setSectionRaw("browser");
+  }, []);
+
+  const createBrowserTab = useCallback(
+    async (url?: string, title?: string, pinned?: boolean): Promise<BrowserTab | null> => {
+      try {
+        void api.hideAllSocial(true);
+        const tab = await api.browserCreateTab(url ?? null, title ?? null, pinned ?? false);
+        setActiveBrowserTabId(tab.id);
+        setSectionRaw("browser");
+        await refreshBrowser();
+        return tab;
+      } catch (e) {
+        pushToast(`Failed to open browser tab: ${String(e)}`, "error");
+        return null;
+      }
+    },
+    [pushToast, refreshBrowser]
+  );
+
+  const closeBrowserTab = useCallback(
+    async (tabId: string) => {
+      try {
+        const remaining = await api.browserCloseTab(tabId);
+        setBrowserTabs(remaining);
+        setActiveBrowserTabId((prev) => {
+          if (prev && prev !== tabId && remaining.some((t) => t.id === prev)) return prev;
+          const active = remaining.find((t) => t.is_active) ?? remaining[0];
+          return active?.id ?? null;
+        });
+      } catch (e) {
+        pushToast(`Failed to close tab: ${String(e)}`, "error");
+      }
+    },
+    [pushToast]
+  );
+
+  const openBrowserUrl = useCallback(
+    async (url: string, title?: string) => {
+      const clean = url.trim();
+      if (!clean) {
+        setSection("browser");
+        return;
+      }
+      await createBrowserTab(clean, title);
+    },
+    [createBrowserTab, setSection]
+  );
+
+  const updateBrowserSettings = useCallback(
+    async (next: BrowserSettings) => {
+      try {
+        const saved = await api.browserUpdateSettings(next);
+        setBrowserSettings(saved);
+        const stats = await api.browserGetAdblockStats().catch(() => null);
+        if (stats) setAdBlockStats(stats);
+      } catch (e) {
+        pushToast(`Failed to save browser settings: ${String(e)}`, "error");
+      }
+    },
+    [pushToast]
+  );
+
   const refreshAll = useCallback(async () => {
     const failsafe = window.setTimeout(() => setLoading(false), 3500);
     try {
@@ -712,6 +861,7 @@ export const PulseProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       await Promise.allSettled([
         refreshProductivity(),
         refreshSocial(),
+        refreshBrowser(),
         refreshMcp(),
         refreshLocalLlm(),
         refreshAutomations(),
@@ -723,11 +873,14 @@ export const PulseProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       window.clearTimeout(failsafe);
       setLoading(false);
     }
-  }, [refreshAutomations, refreshLocalLlm, refreshMcp, refreshProductivity, refreshSocial, refreshStudio]);
+  }, [refreshAutomations, refreshBrowser, refreshLocalLlm, refreshMcp, refreshProductivity, refreshSocial, refreshStudio]);
 
   useEffect(() => {
     if (section !== "social") {
       void api.hideAllSocial(true);
+    }
+    if (section !== "browser") {
+      void api.browserHideAll();
     }
   }, [section]);
 
@@ -742,6 +895,7 @@ export const PulseProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     settingsOpen ||
     shortcutsOpen ||
     addSocialOpen ||
+    browserCustomizeOpen ||
     rolloverOpen ||
     remindersRadarOpen ||
     triageDeckOpen ||
@@ -754,6 +908,9 @@ export const PulseProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   useEffect(() => {
     if (section === "social") {
       void api.setSocialOverlayPaused(hasOverlay);
+    }
+    if (section === "browser") {
+      void api.browserSetOverlayPaused(hasOverlay);
     }
   }, [section, hasOverlay]);
 
@@ -781,6 +938,56 @@ export const PulseProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         setSocialAccounts((prev) =>
           prev.map((a) => (a.id === ev.account_id ? { ...a, current_url: ev.url } : a))
         );
+      }),
+      api.onEvent("pulse://browser-state-changed", () => void refreshBrowser()),
+      api.onEvent<{ tab_id: string; url: string; title?: string }>(
+        "pulse://browser-url-changed",
+        (ev) => {
+          setBrowserTabs((prev) =>
+            prev.map((t) =>
+              t.id === ev.tab_id
+                ? { ...t, url: ev.url, title: ev.title && ev.title.trim() ? ev.title : t.title }
+                : t
+            )
+          );
+        }
+      ),
+      api.onEvent<{ tab_id: string; tab_blocked: number; total_blocked: number; host?: string }>(
+        "pulse://browser-adblock-tick",
+        (ev) => {
+          setBrowserTabs((prev) =>
+            prev.map((t) =>
+              t.id === ev.tab_id
+                ? {
+                    ...t,
+                    blocked_count: ev.tab_blocked,
+                    blocked_hosts:
+                      ev.host && !t.blocked_hosts.includes(ev.host)
+                        ? [ev.host, ...t.blocked_hosts].slice(0, 12)
+                        : t.blocked_hosts,
+                  }
+                : t
+            )
+          );
+          setAdBlockStats((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  total_blocked: ev.total_blocked,
+                  tab_blocked: ev.tab_blocked,
+                  est_mb_saved: +((ev.total_blocked * 68) / 1024).toFixed(2),
+                  recent_hosts:
+                    ev.host && !prev.recent_hosts.includes(ev.host)
+                      ? [ev.host, ...prev.recent_hosts].slice(0, 20)
+                      : prev.recent_hosts,
+                }
+              : prev
+          );
+        }
+      ),
+      api.onEvent<ScrapeSnapshot>("pulse://browser-scrape-ready", (snap) => {
+        setScrapeSnapshots((prev) => [snap, ...prev.filter((s) => s.id !== snap.id)].slice(0, 40));
+        setActiveScrapeSnapshotId(snap.id);
       }),
       api.onEvent<McpLogEntry>("pulse://mcp-log", (entry) => {
         setMcpLogs((prev) => [...prev.slice(-249), entry]);
@@ -876,6 +1083,7 @@ export const PulseProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           void refreshStudio();
           void refreshAutomations();
           void refreshSocial();
+          void refreshBrowser();
           void api.getBuiltinMcpStatus().then(setBuiltinMcp).catch(() => {});
         }
       }, 65);
@@ -905,7 +1113,7 @@ export const PulseProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       document.removeEventListener("visibilitychange", onVisibility);
       unlisteners.forEach((p) => p.then((fn) => fn()).catch(() => {}));
     };
-  }, [pushToast, refreshAll, refreshAutomations, refreshBrainStatus, refreshLocalLlm, refreshMcp, refreshProductivity, refreshSocial, refreshStudio]);
+  }, [pushToast, refreshAll, refreshAutomations, refreshBrainStatus, refreshBrowser, refreshLocalLlm, refreshMcp, refreshProductivity, refreshSocial, refreshStudio]);
 
   const timerRef = useRef(timer);
   timerRef.current = timer;
@@ -1161,8 +1369,17 @@ export const PulseProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             if (target !== "social") {
               void api.hideAllSocial(true);
             }
+            if (target !== "browser") {
+              void api.browserHideAll();
+            }
             setSectionRaw(target);
           }
+          break;
+        }
+        case "open_browser_url": {
+          const url = String(p.url ?? "pulse://newtab");
+          const title = typeof p.title === "string" ? p.title : undefined;
+          void openBrowserUrl(url, title);
           break;
         }
         case "open_automation": {
@@ -1259,7 +1476,7 @@ export const PulseProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     return () => {
       void unsub.then((fn) => fn());
     };
-  }, [refreshAutomations, refreshStudio, selectSocialAccount, socialAccounts, toggleFocusShield]);
+  }, [openBrowserUrl, refreshAutomations, refreshStudio, selectSocialAccount, socialAccounts, toggleFocusShield]);
 
   const openCalendarOnDate = useCallback(
     (iso?: string | null) => {
@@ -1982,6 +2199,26 @@ export const PulseProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       analytics,
       socialAccounts,
       focusShield,
+      browserTabs,
+      activeBrowserTabId,
+      setActiveBrowserTabId,
+      browserSettings,
+      adBlockStats,
+      browserBookmarks,
+      scrapeRecipes,
+      scrapeSnapshots,
+      browserCustomizeOpen,
+      setBrowserCustomizeOpen,
+      browserScraperOpen,
+      setBrowserScraperOpen,
+      activeScrapeSnapshotId,
+      setActiveScrapeSnapshotId,
+      refreshBrowser,
+      openBrowserUrl,
+      createBrowserTab,
+      closeBrowserTab,
+      selectBrowserTab,
+      updateBrowserSettings,
       mcpServers,
       mcpTools,
       mcpResources,
@@ -2100,6 +2337,22 @@ export const PulseProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       analytics,
       socialAccounts,
       focusShield,
+      browserTabs,
+      activeBrowserTabId,
+      browserSettings,
+      adBlockStats,
+      browserBookmarks,
+      scrapeRecipes,
+      scrapeSnapshots,
+      browserCustomizeOpen,
+      browserScraperOpen,
+      activeScrapeSnapshotId,
+      refreshBrowser,
+      openBrowserUrl,
+      createBrowserTab,
+      closeBrowserTab,
+      selectBrowserTab,
+      updateBrowserSettings,
       mcpServers,
       mcpTools,
       mcpResources,

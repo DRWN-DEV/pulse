@@ -25,7 +25,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tower_http::cors::CorsLayer;
 use uuid::Uuid;
 
-pub const BUILT_IN_TOOL_COUNT: usize = 48;
+pub const BUILT_IN_TOOL_COUNT: usize = 52;
 
 #[derive(Clone)]
 struct HttpServerState {
@@ -596,6 +596,62 @@ pub fn builtin_tool_definitions() -> Vec<Value> {
                     "dry_run": { "type": "boolean", "description": "Simulate execution without side effects (default false)" }
                 },
                 "required": ["automation_id"]
+            }
+        }),
+        json!({
+            "name": "pulse_scrape_url",
+            "description": "Scrape any website URL using Pulse's native Rust analytics & trend scraper. Extracts structured metadata, headings, tables, repeated feed cards, trending keywords, prices/metrics, #hashtags, @handles, and computes a historical Trend Diff against the previous snapshot. Saves the snapshot to SQLite and semantic memory.",
+            "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false },
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "url": { "type": "string", "description": "Target webpage URL to scrape (e.g. https://news.ycombinator.com or product/trend page)" },
+                    "selector": { "type": "string", "description": "Optional CSS-style selector hint (e.g. '.item', 'article', 'h2')" },
+                    "recipe_name": { "type": "string", "description": "Optional label for this scrape/trend monitor" }
+                },
+                "required": ["url"]
+            }
+        }),
+        json!({
+            "name": "pulse_list_scrapes",
+            "description": "List recent Pulse Browser web scrape & trend intelligence snapshots stored in SQLite.",
+            "annotations": { "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true },
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "limit": { "type": "integer", "description": "Maximum snapshots to return (default 15)" },
+                    "query": { "type": "string", "description": "Optional URL/title filter substring" }
+                }
+            }
+        }),
+        json!({
+            "name": "pulse_manage_bookmarks",
+            "description": "List, create, or delete Pulse Browser bookmarks / speed-dial research URLs.",
+            "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false },
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "create", "delete"], "description": "Operation to perform" },
+                    "bookmark_id": { "type": "string", "description": "Bookmark ID (for delete)" },
+                    "title": { "type": "string", "description": "Bookmark display title (for create)" },
+                    "url": { "type": "string", "description": "Bookmark URL (for create)" },
+                    "folder": { "type": "string", "description": "Folder name (e.g. 'Trends', 'Research', 'Competitors')" },
+                    "pinned": { "type": "boolean", "description": "Pin to Speed Dial startpage" }
+                },
+                "required": ["action"]
+            }
+        }),
+        json!({
+            "name": "pulse_browser_open",
+            "description": "Open any URL in Pulse Browser (native ad-blocked Rust WebView2) and switch the UI to the Browser chamber.",
+            "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false },
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "url": { "type": "string", "description": "URL or search query to open in Pulse Browser" },
+                    "title": { "type": "string", "description": "Optional tab label" }
+                },
+                "required": ["url"]
             }
         }),
         // ============================================================
@@ -2254,6 +2310,127 @@ pub fn execute_builtin_tool(db: &Database, name: &str, args: &Value) -> Result<V
                 "note": "Start the live Pulse desktop app HTTP MCP server to execute full async workflows with OS/AI nodes."
             }))
         }
+        "pulse_list_scrapes" => {
+            let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(15).clamp(1, 50) as usize;
+            let q = args
+                .get("query")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase();
+            let list: Vec<Value> = db
+                .list_scrape_snapshots(limit)?
+                .into_iter()
+                .filter(|s| {
+                    q.is_empty()
+                        || s.url.to_ascii_lowercase().contains(&q)
+                        || s.title.to_ascii_lowercase().contains(&q)
+                        || s.domain.to_ascii_lowercase().contains(&q)
+                        || s.recipe_name.to_ascii_lowercase().contains(&q)
+                })
+                .map(|s| {
+                    let summary_val: Value =
+                        serde_json::from_str(&s.summary_json).unwrap_or_else(|_| json!({}));
+                    let diff_val: Value =
+                        serde_json::from_str(&s.diff_json).unwrap_or_else(|_| json!({}));
+                    json!({
+                        "id": s.id,
+                        "url": s.url,
+                        "domain": s.domain,
+                        "title": s.title,
+                        "recipe_name": s.recipe_name,
+                        "word_count": s.word_count,
+                        "links_count": s.links_count,
+                        "images_count": s.images_count,
+                        "tables_count": s.tables_count,
+                        "items_count": s.items_count,
+                        "summary": summary_val,
+                        "diff": diff_val,
+                        "created_at": s.created_at
+                    })
+                })
+                .collect();
+            Ok(json!({ "count": list.len(), "snapshots": list }))
+        }
+        "pulse_manage_bookmarks" => {
+            let action = args
+                .get("action")
+                .and_then(|v| v.as_str())
+                .unwrap_or("list")
+                .trim()
+                .to_ascii_lowercase();
+            match action.as_str() {
+                "list" => {
+                    let items = db.list_browser_bookmarks()?;
+                    Ok(json!({ "action": "list", "count": items.len(), "bookmarks": items }))
+                }
+                "create" | "add" => {
+                    let url = args
+                        .get("url")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.trim())
+                        .filter(|s| !s.is_empty())
+                        .ok_or_else(|| "Missing required `url`".to_string())?;
+                    let title = args
+                        .get("title")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or_else(|| url.to_string());
+                    let folder = args
+                        .get("folder")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string());
+                    let is_speed_dial = args
+                        .get("pinned")
+                        .or_else(|| args.get("is_speed_dial"))
+                        .and_then(|v| v.as_bool());
+                    let bm = db.upsert_browser_bookmark(crate::models::UpsertBookmarkInput {
+                        id: None,
+                        title,
+                        url: url.to_string(),
+                        folder,
+                        favicon_color: None,
+                        is_speed_dial,
+                    })?;
+                    Ok(json!({ "action": "create", "bookmark": bm }))
+                }
+                "delete" | "remove" => {
+                    let id = args
+                        .get("bookmark_id")
+                        .or_else(|| args.get("id"))
+                        .and_then(|v| v.as_str())
+                        .ok_or_else(|| "Missing required `bookmark_id`".to_string())?;
+                    db.delete_browser_bookmark(id)?;
+                    Ok(json!({ "action": "delete", "deleted_bookmark_id": id }))
+                }
+                other => Err(format!("Unsupported bookmark action: {other}")),
+            }
+        }
+        "pulse_scrape_url" => {
+            let url = args
+                .get("url")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim();
+            Ok(json!({
+                "ok": true,
+                "url": url,
+                "note": "Start the live Pulse desktop app HTTP MCP server to run live HTTP/DOM web scraping."
+            }))
+        }
+        "pulse_browser_open" => {
+            let url = args
+                .get("url")
+                .and_then(|v| v.as_str())
+                .unwrap_or("pulse://newtab")
+                .trim();
+            Ok(json!({
+                "ok": true,
+                "url": url,
+                "section": "browser"
+            }))
+        }
         "inspect_pulse" => {
             let scope = args.get("scope").and_then(|v| v.as_str()).unwrap_or("tasks");
             let query = args.get("query").and_then(|v| v.as_str()).unwrap_or("");
@@ -3544,6 +3721,138 @@ pub async fn execute_live_cognitive_tool(
                     .map(|run| serde_json::to_value(run).unwrap_or(Value::Null)),
             )
         }
+        "pulse_scrape_url" => {
+            let url = args
+                .get("url")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            if url.is_empty() {
+                return Some(Err("Missing required `url`".to_string()));
+            }
+            let selector = args
+                .get("selector")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string());
+            let recipe_name = args
+                .get("recipe_name")
+                .and_then(|v| v.as_str())
+                .unwrap_or("AI / MCP Scrape")
+                .to_string();
+            let res = match crate::browser::scraper::scrape_url_headless(&url, selector.as_deref()).await {
+                Ok(data) => {
+                    let prev = db.get_latest_scrape_for_url(&url).ok().flatten();
+                    let diff = crate::browser::scraper::compute_scrape_diff(prev.as_ref(), &data);
+                    let domain = data
+                        .get("domain")
+                        .and_then(|v| v.as_str())
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                        .unwrap_or_else(|| {
+                            url::Url::parse(&url)
+                                .ok()
+                                .and_then(|u| u.host_str().map(str::to_string))
+                                .unwrap_or_default()
+                        });
+                    let title = data
+                        .get("title")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or(&url)
+                        .to_string();
+                    let word_count = data.get("word_count").and_then(|v| v.as_i64()).unwrap_or(0);
+                    let links_count = data.get("links").and_then(|v| v.as_array()).map(|a| a.len() as i64).unwrap_or(0);
+                    let images_count = data.get("images").and_then(|v| v.as_array()).map(|a| a.len() as i64).unwrap_or(0);
+                    let tables_count = data.get("tables").and_then(|v| v.as_array()).map(|a| a.len() as i64).unwrap_or(0);
+                    let items_count = data.get("items").and_then(|v| v.as_array()).map(|a| a.len() as i64).unwrap_or(0);
+                    let summary_obj = json!({
+                        "source": "rust_headless",
+                        "description": data.get("description").and_then(|v| v.as_str()).unwrap_or(""),
+                        "reading_mins": data.get("reading_mins").and_then(|v| v.as_i64()).unwrap_or(1),
+                        "top_keywords": data.get("top_keywords").cloned().unwrap_or(json!([])),
+                        "metrics": data.get("metrics").cloned().unwrap_or(json!([])),
+                        "hashtags": data.get("hashtags").cloned().unwrap_or(json!([])),
+                        "diff_summary": diff.get("summary").and_then(|v| v.as_str()).unwrap_or(""),
+                    });
+                    match db.save_scrape_snapshot(
+                        &url,
+                        &domain,
+                        &title,
+                        &recipe_name,
+                        word_count,
+                        links_count,
+                        images_count,
+                        tables_count,
+                        items_count,
+                        &summary_obj.to_string(),
+                        &data.to_string(),
+                        &diff.to_string(),
+                    ) {
+                        Ok(snap) => {
+                            if let Some(brain) = mcp.brain_manager().await {
+                                let _ = brain.reindex_all_memories().await;
+                            }
+                            mcp.emit_event(
+                                "pulse://browser-scrape-ready",
+                                serde_json::to_value(&snap).unwrap_or(Value::Null),
+                            )
+                            .await;
+                            mcp.emit_event("pulse://external-data-mutated", Value::Null).await;
+                            Ok(json!({
+                                "ok": true,
+                                "snapshot_id": snap.id,
+                                "url": snap.url,
+                                "domain": snap.domain,
+                                "title": snap.title,
+                                "word_count": snap.word_count,
+                                "items_count": snap.items_count,
+                                "tables_count": snap.tables_count,
+                                "summary": summary_obj,
+                                "items_preview": data.get("items").and_then(|v| v.as_array()).map(|a| a.iter().take(12).cloned().collect::<Vec<_>>()).unwrap_or_default(),
+                                "diff": diff
+                            }))
+                        }
+                        Err(e) => Err(e),
+                    }
+                }
+                Err(e) => Err(e),
+            };
+            Some(res)
+        }
+        "pulse_manage_bookmarks" => {
+            let res = execute_builtin_tool(db, "pulse_manage_bookmarks", args);
+            if res.is_ok() {
+                mcp.emit_event("pulse://browser-state-changed", Value::Null).await;
+                mcp.emit_event("pulse://external-data-mutated", Value::Null).await;
+            }
+            Some(res)
+        }
+        "pulse_browser_open" => {
+            let url = args
+                .get("url")
+                .and_then(|v| v.as_str())
+                .unwrap_or("pulse://newtab")
+                .trim()
+                .to_string();
+            let title = args
+                .get("title")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string());
+            mcp.emit_event(
+                "pulse:copilot_ui",
+                json!({
+                    "command": "open_browser_url",
+                    "payload": { "url": url, "title": title }
+                }),
+            )
+            .await;
+            Some(Ok(json!({
+                "ok": true,
+                "url": url,
+                "section": "browser",
+                "navigated": true
+            })))
+        }
         "inspect_pulse" => {
             let scope = args.get("scope").and_then(|v| v.as_str()).unwrap_or("manifesto");
             let query = args.get("query").and_then(|v| v.as_str()).unwrap_or("");
@@ -3968,6 +4277,8 @@ fn inspect_pulse_sync(db: &Database, scope: &str, query: &str) -> Result<Value, 
             execute_builtin_tool(db, "pulse_manage_social_account", &json!({ "action": "list" }))
         }
         "videos" | "video_analyses" => execute_builtin_tool(db, "pulse_list_video_analyses", &json!({ "limit": 20 })),
+        "browser" | "scrapes" | "trends" => execute_builtin_tool(db, "pulse_list_scrapes", &json!({ "limit": 15, "query": query })),
+        "bookmarks" => execute_builtin_tool(db, "pulse_manage_bookmarks", &json!({ "action": "list" })),
         "clipboard" => execute_builtin_tool(db, "pulse_list_clipboard", &json!({ "limit": 15 })),
         "analytics" => execute_builtin_tool(db, "pulse_get_analytics", &json!({})),
         "notes" => execute_builtin_tool(db, "pulse_list_notes", &json!({})),
@@ -4028,6 +4339,10 @@ fn map_gateway_tool(domain: &str, action: &str) -> String {
         ("automation" | "automations" | "workflow", _) => "pulse_list_automations",
         ("preset" | "presets", _) => "pulse_apply_preset",
         ("analytics" | "stats", _) => "pulse_get_analytics",
+        ("browser" | "web" | "scrape" | "scraper" | "trends", "scrape" | "extract" | "analyze" | "fetch") => "pulse_scrape_url",
+        ("browser" | "web" | "scrape" | "scraper" | "trends", "list" | "snapshots" | "history") => "pulse_list_scrapes",
+        ("browser" | "web" | "bookmarks", "bookmark" | "bookmarks" | "save_bookmark" | "delete_bookmark") => "pulse_manage_bookmarks",
+        ("browser" | "web", _) => "pulse_browser_open",
         ("social" | "social_accounts" | "accounts", "list" | "get" | "create" | "add" | "new" | "update" | "edit" | "rename" | "delete" | "remove") => "pulse_manage_social_account",
         ("workspace" | "social", _) => "pulse_switch_workspace",
         _ => return a,
@@ -4209,6 +4524,24 @@ pub fn record_tool_mutation_to_ledger(
                 .and_then(|v| v.as_str())
                 .unwrap_or("social");
             ("social", act, id, name.clone(), format!("Social Spaces > {plat}"), format!("{act} isolated social account '{name}'"))
+        }
+        "pulse_scrape_url" => {
+            let id = result.get("snapshot_id").and_then(|v| v.as_str()).map(|s| s.to_string());
+            let title = result.get("title").and_then(|v| v.as_str()).unwrap_or("Webpage").to_string();
+            let summary = result.get("summary").and_then(|v| v.as_str()).unwrap_or("Scraped webpage").to_string();
+            ("browser", "scrape", id, title, "Pulse Browser > Scraper".to_string(), summary)
+        }
+        "pulse_manage_bookmarks" => {
+            let act = result.get("action").and_then(|v| v.as_str()).unwrap_or("update");
+            if act == "list" {
+                return false;
+            }
+            let title = result.pointer("/bookmark/title").and_then(|v| v.as_str()).unwrap_or("Bookmark").to_string();
+            ("browser", act, None, title.clone(), "Pulse Browser > Bookmarks".to_string(), format!("{act} bookmark '{title}'"))
+        }
+        "pulse_browser_open" => {
+            let url = result.get("url").and_then(|v| v.as_str()).unwrap_or("pulse://newtab").to_string();
+            ("browser", "navigate", None, url.clone(), "Pulse Browser".to_string(), format!("Opened {url} in Pulse Browser"))
         }
         _ => return false,
     };

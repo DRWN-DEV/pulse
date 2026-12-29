@@ -11,7 +11,7 @@ This file is the **single source of truth** for safely understanding, modifying,
 
 - **Runtime footprint:** ~38–44 MB native Rust binary (zero Electron bloat).
 - **Local-first storage:** SQLite (`rusqlite` with `bundled-full` in **WAL mode** + **FTS5** + **`sqlite-vec`** semantic embeddings) at `%LOCALAPPDATA%\com.pulse.command\pulse.db`.
-- **Bidirectional MCP:** Built-in MCP Server (`http://127.0.0.1:41937/mcp` + headless `pulse.exe --mcp-stdio`) with **48 native tools**, **10 live resources**, and **5 prompts**, PLUS a native MCP Client Hub for connecting external stdio/HTTP MCP servers.
+- **Bidirectional MCP:** Built-in MCP Server (`http://127.0.0.1:41937/mcp` + headless `pulse.exe --mcp-stdio`) with **52 native tools**, **10 live resources**, and **5 prompts**, PLUS a native MCP Client Hub for connecting external stdio/HTTP MCP servers.
 
 ---
 
@@ -26,11 +26,12 @@ This file is the **single source of truth** for safely understanding, modifying,
 | `db/` | Local SQLite WAL + FTS5 persistence (`mod.rs`, `tasks.rs`, `studio.rs`, `social.rs`, `automations.rs`). |
 | `commands/mod.rs` | All `#[tauri::command]` IPC handlers invoked from `src/lib/tauri.ts`. |
 | `brain/mod.rs` | **3-Layer Pulse OS Brain:** Layer 1 Spatial World Map (`[CURRENT/ACTIVE]` markers), Layer 2 Event Ring-Buffer + Shared Action Ledger, Layer 3 `sqlite-vec` Semantic Memory & MCP Tool Router. |
-| `mcp/server.rs` | **48-Tool Built-In MCP Server** (Axum HTTP `:41937` + stdio JSON-RPC 2.0) + streaming binary media upload endpoint (`POST /vault/upload`) + local webhook triggers (`/webhook/:id`). |
+| `mcp/server.rs` | **52-Tool Built-In MCP Server** (Axum HTTP `:41937` + stdio JSON-RPC 2.0) + streaming binary media upload endpoint (`POST /vault/upload`) + local webhook triggers (`/webhook/:id`). |
 | `mcp/ai.rs` | Autonomous AI Orchestrator for **Local GPU GGUF** AND **9 Cloud/API Providers** (Gemini, Claude, OpenAI, OpenRouter, DeepSeek, Groq, Ollama, Custom), context budget governor, Deep Think non-empty recovery guard, prefill watchdog, live tool traces, and UI driving (`pulse://copilot-ui`). |
 | `mcp/client.rs` | Native MCP Client Manager (`stdio` child processes & Streamable HTTP/SSE servers) with auto-restart and live JSON-RPC logging. |
 | `llm/mod.rs` | Local GGUF inference engine manager (`llama-server`), binary GGUF header inspector (`block_count` + `file_type`), automatic **PrismML CUDA** routing for `PTQ1_0`/`PQ2_0`/Ternary models, universal hardware scaling (CPU / 4GB → 48GB+ VRAM), HuggingFace GGUF search & Range-resumable downloader. |
-| `social/mod.rs` | **Native Multi-WebView2 Manager** — physically isolated persistent profiles (`social_profiles/<profile_dir_key>`), warm LRU eviction (`MAX_WARM_SOCIAL_WEBVIEWS = 4`), Split-View bounds sync, RAM hibernation, Distraction-Free Feed Blocker, and Focus Shield Viscosity CSS injection. |
+| `social/mod.rs` | **Native Multi-WebView2 Manager** — physically isolated persistent profiles (`social_profiles/<profile_dir_key>`), full desktop browser parity (HTML5 drag-drop, mic/cam/clipboard/fullscreen/OAuth popups), warm LRU eviction (`MAX_WARM_SOCIAL_WEBVIEWS = 4`), Split-View bounds sync, RAM hibernation, Distraction-Free Feed Blocker, and Focus Shield Viscosity CSS injection. |
+| `browser/` | **Pulse Browser Engine** (`mod.rs`, `adblock.rs`, `scraper.rs`) — native multi-tab WebView2 browser with compiled Rust `WebResourceRequested` ad/tracker shield, dual-engine live DOM + headless Rust trend scraper with historical diffing, custom search engines, Reader Mode, Force Dark, per-domain CSS, and idle RAM hibernation. |
 | `automations/mod.rs` | **3-Lane Tokio Automation Engine:** `LOCAL` (parallel <10ms), `LOCAL AI` (VRAM-safe serialized semaphore), `CLOUD / MCP` (async retry pool) with Cron, Event Bus, OS Folder Watcher (`notify`), Clipboard Pattern, Webhook, Manual, and MCP triggers + Studio Taste Review approval gates. |
 | `video/mod.rs` | **Studio Video Intelligence:** Bundled/PATH `ffmpeg` & `ffprobe` resolution (`resolve_media_binary`), scene-cut keyframe extraction, 3×3 contact sheets, audio loudness telemetry, local Whisper CPU transcription, and multimodal Vision caption generation. |
 | `nlp/mod.rs` | Natural-language date/time/tag/priority/recurrence parser. |
