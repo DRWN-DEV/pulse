@@ -3,7 +3,6 @@ import { AnimatePresence, motion } from "motion/react";
 import {
   BarChart3,
   Bot,
-  Brain,
   Calendar,
   CalendarDays,
   ChevronDown,
@@ -278,19 +277,11 @@ export const LeftRail: React.FC = () => {
   const darwinEntries: NavEntry[] = [
     {
       id: "darwin",
-      label: "3D Constellations",
-      icon: <Sparkles className="w-4 h-4" />,
+      label: "DARWIN",
+      icon: <Dna className="w-4 h-4" />,
       badge: `G${darwinGraph?.generation ?? 1}`,
       badgeTone: "emerald",
       kbd: "D",
-    },
-    {
-      id: "local_ai",
-      label: "AI Core",
-      icon: <Brain className="w-4 h-4" />,
-      badge: localLlmStatus?.state === "ready" ? "LIVE" : "AI",
-      badgeTone: localLlmStatus?.state === "ready" ? "emerald" : "default",
-      kbd: "L",
     },
     {
       id: "automations",
@@ -368,7 +359,8 @@ export const LeftRail: React.FC = () => {
   };
 
   const renderNavRow = (item: NavEntry) => {
-    const active = section === item.id;
+    const active =
+      section === item.id || (item.id === "darwin" && section === "local_ai");
     const badgeBg =
       item.badgeTone === "danger"
         ? "rgba(244,63,94,0.18)"

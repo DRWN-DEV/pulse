@@ -1,72 +1,266 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { AnimatePresence, motion } from "motion/react";
 import {
-  ArrowUpRight,
+  ArrowRight,
+  AtSign,
   Brain,
   Check,
-  Compass,
+  Clapperboard,
   Cpu,
   Dna,
+  Download,
   FileText,
   History,
   Link2,
   ListTodo,
   Pin,
-  Play,
   Plus,
   RefreshCw,
   Search,
   Send,
-  ShieldAlert,
+  Settings,
   Sparkles,
-  Terminal,
+  Square,
+  Sun,
   Trash2,
   Unlink,
-  Workflow,
+  Wrench,
   X,
   Zap,
 } from "lucide-react";
+import { backdropVariants, modalVariants, springs } from "../../lib/motion";
 import { api } from "../../lib/tauri";
 import { usePulse } from "../../store/PulseContext";
-import type { AiChatMessage, DarwinAskResponse, DarwinNode } from "../../types";
+import type {
+  AiChatMessage,
+  AiChatSession,
+  AiToolCallTrace,
+  AppSection,
+  DarwinEdge,
+  DarwinNode,
+  LlmEnginePhaseEvent,
+  LlmStreamChunkEvent,
+  LlmStreamDoneEvent,
+} from "../../types";
+import {
+  AiActionCard,
+  extractActionCard,
+  extractMcpUiResource,
+} from "../common/AiActionCard";
 import { AutoGrowTextarea } from "../common/AutoGrowTextarea";
 import { MarkdownRenderer } from "../common/MarkdownRenderer";
+import { SandboxedWidgetFrame } from "../common/SandboxedWidgetFrame";
+import { AiTelemetryCockpit } from "../llm/AiTelemetryCockpit";
 import { ConstellationCanvas, DARWIN_KIND_COLORS } from "./ConstellationCanvas";
 
-const DARWIN_ENGINES = [
-  { id: "auto", label: "Auto (Local GPU → Cloud)" },
-  { id: "local", label: "Local GPU Only" },
-  { id: "gemini", label: "Gemini API" },
-  { id: "anthropic", label: "Claude API" },
-  { id: "openai", label: "OpenAI API" },
-  { id: "openrouter", label: "OpenRouter" },
-  { id: "deepseek", label: "DeepSeek" },
-  { id: "groq", label: "Groq" },
-  { id: "ollama", label: "Ollama" },
-];
+const LocalLlmView = lazy(() =>
+  import("../llm/LocalLlmView").then((m) => ({ default: m.LocalLlmView }))
+);
+
+const CONTEXT_PIN_CHIPS = [
+  { token: "@Today", label: "Today" },
+  { token: "@Storyboard", label: "Storyboard" },
+  { token: "@Captions", label: "Captions" },
+  { token: "@Clipboard", label: "Clipboard" },
+  { token: "@Automations", label: "Flows" },
+  { token: "@Goals", label: "Goals" },
+  { token: "@Notes", label: "Notes" },
+] as const;
+
+const QUICK_STARTERS = [
+  {
+    id: "brief",
+    title: "Daily Brief",
+    subtitle: "Priorities + memory recall",
+    accent: "#10B981",
+    icon: "sun",
+    prompt:
+      "Give me a crisp Daily Brief combining my @Today tasks, @Goals, and the most relevant stars from DARWIN (call pulse_darwin_query if helpful). Highlight my #1 focus right now.",
+  },
+  {
+    id: "links",
+    title: "Hidden Links",
+    subtitle: "Synthesize 3D constellations",
+    accent: "#22D3EE",
+    icon: "link",
+    prompt:
+      "Use pulse_darwin_query to uncover non-obvious hidden connections, overlapping patterns, or blindspots across my absorbed DARWIN constellations and recommend 3 high-leverage moves.",
+  },
+  {
+    id: "schedule",
+    title: "Plan My Day",
+    subtitle: "Auto time-block today",
+    accent: "#818CF8",
+    icon: "zap",
+    prompt:
+      "Review my @Today tasks and @Goals, then call pulse_create_schedule to build a realistic time-blocked schedule for today around my highest priorities.",
+  },
+  {
+    id: "storyboard",
+    title: "Build Storyboard",
+    subtitle: "5 scenes + flow arrows",
+    accent: "#F59E0B",
+    icon: "board",
+    prompt:
+      "Generate a punchy 5-scene 9:16 storyboard for my top current project using pulse_generate_storyboard (with creative flow connectors) and save a matching caption draft via pulse_create_content_draft.",
+  },
+] as const;
+
+const PROVIDER_DEFAULTS: Record<string, string> = {
+  local: "Ornith-1.5 9B",
+  gemini: "gemini-2.5-flash",
+  anthropic: "claude-sonnet-4-20250514",
+  openai: "gpt-4.1-mini",
+  openrouter: "anthropic/claude-sonnet-4",
+  deepseek: "deepseek-chat",
+  groq: "llama-3.3-70b-versatile",
+  ollama: "llama3.2",
+  custom: "gpt-4.1-mini",
+};
+
+function extractResultDate(result: unknown): string | null {
+  if (!result || typeof result !== "object") return null;
+  const r = result as Record<string, unknown>;
+  const direct = r.date ?? r.scheduled_date ?? r.due_date;
+  if (typeof direct === "string" && /^\d{4}-\d{2}-\d{2}/.test(direct)) return direct.slice(0, 10);
+  const taskObj = r.task as Record<string, unknown> | undefined;
+  const taskDate = taskObj?.scheduled_date ?? taskObj?.due_date;
+  if (typeof taskDate === "string" && /^\d{4}-\d{2}-\d{2}/.test(taskDate)) return taskDate.slice(0, 10);
+  const arr = r.tasks;
+  if (Array.isArray(arr) && arr.length > 0 && arr[0] && typeof arr[0] === "object") {
+    const first = arr[0] as Record<string, unknown>;
+    const firstDate = first.scheduled_date ?? first.due_date;
+    if (typeof firstDate === "string" && /^\d{4}-\d{2}-\d{2}/.test(firstDate)) return firstDate.slice(0, 10);
+  }
+  return null;
+}
+
+function toolJumpTarget(
+  toolName: string,
+  result?: unknown
+): { label: string; section: AppSection; date?: string | null } | null {
+  const resDate = extractResultDate(result);
+  switch (toolName) {
+    case "pulse_generate_storyboard":
+    case "pulse_create_storyboard_card":
+      return { label: "Storyboard", section: "storyboard" };
+    case "pulse_create_schedule":
+    case "pulse_reschedule_overdue":
+      return { label: "Calendar", section: "month", date: resDate };
+    case "pulse_create_content_draft":
+      return { label: "Caption Vault", section: "drafts" };
+    case "pulse_create_task":
+    case "pulse_update_task":
+      return resDate
+        ? { label: "Calendar", section: "month", date: resDate }
+        : { label: "Today", section: "today" };
+    case "pulse_complete_task":
+    case "pulse_control_focus":
+    case "pulse_sync_storyboard_tasks":
+      return { label: "Today", section: "today" };
+    case "pulse_create_goal":
+      return { label: "Goals", section: "goals" };
+    case "pulse_create_note":
+      return { label: "Scratchpad", section: "notes" };
+    case "build_or_edit_automation":
+    case "test_and_control_automation":
+    case "pulse_run_automation":
+      return { label: "Automations", section: "automations" };
+    default:
+      return null;
+  }
+}
+
+/**
+ * Instant client-side 3D constellation resonance matcher:
+ * lights up matching stars & 1-hop synapses in real time as you chat with DARWIN!
+ */
+function resonateConstellationForText(
+  text: string,
+  nodes: DarwinNode[],
+  edges: DarwinEdge[]
+): { nodeIds: string[]; edgeIds: string[]; topNodeId: string | null } {
+  const tokens = text
+    .toLowerCase()
+    .replace(/[^a-z0-9\s-]/g, " ")
+    .split(/\s+/)
+    .filter((w) => w.length >= 3);
+  if (tokens.length === 0 || nodes.length === 0) {
+    return { nodeIds: [], edgeIds: [], topNodeId: null };
+  }
+
+  const scored = nodes
+    .map((n) => {
+      const titleL = n.title.toLowerCase();
+      const contentL = n.content.toLowerCase();
+      const constL = n.constellation_name.toLowerCase();
+      const conceptsL = n.concepts.map((c) => c.toLowerCase());
+      let score = 0;
+      for (const tok of tokens) {
+        if (titleL.includes(tok)) score += 4;
+        if (conceptsL.some((c) => c.includes(tok))) score += 3;
+        if (constL.includes(tok)) score += 2.5;
+        if (contentL.includes(tok)) score += 1;
+      }
+      if (score > 0) score += n.luminosity * 0.8;
+      return { id: n.id, score };
+    })
+    .filter((s) => s.score > 0)
+    .sort((a, b) => b.score - a.score)
+    .slice(0, 6);
+
+  if (scored.length === 0) {
+    return { nodeIds: [], edgeIds: [], topNodeId: null };
+  }
+
+  const nodeSet = new Set(scored.map((s) => s.id));
+  const edgeIds: string[] = [];
+  for (const e of edges) {
+    if (nodeSet.has(e.source_id) || nodeSet.has(e.target_id)) {
+      edgeIds.push(e.id);
+      if (nodeSet.size < 12) {
+        nodeSet.add(e.source_id);
+        nodeSet.add(e.target_id);
+      }
+    }
+  }
+  return {
+    nodeIds: Array.from(nodeSet),
+    edgeIds,
+    topNodeId: scored[0]?.id ?? null,
+  };
+}
 
 export const DarwinBrainView: React.FC = () => {
   const {
     darwinGraph,
     refreshDarwin,
     setSection,
+    openCalendarOnDate,
     handoffToTask,
     publishFlowThread,
     pushToast,
-    launchAiPrompt,
     localLlmStatus,
-    automations,
-    runAutomation,
+    localLlmModels,
+    refreshLocalLlm,
+    refreshProductivity,
+    refreshStudio,
+    pendingAiPrompt,
+    clearPendingAiPrompt,
     mcpServers,
-    builtinMcp,
+    mcpTools,
+    settings,
+    updateSettings,
+    setSettingsOpen,
   } = usePulse();
 
+  // 3D Constellation State
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [flyToNodeId, setFlyToNodeId] = useState<string | null>(null);
-  const [rightMode, setRightMode] = useState<"cortex" | "inspector" | "evolution">("cortex");
-  const [cortexChannel, setCortexChannel] = useState<"recall" | "execute">("recall");
   const [constellationFilter, setConstellationFilter] = useState<string>("all");
-  const [kindFilter, setKindFilter] = useState<string>("all");
   const [searchTerm, setSearchTerm] = useState("");
+  const [activatedNodeIds, setActivatedNodeIds] = useState<string[]>([]);
+  const [activatedEdgeIds, setActivatedEdgeIds] = useState<string[]>([]);
   const [showAbsorbBar, setShowAbsorbBar] = useState(false);
 
   // Instant Cosmic Absorb form
@@ -77,17 +271,8 @@ export const DarwinBrainView: React.FC = () => {
   const [absorbing, setAbsorbing] = useState(false);
   const [evolving, setEvolving] = useState(false);
   const [syncingEco, setSyncingEco] = useState(false);
-  const [runningQuickAuto, setRunningQuickAuto] = useState(false);
 
-  // Unified DARWIN Cortex Console state (Graph Recall + Direct OS Execution)
-  const [cortexPrompt, setCortexPrompt] = useState("");
-  const [cortexAsking, setCortexAsking] = useState(false);
-  const [cortexResponse, setCortexResponse] = useState<DarwinAskResponse | null>(null);
-  const [execReply, setExecReply] = useState<AiChatMessage | null>(null);
-  const [activatedNodeIds, setActivatedNodeIds] = useState<string[]>([]);
-  const [activatedEdgeIds, setActivatedEdgeIds] = useState<string[]>([]);
-
-  // Obsidian-style Star Editor state
+  // Star Inspector Editor state
   const [editTitle, setEditTitle] = useState("");
   const [editContent, setEditContent] = useState("");
   const [editConcepts, setEditConcepts] = useState("");
@@ -95,23 +280,68 @@ export const DarwinBrainView: React.FC = () => {
   const [linkTargetId, setLinkTargetId] = useState("");
   const [linkRel, setLinkRel] = useState("amplifies");
 
+  // Unified Chat State (Full Streaming Local GPU + Cloud API + 58 Tools + MCP)
+  const [sessions, setSessions] = useState<AiChatSession[]>([]);
+  const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
+  const [messages, setMessages] = useState<AiChatMessage[]>([]);
+  const messagesRef = useRef(messages);
+  messagesRef.current = messages;
+  const activeSessionIdRef = useRef(activeSessionId);
+  activeSessionIdRef.current = activeSessionId;
+
+  const [input, setInput] = useState("");
+  const [streaming, setStreaming] = useState(false);
+  const [streamText, setStreamText] = useState("");
+  const [streamReasoning, setStreamReasoning] = useState("");
+  const [streamTools, setStreamTools] = useState<AiToolCallTrace[]>([]);
+  const [livePhase, setLivePhase] = useState<LlmEnginePhaseEvent | null>(null);
+  const [pinnedContextTokens, setPinnedContextTokens] = useState<string[]>([]);
+  const [fastMode, setFastMode] = useState(true);
+  const [enableMcp, setEnableMcp] = useState(true);
+  const activeReqIdRef = useRef<string | null>(null);
+  const chatScrollRef = useRef<HTMLDivElement>(null);
+
+  // Clean Popovers & Modals (Zero Main-Screen Clutter)
+  const [showHistoryPopover, setShowHistoryPopover] = useState(false);
+  const [showEvolutionPopover, setShowEvolutionPopover] = useState(false);
+  const [showContextMenu, setShowContextMenu] = useState(false);
+  const [showModelsModal, setShowModelsModal] = useState(false);
+
   useEffect(() => {
-    if (!darwinGraph) {
-      void refreshDarwin();
-    }
+    if (!darwinGraph) void refreshDarwin();
   }, [darwinGraph, refreshDarwin]);
+
+  useEffect(() => {
+    void refreshLocalLlm();
+    void api.listAiSessions().then(setSessions).catch(() => {});
+  }, [refreshLocalLlm]);
+
+  useEffect(() => {
+    if (localLlmStatus?.config) {
+      setFastMode(localLlmStatus.config.fast_mode);
+    }
+  }, [localLlmStatus?.config?.fast_mode]);
 
   const nodes = darwinGraph?.nodes ?? [];
   const edges = darwinGraph?.edges ?? [];
   const constellations = darwinGraph?.constellations ?? [];
   const evolutionLog = darwinGraph?.evolution_log ?? [];
-  const settings = darwinGraph?.settings ?? { ai_engine: "auto", auto_absorb: true, auto_evolve: true };
+  const darwinSettings = darwinGraph?.settings ?? {
+    ai_engine: "auto",
+    auto_absorb: true,
+    auto_evolve: true,
+  };
 
-  const enabledAutomations = useMemo(() => automations.filter((a) => a.enabled), [automations]);
-  const primaryAutomation = enabledAutomations[0] ?? automations[0] ?? null;
-  const connectedMcpCount = useMemo(
-    () => mcpServers.filter((s) => s.status === "connected").length,
-    [mcpServers]
+  const nodesRef = useRef(nodes);
+  nodesRef.current = nodes;
+  const edgesRef = useRef(edges);
+  edgesRef.current = edges;
+
+  const isLocalReady = localLlmStatus?.state === "ready";
+  const isCloudProvider = settings.ai_provider !== "local";
+  const downloadedModelsCount = useMemo(
+    () => localLlmModels.filter((m) => m.downloaded).length,
+    [localLlmModels]
   );
 
   const selectedNode: DarwinNode | null = useMemo(
@@ -119,13 +349,11 @@ export const DarwinBrainView: React.FC = () => {
     [nodes, selectedNodeId]
   );
 
-  // Sync editor fields when user clicks a floating 3D star
   useEffect(() => {
     if (selectedNode) {
       setEditTitle(selectedNode.title);
       setEditContent(selectedNode.content);
       setEditConcepts(selectedNode.concepts.join(", "));
-      setRightMode("inspector");
       void api.darwinTouchNode(selectedNode.id).catch(() => {});
     }
   }, [selectedNode?.id]);
@@ -134,7 +362,6 @@ export const DarwinBrainView: React.FC = () => {
     const q = searchTerm.trim().toLowerCase();
     return nodes.filter((n) => {
       if (constellationFilter !== "all" && n.constellation_id !== constellationFilter) return false;
-      if (kindFilter !== "all" && n.kind !== kindFilter) return false;
       if (!q) return true;
       return (
         n.title.toLowerCase().includes(q) ||
@@ -143,7 +370,7 @@ export const DarwinBrainView: React.FC = () => {
         n.constellation_name.toLowerCase().includes(q)
       );
     });
-  }, [constellationFilter, kindFilter, nodes, searchTerm]);
+  }, [constellationFilter, nodes, searchTerm]);
 
   const visibleNodeIdSet = useMemo(() => new Set(filteredNodes.map((n) => n.id)), [filteredNodes]);
   const filteredEdges = useMemo(
@@ -163,21 +390,237 @@ export const DarwinBrainView: React.FC = () => {
       .filter((x) => x.neighbor !== null);
   }, [edges, nodes, selectedNode]);
 
+  const persistSession = useCallback(async (nextMessages: AiChatMessage[], sessionId: string | null) => {
+    const firstUser = nextMessages.find((m) => m.role === "user");
+    if (!firstUser) return;
+    const title = firstUser.content.replace(/\s+/g, " ").trim().slice(0, 44) || "DARWIN Session";
+    try {
+      const saved = await api.saveAiSession(sessionId, title, nextMessages);
+      setActiveSessionId(saved.id);
+      const all = await api.listAiSessions();
+      setSessions(all);
+    } catch {
+      // ignore non-critical persistence failure
+    }
+  }, []);
+
+  // Live SSE Token Stream + Tool Sync + 3D Constellation Illumination
+  useEffect(() => {
+    const unsubs = [
+      api.onEvent<LlmStreamChunkEvent>("pulse://llm-stream-chunk", (ev) => {
+        if (ev.request_id !== activeReqIdRef.current) return;
+        if (ev.delta) setStreamText((prev) => prev + ev.delta);
+        if (ev.reasoning_delta) setStreamReasoning((prev) => prev + ev.reasoning_delta);
+        chatScrollRef.current?.scrollTo({
+          top: chatScrollRef.current.scrollHeight,
+          behavior: "auto",
+        });
+      }),
+      api.onEvent<{ request_id: string }>("pulse://llm-stream-reset", (ev) => {
+        if (ev.request_id !== activeReqIdRef.current) return;
+        setStreamText("");
+        setStreamReasoning("");
+      }),
+      api.onEvent<LlmEnginePhaseEvent>("pulse://llm-engine-phase", (ev) => {
+        if (ev.request_id && activeReqIdRef.current && ev.request_id !== activeReqIdRef.current) {
+          return;
+        }
+        setLivePhase(ev.phase === "idle" ? null : ev);
+      }),
+      api.onEvent<{ request_id: string; trace: AiToolCallTrace }>(
+        "pulse://llm-stream-tool",
+        (ev) => {
+          if (ev.request_id !== activeReqIdRef.current) return;
+          setStreamTools((prev) => [...prev, ev.trace]);
+          setStreamText("");
+
+          // Live-illuminate 3D stars if DARWIN tools were invoked!
+          const res = ev.trace.result as Record<string, unknown> | null | undefined;
+          if (res && typeof res === "object") {
+            const actNodes = Array.isArray(res.activated_node_ids)
+              ? (res.activated_node_ids as string[])
+              : [];
+            const actEdges = Array.isArray(res.activated_edge_ids)
+              ? (res.activated_edge_ids as string[])
+              : [];
+            if (actNodes.length > 0) {
+              setActivatedNodeIds(actNodes);
+              setActivatedEdgeIds(actEdges);
+              setFlyToNodeId(actNodes[0]);
+            }
+            const createdNode = res.node as { id?: string } | undefined;
+            if (createdNode?.id) {
+              setActivatedNodeIds([createdNode.id]);
+              setFlyToNodeId(createdNode.id);
+            }
+          }
+
+          void refreshProductivity();
+          void refreshStudio();
+          if (ev.trace.tool_name.includes("darwin") || ev.trace.tool_name.includes("trend")) {
+            void refreshDarwin();
+          }
+          chatScrollRef.current?.scrollTo({
+            top: chatScrollRef.current.scrollHeight,
+            behavior: "auto",
+          });
+        }
+      ),
+      api.onEvent<LlmStreamDoneEvent>("pulse://llm-stream-done", (ev) => {
+        if (ev.request_id !== activeReqIdRef.current) return;
+        activeReqIdRef.current = null;
+        setStreaming(false);
+        setStreamText("");
+        setStreamReasoning("");
+        setStreamTools([]);
+        setLivePhase(null);
+        const finalList = [...messagesRef.current, ev.message];
+        setMessages(finalList);
+        void persistSession(finalList, activeSessionIdRef.current);
+        void refreshProductivity();
+        void refreshStudio();
+        void refreshDarwin();
+        window.setTimeout(() => {
+          chatScrollRef.current?.scrollTo({
+            top: chatScrollRef.current.scrollHeight,
+            behavior: "smooth",
+          });
+        }, 30);
+      }),
+    ];
+    return () => {
+      unsubs.forEach((p) => p.then((fn) => fn()).catch(() => {}));
+    };
+  }, [persistSession, refreshDarwin, refreshProductivity, refreshStudio]);
+
+  const handleSendPrompt = useCallback(
+    async (overrideText?: string) => {
+      const raw = (overrideText ?? input).trim();
+      if (!raw || streaming) return;
+
+      const missingPins = pinnedContextTokens.filter(
+        (tok) => !raw.toLowerCase().includes(tok.toLowerCase())
+      );
+      const content =
+        missingPins.length > 0 && !overrideText ? `${missingPins.join(" ")} ${raw}` : raw;
+
+      // Immediately resonate the 3D floating constellation with the user's question!
+      const resonance = resonateConstellationForText(content, nodesRef.current, edgesRef.current);
+      if (resonance.nodeIds.length > 0) {
+        setActivatedNodeIds(resonance.nodeIds);
+        setActivatedEdgeIds(resonance.edgeIds);
+        if (resonance.topNodeId) setFlyToNodeId(resonance.topNodeId);
+      }
+
+      const userMsg: AiChatMessage = {
+        role: "user",
+        content,
+        timestamp: new Date().toISOString(),
+      };
+      const nextHistory = [...messagesRef.current, userMsg];
+      const reqId = `darwin-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      activeReqIdRef.current = reqId;
+      setMessages(nextHistory);
+      setInput("");
+      setShowContextMenu(false);
+      setStreaming(true);
+      setStreamText("");
+      setStreamReasoning("");
+      setStreamTools([]);
+      setLivePhase({
+        request_id: reqId,
+        phase: "assembling_context",
+        detail: "Assembling live Pulse & DARWIN context...",
+        round: 1,
+        max_rounds: 6,
+      });
+
+      window.setTimeout(() => {
+        chatScrollRef.current?.scrollTo({
+          top: chatScrollRef.current.scrollHeight,
+          behavior: "smooth",
+        });
+      }, 20);
+
+      try {
+        const resolvedMsg = await api.aiChatStream(nextHistory, enableMcp, {
+          fastMode,
+          requestId: reqId,
+          providerOverride: settings.ai_provider,
+          modelOverride: settings.ai_provider === "local" ? undefined : settings.ai_model,
+        });
+        if (activeReqIdRef.current === reqId) {
+          activeReqIdRef.current = null;
+          setStreaming(false);
+          setStreamText("");
+          setStreamReasoning("");
+          setStreamTools([]);
+          setLivePhase(null);
+          const finalList = [...messagesRef.current, resolvedMsg];
+          setMessages(finalList);
+          void persistSession(finalList, activeSessionIdRef.current);
+          void refreshProductivity();
+          void refreshStudio();
+          void refreshDarwin();
+        }
+      } catch (err) {
+        if (activeReqIdRef.current === reqId) {
+          activeReqIdRef.current = null;
+          setStreaming(false);
+          setStreamText("");
+          setStreamReasoning("");
+          setStreamTools([]);
+          setLivePhase(null);
+          setMessages((prev) => [
+            ...prev,
+            {
+              role: "assistant",
+              content: `Error: ${String(err)}`,
+              timestamp: new Date().toISOString(),
+            },
+          ]);
+        }
+      }
+    },
+    [
+      enableMcp,
+      fastMode,
+      input,
+      persistSession,
+      pinnedContextTokens,
+      refreshDarwin,
+      refreshProductivity,
+      refreshStudio,
+      settings.ai_model,
+      settings.ai_provider,
+      streaming,
+    ]
+  );
+
+  // Consume prompts dispatched from Ctrl+K, Trends Radar, Browser Scraper, Task Drawer, or Storyboard
+  useEffect(() => {
+    if (!pendingAiPrompt || streaming) return;
+    const text = pendingAiPrompt;
+    clearPendingAiPrompt();
+    void handleSendPrompt(text);
+  }, [pendingAiPrompt, streaming, clearPendingAiPrompt, handleSendPrompt]);
+
+  const handleProviderChange = async (provider: typeof settings.ai_provider) => {
+    const nextModel = PROVIDER_DEFAULTS[provider] ?? settings.ai_model;
+    await updateSettings({ ai_provider: provider, ai_model: nextModel });
+    // Keep DARWIN Evolution AI engine synced automatically with the active chat brain
+    const darwinEngine = provider === "local" ? "auto" : provider;
+    await api.darwinUpdateSettings({ ...darwinSettings, ai_engine: darwinEngine }).catch(() => {});
+    await refreshDarwin();
+  };
+
   const handleSelectNode = useCallback((id: string | null) => {
     setSelectedNodeId(id);
-    if (!id) {
-      setRightMode("cortex");
-    }
   }, []);
 
   const handlePinNodePosition = useCallback((id: string, x: number, y: number) => {
     void api.darwinUpdateNode({ id, x, y, pinned: true }).catch(() => {});
   }, []);
-
-  const handleEngineChange = async (engine: string) => {
-    await api.darwinUpdateSettings({ ...settings, ai_engine: engine });
-    await refreshDarwin();
-  };
 
   const handleAbsorbEcosystem = async () => {
     setSyncingEco(true);
@@ -185,11 +628,11 @@ export const DarwinBrainView: React.FC = () => {
       const res = await api.darwinAbsorbEcosystem();
       await refreshDarwin();
       pushToast(
-        `DARWIN absorbed ${res.absorbed} new star(s) & forged ${res.synapses_forged} synapses across Pulse!`,
+        `DARWIN absorbed ${res.absorbed} new star(s) & wired ${res.synapses_forged} synapses!`,
         "success"
       );
     } catch (err) {
-      pushToast(`Absorption error: ${String(err)}`, "error");
+      pushToast(`Sync error: ${String(err)}`, "error");
     } finally {
       setSyncingEco(false);
     }
@@ -200,15 +643,15 @@ export const DarwinBrainView: React.FC = () => {
     try {
       pushToast(
         useAi
-          ? `Running DARWIN Evolution Generation ${(darwinGraph?.generation ?? 1) + 1} with AI Synthesis...`
-          : "Running Fast Rust Synaptic Evolution...",
+          ? `Evolving DARWIN to Gen ${(darwinGraph?.generation ?? 1) + 1}...`
+          : "Running Fast Rust Synaptic Pass...",
         "info"
       );
-      const ev = await api.darwinEvolve(useAi, settings.ai_engine);
+      const engine = settings.ai_provider === "local" ? "auto" : settings.ai_provider;
+      const ev = await api.darwinEvolve(useAi, engine);
       await refreshDarwin();
-      setRightMode("evolution");
       pushToast(
-        `DARWIN evolved to Gen ${ev.generation}: +${ev.syntheses_born} syntheses, +${ev.synapses_forged} synapses (${ev.engine_used})`,
+        `Evolved to Gen ${ev.generation}: +${ev.syntheses_born} syntheses, +${ev.synapses_forged} synapses`,
         "success"
       );
     } catch (err) {
@@ -228,7 +671,7 @@ export const DarwinBrainView: React.FC = () => {
         content: absContent.trim(),
         kind: absKind,
         run_ai_enrich: absAiEnrich,
-        ai_engine: settings.ai_engine,
+        ai_engine: settings.ai_provider === "local" ? "auto" : settings.ai_provider,
       });
       await refreshDarwin();
       setAbsTitle("");
@@ -237,79 +680,11 @@ export const DarwinBrainView: React.FC = () => {
       setSelectedNodeId(star.id);
       setFlyToNodeId(star.id);
       setActivatedNodeIds([star.id]);
-      pushToast(`Star "${star.title}" ignited in ${star.constellation_name}!`, "success");
+      pushToast(`Ignited "${star.title}" in ${star.constellation_name}!`, "success");
     } catch (err) {
-      pushToast(`Could not absorb thought: ${String(err)}`, "error");
+      pushToast(`Could not absorb star: ${String(err)}`, "error");
     } finally {
       setAbsorbing(false);
-    }
-  };
-
-  const handleAskCortex = async (
-    mode: "ask" | "briefing" | "connections" | "challenge" = "ask",
-    customPrompt?: string,
-    focusNodeId?: string
-  ) => {
-    const q = (customPrompt ?? cortexPrompt).trim();
-    if (mode === "ask" && !q) return;
-    setRightMode("cortex");
-    setCortexChannel("recall");
-    setCortexAsking(true);
-    try {
-      const res = await api.darwinAsk({
-        question: q,
-        mode,
-        ai_engine: settings.ai_engine,
-        focus_node_id: focusNodeId ?? null,
-      });
-      setCortexResponse(res);
-      setActivatedNodeIds(res.activated_node_ids);
-      setActivatedEdgeIds(res.activated_edge_ids);
-      if (res.activated_node_ids[0]) {
-        setFlyToNodeId(res.activated_node_ids[0]);
-      }
-      if (!customPrompt) setCortexPrompt("");
-      await refreshDarwin();
-    } catch (err) {
-      pushToast(`DARWIN query failed: ${String(err)}`, "error");
-    } finally {
-      setCortexAsking(false);
-    }
-  };
-
-  const handleExecuteOsCommand = async (customPrompt?: string) => {
-    const q = (customPrompt ?? cortexPrompt).trim();
-    if (!q) return;
-    setRightMode("cortex");
-    setCortexChannel("execute");
-    setCortexAsking(true);
-    try {
-      const reply = await api.aiChat(
-        [
-          {
-            role: "user",
-            content: q,
-            timestamp: new Date().toISOString(),
-          },
-        ],
-        true,
-        false
-      );
-      setExecReply(reply);
-      if (!customPrompt) setCortexPrompt("");
-      await refreshDarwin();
-    } catch (err) {
-      pushToast(`DARWIN OS execution failed: ${String(err)}`, "error");
-    } finally {
-      setCortexAsking(false);
-    }
-  };
-
-  const handleSubmitCortex = () => {
-    if (cortexChannel === "execute") {
-      void handleExecuteOsCommand();
-    } else {
-      void handleAskCortex("ask");
     }
   };
 
@@ -336,19 +711,6 @@ export const DarwinBrainView: React.FC = () => {
     }
   };
 
-  const handleQuickRunFlow = async () => {
-    if (!primaryAutomation || runningQuickAuto) return;
-    setRunningQuickAuto(true);
-    try {
-      await runAutomation(primaryAutomation.id);
-      pushToast(`Triggered "${primaryAutomation.name}" from DARWIN!`, "success");
-    } catch (err) {
-      pushToast(`Flow trigger failed: ${String(err)}`, "error");
-    } finally {
-      setRunningQuickAuto(false);
-    }
-  };
-
   return (
     <div className="h-full w-full flex overflow-hidden relative" style={{ backgroundColor: "#03060E" }}>
       {/* LEFT STAGE: FULL-BLEED 3D FLOATING LIVING CONSTELLATIONS */}
@@ -365,143 +727,82 @@ export const DarwinBrainView: React.FC = () => {
           onPinNodePosition={handlePinNodePosition}
         />
 
-        {/* FLOATING TOP-LEFT SEARCH & CONSTELLATION RADAR HUD */}
-        <div className="absolute top-3 left-3 z-10 flex flex-col gap-2 max-w-[248px]">
-          <div
-            className="flex items-center gap-1.5 h-8 px-2.5 rounded-xl border backdrop-blur-xl shadow-lg"
-            style={{
-              backgroundColor: "rgba(5, 9, 20, 0.82)",
-              borderColor: "rgba(52, 211, 153, 0.22)",
-            }}
-          >
+        {/* TOP-LEFT MINIMAL SEARCH & SECTOR PILL */}
+        <div
+          className="absolute top-3 left-3 z-10 flex items-center gap-1.5 p-1 rounded-2xl border backdrop-blur-xl shadow-lg"
+          style={{
+            backgroundColor: "rgba(5, 9, 20, 0.8)",
+            borderColor: "rgba(148, 163, 184, 0.18)",
+          }}
+        >
+          <div className="flex items-center gap-1.5 px-2 h-7">
             <Search className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
             <input
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
-              placeholder="Locate star or concept..."
-              className="flex-1 min-w-0 bg-transparent text-[11.5px] text-slate-100 outline-none placeholder:text-slate-500"
+              placeholder="Find star..."
+              className="w-32 sm:w-40 bg-transparent text-[11.5px] text-slate-100 outline-none placeholder:text-slate-500"
             />
             {searchTerm && (
-              <button type="button" onClick={() => setSearchTerm("")} className="text-slate-400 hover:text-white cursor-pointer">
+              <button
+                type="button"
+                onClick={() => setSearchTerm("")}
+                className="text-slate-400 hover:text-white cursor-pointer"
+              >
                 <X className="w-3 h-3" />
               </button>
             )}
           </div>
-
           {constellations.length > 0 && (
-            <div
-              className="p-2 rounded-xl border backdrop-blur-xl space-y-1 max-h-[210px] overflow-y-auto shadow-lg"
-              style={{
-                backgroundColor: "rgba(5, 9, 20, 0.78)",
-                borderColor: "rgba(148, 163, 184, 0.16)",
-              }}
-            >
-              <div className="text-[9.5px] font-mono font-semibold uppercase tracking-widest text-slate-400 px-1 flex items-center justify-between">
-                <span>3D Sectors</span>
-                <span>{constellations.length}</span>
-              </div>
-              <button
-                type="button"
-                onClick={() => setConstellationFilter("all")}
-                className="w-full flex items-center justify-between px-2 py-1 rounded-lg text-[11px] cursor-pointer transition-colors"
-                style={{
-                  backgroundColor: constellationFilter === "all" ? "rgba(34,211,238,0.16)" : "transparent",
-                  color: constellationFilter === "all" ? "#67E8F9" : "#CBD5E1",
-                }}
+            <>
+              <span className="h-4 w-[1px] bg-white/10" />
+              <select
+                value={constellationFilter}
+                onChange={(e) => setConstellationFilter(e.target.value)}
+                className="h-7 px-2 rounded-xl bg-transparent text-[11px] text-slate-300 outline-none cursor-pointer"
+                title="Filter by 3D Constellation Sector"
               >
-                <span>All Constellations</span>
-                <span className="font-mono text-[10px] opacity-70">{nodes.length}</span>
-              </button>
-              {constellations.map((c) => {
-                const act = constellationFilter === c.id;
-                return (
-                  <button
-                    key={c.id}
-                    type="button"
-                    onClick={() => setConstellationFilter(act ? "all" : c.id)}
-                    className="w-full flex items-center gap-2 px-2 py-1 rounded-lg text-[11px] cursor-pointer transition-colors text-left"
-                    style={{
-                      backgroundColor: act ? `${c.color}24` : "transparent",
-                      color: act ? "#FFFFFF" : "#CBD5E1",
-                    }}
-                  >
-                    <span
-                      className="w-2 h-2 rounded-full shrink-0"
-                      style={{ backgroundColor: c.color, boxShadow: `0 0 8px ${c.color}` }}
-                    />
-                    <span className="truncate flex-1">{c.name}</span>
-                    <span className="font-mono text-[10px] opacity-65 shrink-0">{c.star_count}</span>
-                  </button>
-                );
-              })}
-            </div>
+                <option value="all" className="bg-slate-950">
+                  All ({nodes.length})
+                </option>
+                {constellations.map((c) => (
+                  <option key={c.id} value={c.id} className="bg-slate-950">
+                    {c.name} ({c.star_count})
+                  </option>
+                ))}
+              </select>
+            </>
           )}
-
-          <select
-            value={kindFilter}
-            onChange={(e) => setKindFilter(e.target.value)}
-            className="h-7 px-2.5 rounded-xl border text-[10.5px] outline-none cursor-pointer backdrop-blur-xl text-slate-200"
-            style={{
-              backgroundColor: "rgba(5, 9, 20, 0.84)",
-              borderColor: "rgba(148, 163, 184, 0.18)",
-            }}
-          >
-            <option value="all">All Star Archetypes</option>
-            {Object.entries(DARWIN_KIND_COLORS).map(([k, m]) => (
-              <option key={k} value={k}>
-                {m.label}
-              </option>
-            ))}
-          </select>
         </div>
 
-        {/* FLOATING TOP-RIGHT HOLOGRAPHIC EVOLUTION CONTROLS */}
+        {/* TOP-RIGHT MINIMAL GALAXY ACTIONS */}
         <div
-          className="absolute top-3 right-3 z-10 flex items-center gap-1.5 flex-wrap justify-end p-1.5 rounded-2xl border backdrop-blur-xl shadow-xl"
+          className="absolute top-3 right-3 z-10 flex items-center gap-1 p-1 rounded-2xl border backdrop-blur-xl shadow-lg"
           style={{
-            backgroundColor: "rgba(5, 9, 20, 0.84)",
+            backgroundColor: "rgba(5, 9, 20, 0.8)",
             borderColor: "rgba(52, 211, 153, 0.22)",
           }}
         >
-          <select
-            value={settings.ai_engine}
-            onChange={(e) => void handleEngineChange(e.target.value)}
-            className="h-7 px-2 rounded-xl border text-[10.5px] font-medium outline-none cursor-pointer bg-slate-950/90 text-slate-200"
-            style={{ borderColor: "rgba(148, 163, 184, 0.2)" }}
-            title="Select Local GPU or Cloud AI API for DARWIN Evolution & Graph Reasoning"
-          >
-            {DARWIN_ENGINES.map((eng) => (
-              <option key={eng.id} value={eng.id}>
-                {eng.label}
-              </option>
-            ))}
-          </select>
-
           <button
             type="button"
             onClick={() => setShowAbsorbBar((v) => !v)}
-            className="h-7 px-2.5 rounded-xl border text-[11px] font-semibold flex items-center gap-1 cursor-pointer hover:bg-white/10 text-cyan-300 transition-colors"
-            style={{
-              borderColor: "rgba(34,211,238,0.42)",
-              backgroundColor: showAbsorbBar ? "rgba(34,211,238,0.18)" : "rgba(34,211,238,0.06)",
-            }}
+            className="h-7 px-2.5 rounded-xl text-[11px] font-semibold flex items-center gap-1 cursor-pointer hover:bg-white/10 text-cyan-300 transition-colors"
+            style={{ backgroundColor: showAbsorbBar ? "rgba(34,211,238,0.16)" : "transparent" }}
+            title="Ignite a new thought or Markdown star directly in 3D space"
           >
             <Plus className="w-3.5 h-3.5" />
-            Absorb
+            Star
           </button>
-
           <button
             type="button"
             disabled={syncingEco}
             onClick={() => void handleAbsorbEcosystem()}
-            className="h-7 px-2.5 rounded-xl border text-[11px] font-medium flex items-center gap-1 cursor-pointer hover:bg-white/10 text-slate-200 disabled:opacity-45 transition-colors"
-            style={{ borderColor: "rgba(148,163,184,0.22)" }}
-            title="Absorb Notes, Trends, Goals, Tasks, Storyboards & Captions from Pulse into 3D stars"
+            className="h-7 px-2.5 rounded-xl text-[11px] font-medium flex items-center gap-1 cursor-pointer hover:bg-white/10 text-slate-200 disabled:opacity-45 transition-colors"
+            title="Absorb all Notes, Trends, Goals, Tasks, Storyboards & Captions from Pulse"
           >
             <RefreshCw className={`w-3 h-3 ${syncingEco ? "animate-spin text-cyan-400" : ""}`} />
             Sync
           </button>
-
           <button
             type="button"
             disabled={evolving}
@@ -510,875 +811,1218 @@ export const DarwinBrainView: React.FC = () => {
             style={{
               background: "linear-gradient(135deg, #10B981, #06B6D4)",
               color: "#031518",
-              boxShadow: "0 0 18px rgba(16, 185, 129, 0.34)",
+              boxShadow: "0 0 16px rgba(16, 185, 129, 0.3)",
             }}
-            title="Run DARWIN Evolution: absorb, wire 3D synapses, prune weak links & synthesize Superstars"
+            title="Run DARWIN Evolution: wire 3D synapses, prune noise & synthesize new Superstars"
           >
-            <Sparkles className={`w-3.5 h-3.5 ${evolving ? "animate-spin" : ""}`} />
+            <Sparkles className={`w-3 h-3 ${evolving ? "animate-spin" : ""}`} />
             {evolving ? "Evolving..." : "Evolve"}
           </button>
         </div>
 
-        {/* FLOATING BOTTOM-LEFT UNIFIED ECOSYSTEM NEXUS BAR */}
-        <div className="absolute bottom-3 left-3 z-10 flex flex-col gap-1.5 max-w-[calc(100%-210px)]">
-          <div className="text-[9.5px] font-mono text-slate-400/80 px-1 tracking-wide pointer-events-none select-none">
-            3D Space: Drag to orbit · Scroll to zoom · Click any hovering star to fly & inspect
-          </div>
-          <div
-            className="flex items-center gap-1.5 flex-wrap px-2 py-1.5 rounded-2xl border backdrop-blur-xl shadow-lg"
-            style={{
-              backgroundColor: "rgba(5, 9, 20, 0.82)",
-              borderColor: "rgba(148, 163, 184, 0.16)",
-            }}
+        {/* SUBTLE BOTTOM-LEFT 3D ORBIT HINT */}
+        {!selectedNode && (
+          <div className="absolute bottom-3 left-3 z-10 text-[10px] font-mono text-slate-400/75 px-2.5 py-1 rounded-xl border backdrop-blur-md pointer-events-none select-none"
+            style={{ backgroundColor: "rgba(5, 9, 20, 0.65)", borderColor: "rgba(148, 163, 184, 0.12)" }}
           >
-            <button
-              type="button"
-              onClick={() => setSection("local_ai")}
-              className="flex items-center gap-1.5 px-2 py-1 rounded-xl text-[10.5px] font-medium cursor-pointer hover:bg-white/10 transition-colors text-slate-200"
-              title="Switch to AI Core Studio (Local GPU & Cloud APIs)"
-            >
-              <span
-                className="w-1.5 h-1.5 rounded-full"
-                style={{
-                  backgroundColor: localLlmStatus?.state === "ready" ? "#10B981" : "#38BDF8",
-                  boxShadow:
-                    localLlmStatus?.state === "ready"
-                      ? "0 0 8px rgba(16,185,129,0.85)"
-                      : "0 0 6px rgba(56,189,248,0.6)",
-                }}
-              />
-              <Brain className="w-3 h-3 text-cyan-300" />
-              <span className="truncate max-w-[120px]">
-                {localLlmStatus?.state === "ready"
-                  ? localLlmStatus.active_model_name ?? "GPU Live"
-                  : "AI Core"}
-              </span>
-            </button>
-
-            <span className="text-slate-700">|</span>
-
-            <div className="flex items-center gap-0.5">
-              <button
-                type="button"
-                onClick={() => setSection("automations")}
-                className="flex items-center gap-1.5 px-2 py-1 rounded-xl text-[10.5px] font-medium cursor-pointer hover:bg-white/10 transition-colors text-slate-200"
-                title="Switch to Automations Workflows"
-              >
-                <Workflow className="w-3 h-3 text-emerald-400" />
-                <span>
-                  {enabledAutomations.length}/{automations.length} Flows
-                </span>
-              </button>
-              {primaryAutomation && (
-                <button
-                  type="button"
-                  disabled={runningQuickAuto}
-                  onClick={() => void handleQuickRunFlow()}
-                  className="p-1 rounded-lg hover:bg-emerald-500/20 text-emerald-300 cursor-pointer disabled:opacity-40"
-                  title={`Quick-run "${primaryAutomation.name}" right now`}
-                >
-                  <Play className="w-3 h-3" />
-                </button>
-              )}
-            </div>
-
-            <span className="text-slate-700">|</span>
-
-            <button
-              type="button"
-              onClick={() => setSection("mcp")}
-              className="flex items-center gap-1.5 px-2 py-1 rounded-xl text-[10.5px] font-medium cursor-pointer hover:bg-white/10 transition-colors text-slate-200"
-              title="Switch to MCP Protocol Hub (58 native tools + external servers)"
-            >
-              <Cpu className="w-3 h-3 text-violet-400" />
-              <span className="font-mono text-[10px]">
-                MCP {builtinMcp?.running ? `:${builtinMcp.port}` : "Off"}
-              </span>
-              {connectedMcpCount > 0 && (
-                <span className="text-[9.5px] font-mono text-emerald-300">+{connectedMcpCount}</span>
-              )}
-            </button>
+            Drag to orbit 3D · Scroll to zoom · Click any hovering star
           </div>
-        </div>
-
-        {/* FLOATING INSTANT COSMIC ABSORB FORM */}
-        {showAbsorbBar && (
-          <form
-            onSubmit={(e) => void handleAbsorbThought(e)}
-            className="absolute top-14 left-1/2 -translate-x-1/2 z-20 w-[min(480px,92%)] p-3.5 rounded-2xl border backdrop-blur-xl shadow-2xl space-y-2.5"
-            style={{
-              backgroundColor: "rgba(6, 11, 24, 0.95)",
-              borderColor: "rgba(34, 211, 238, 0.45)",
-              boxShadow: "0 16px 48px rgba(0, 0, 0, 0.65), 0 0 28px rgba(34, 211, 238, 0.14)",
-            }}
-          >
-            <div className="flex items-center justify-between">
-              <span className="text-[12px] font-bold text-cyan-300 flex items-center gap-1.5">
-                <Sparkles className="w-3.5 h-3.5" />
-                Ignite New 3D Knowledge Star in DARWIN
-              </span>
-              <button type="button" onClick={() => setShowAbsorbBar(false)} className="text-slate-400 hover:text-white cursor-pointer">
-                <X className="w-3.5 h-3.5" />
-              </button>
-            </div>
-            <div className="flex gap-2">
-              <input
-                autoFocus
-                value={absTitle}
-                onChange={(e) => setAbsTitle(e.target.value)}
-                placeholder="Star title (e.g. Q2 Viral Content Engine Thesis)"
-                className="flex-1 h-8 px-2.5 rounded-xl border text-[12px] bg-slate-950/90 text-slate-100 outline-none"
-                style={{ borderColor: "rgba(148,163,184,0.22)" }}
-              />
-              <select
-                value={absKind}
-                onChange={(e) => setAbsKind(e.target.value)}
-                className="h-8 px-2 rounded-xl border text-[11px] bg-slate-950/90 text-slate-200 outline-none"
-                style={{ borderColor: "rgba(148,163,184,0.22)" }}
-              >
-                <option value="thought">Thought</option>
-                <option value="note">Note</option>
-                <option value="synthesis">Insight</option>
-                <option value="goal">Goal</option>
-              </select>
-            </div>
-            <AutoGrowTextarea
-              minRows={2}
-              maxHeight={160}
-              value={absContent}
-              onChange={(e) => setAbsContent(e.target.value)}
-              placeholder="Write Markdown notes, facts, decisions, or link existing stars with [[Star Title]]..."
-              className="w-full p-2.5 rounded-xl border text-[12px] bg-slate-950/90 text-slate-100 outline-none"
-              style={{ borderColor: "rgba(148,163,184,0.22)" }}
-            />
-            <div className="flex items-center justify-between gap-2">
-              <label className="flex items-center gap-1.5 text-[11px] text-slate-300 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={absAiEnrich}
-                  onChange={(e) => setAbsAiEnrich(e.target.checked)}
-                  className="accent-emerald-400"
-                />
-                AI Distill Concepts & Summary
-              </label>
-              <button
-                type="submit"
-                disabled={absorbing || (!absTitle.trim() && !absContent.trim())}
-                className="px-3.5 py-1.5 rounded-xl text-[11.5px] font-bold cursor-pointer disabled:opacity-45"
-                style={{ backgroundColor: "#22D3EE", color: "#031318" }}
-              >
-                {absorbing ? "Absorbing..." : "Ignite Star & Wire Synapses"}
-              </button>
-            </div>
-          </form>
         )}
-      </div>
 
-      {/* RIGHT COGNITIVE CONSOLE: DARWIN CORTEX (RECALL + OS EXECUTE) | STAR INSPECTOR | EVOLUTION DNA */}
-      <aside
-        className="w-[432px] shrink-0 h-full border-l flex flex-col overflow-hidden"
-        style={{
-          backgroundColor: "rgba(8, 12, 24, 0.98)",
-          borderColor: "rgba(52, 211, 153, 0.14)",
-        }}
-      >
-        {/* Mode Switcher Tabs */}
-        <div
-          className="p-2 border-b flex items-center gap-1 shrink-0"
-          style={{ borderColor: "rgba(148, 163, 184, 0.14)" }}
-        >
-          {(
-            [
-              { id: "cortex", label: "DARWIN Cortex", icon: <Sparkles className="w-3.5 h-3.5" /> },
-              { id: "inspector", label: selectedNode ? "Star Inspector" : "Inspector", icon: <Compass className="w-3.5 h-3.5" /> },
-              { id: "evolution", label: `Evolution (${evolutionLog.length})`, icon: <History className="w-3.5 h-3.5" /> },
-            ] as const
-          ).map((tab) => {
-            const act = rightMode === tab.id;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => setRightMode(tab.id)}
-                className="flex-1 flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-lg text-[11px] font-semibold cursor-pointer transition-colors"
-                style={{
-                  backgroundColor: act ? "rgba(52, 211, 153, 0.16)" : "transparent",
-                  color: act ? "#34D399" : "#94A3B8",
-                }}
-              >
-                {tab.icon}
-                <span className="truncate">{tab.label}</span>
-              </button>
-            );
-          })}
-        </div>
-
-        {/* PANEL 1: UNIFIED DARWIN CORTEX (3D GRAPH RECALL + 58-TOOL OS EXECUTION) */}
-        {rightMode === "cortex" && (
-          <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
-            {/* Dual Channel Switcher + Cognitive Directives */}
-            <div className="p-3 border-b space-y-2.5 shrink-0" style={{ borderColor: "rgba(148,163,184,0.12)" }}>
-              <div
-                className="grid grid-cols-2 gap-1 p-1 rounded-xl border"
-                style={{ backgroundColor: "rgba(4, 7, 15, 0.85)", borderColor: "rgba(148,163,184,0.16)" }}
-              >
-                <button
-                  type="button"
-                  onClick={() => setCortexChannel("recall")}
-                  className="py-1.5 px-2 rounded-lg text-[11px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-all"
-                  style={{
-                    backgroundColor: cortexChannel === "recall" ? "rgba(16,185,129,0.2)" : "transparent",
-                    color: cortexChannel === "recall" ? "#34D399" : "#94A3B8",
-                  }}
-                >
-                  <Dna className="w-3.5 h-3.5" />
-                  3D Graph Recall
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setCortexChannel("execute")}
-                  className="py-1.5 px-2 rounded-lg text-[11px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-all"
-                  style={{
-                    backgroundColor: cortexChannel === "execute" ? "rgba(34,211,238,0.18)" : "transparent",
-                    color: cortexChannel === "execute" ? "#67E8F9" : "#94A3B8",
-                  }}
-                >
-                  <Terminal className="w-3.5 h-3.5" />
-                  Execute OS (58 Tools)
-                </button>
-              </div>
-
-              {cortexChannel === "recall" ? (
-                <div className="grid grid-cols-3 gap-1.5">
-                  <button
-                    type="button"
-                    disabled={cortexAsking}
-                    onClick={() => void handleAskCortex("briefing")}
-                    className="p-2 rounded-xl border text-left hover:border-emerald-400/50 cursor-pointer transition-colors"
-                    style={{ backgroundColor: "rgba(16,185,129,0.08)", borderColor: "rgba(16,185,129,0.28)" }}
-                  >
-                    <Zap className="w-3.5 h-3.5 text-emerald-400 mb-1" />
-                    <div className="text-[10.5px] font-semibold text-slate-100">Daily Brief</div>
-                  </button>
-                  <button
-                    type="button"
-                    disabled={cortexAsking}
-                    onClick={() => void handleAskCortex("connections")}
-                    className="p-2 rounded-xl border text-left hover:border-cyan-400/50 cursor-pointer transition-colors"
-                    style={{ backgroundColor: "rgba(6,182,212,0.08)", borderColor: "rgba(6,182,212,0.28)" }}
-                  >
-                    <Link2 className="w-3.5 h-3.5 text-cyan-400 mb-1" />
-                    <div className="text-[10.5px] font-semibold text-slate-100">Hidden Links</div>
-                  </button>
-                  <button
-                    type="button"
-                    disabled={cortexAsking}
-                    onClick={() => void handleAskCortex("challenge")}
-                    className="p-2 rounded-xl border text-left hover:border-rose-400/50 cursor-pointer transition-colors"
-                    style={{ backgroundColor: "rgba(244,63,94,0.08)", borderColor: "rgba(244,63,94,0.28)" }}
-                  >
-                    <ShieldAlert className="w-3.5 h-3.5 text-rose-400 mb-1" />
-                    <div className="text-[10.5px] font-semibold text-slate-100">Blindspots</div>
-                  </button>
-                </div>
-              ) : (
-                <div className="flex items-center justify-between gap-2 text-[10.5px] text-slate-400 px-0.5">
-                  <span>Direct autonomous tool execution across Pulse, Flows & MCP.</span>
-                  <button
-                    type="button"
-                    onClick={() => setSection("local_ai")}
-                    className="shrink-0 inline-flex items-center gap-1 text-cyan-300 hover:underline font-medium cursor-pointer"
-                  >
-                    Full AI Core
-                    <ArrowUpRight className="w-3 h-3" />
-                  </button>
-                </div>
-              )}
-            </div>
-
-            {/* Response Stage */}
-            <div className="flex-1 overflow-y-auto p-3.5 space-y-3">
-              {cortexAsking ? (
-                <div className="py-12 text-center space-y-3">
-                  <div className="w-10 h-10 rounded-full mx-auto border-2 border-emerald-400 border-t-transparent animate-spin" />
-                  <div className="text-[12px] font-medium text-emerald-300">
-                    {cortexChannel === "execute"
-                      ? "DARWIN AI Core Executing Workspace Command..."
-                      : "Traversing 3D Constellation Synapses & Synthesizing..."}
-                  </div>
-                </div>
-              ) : cortexChannel === "execute" ? (
-                !execReply ? (
-                  <div className="py-8 text-center space-y-3">
-                    <div className="w-12 h-12 rounded-2xl mx-auto flex items-center justify-center bg-cyan-500/12 text-cyan-400 border border-cyan-500/25">
-                      <Terminal className="w-6 h-6" />
-                    </div>
-                    <div className="space-y-1.5 px-3">
-                      <div className="text-[13.5px] font-bold text-slate-100">DARWIN Direct OS Execution</div>
-                      <p className="text-[11.5px] leading-relaxed text-slate-400">
-                        Command DARWIN to act directly across your entire Pulse ecosystem — create schedules, run Trend Sweeps, launch Automations, build Storyboards, or invoke connected MCP servers.
-                      </p>
-                    </div>
-                    <div className="flex flex-wrap justify-center gap-1.5 pt-1">
-                      {[
-                        "What are my top priorities today?",
-                        "Run a trends sweep and absorb top signals",
-                        "List my active automations",
-                      ].map((sample) => (
-                        <button
-                          key={sample}
-                          type="button"
-                          onClick={() => void handleExecuteOsCommand(sample)}
-                          className="px-2.5 py-1 rounded-lg border text-[10.5px] text-slate-300 hover:text-cyan-300 hover:border-cyan-400/40 cursor-pointer transition-colors"
-                          style={{ borderColor: "rgba(148,163,184,0.2)", backgroundColor: "rgba(15,23,42,0.5)" }}
-                        >
-                          {sample}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                ) : (
-                  <div className="space-y-3">
-                    {execReply.tool_calls && execReply.tool_calls.length > 0 && (
-                      <div className="flex flex-wrap gap-1">
-                        {execReply.tool_calls.map((tc, i) => (
-                          <span
-                            key={`${tc.tool_name}-${i}`}
-                            className="px-2 py-0.5 rounded-md font-mono text-[10px] border"
-                            style={{
-                              backgroundColor: tc.is_error ? "rgba(244,63,94,0.12)" : "rgba(34,211,238,0.12)",
-                              borderColor: tc.is_error ? "rgba(244,63,94,0.35)" : "rgba(34,211,238,0.3)",
-                              color: tc.is_error ? "#FDA4AF" : "#67E8F9",
-                            }}
-                          >
-                            {tc.server_name} → {tc.tool_name}
-                          </span>
-                        ))}
-                      </div>
-                    )}
-                    <div
-                      className="p-3.5 rounded-2xl border text-[12px] leading-relaxed text-slate-100"
-                      style={{ backgroundColor: "rgba(15, 23, 42, 0.72)", borderColor: "rgba(34, 211, 238, 0.28)" }}
-                    >
-                      <MarkdownRenderer content={execReply.content} />
-                    </div>
-                    <div className="grid grid-cols-2 gap-1.5">
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          const star = await api.darwinAbsorbThought({
-                            title: `DARWIN Action Output (${new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })})`,
-                            content: execReply.content,
-                            kind: "synthesis",
-                          });
-                          await refreshDarwin();
-                          setSelectedNodeId(star.id);
-                          setFlyToNodeId(star.id);
-                          pushToast("Absorbed AI execution output into 3D constellation!", "success");
-                        }}
-                        className="flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-xl border text-[10.5px] font-semibold cursor-pointer text-emerald-300"
-                        style={{ backgroundColor: "rgba(52,211,153,0.12)", borderColor: "rgba(52,211,153,0.35)" }}
-                      >
-                        <Sparkles className="w-3 h-3" />
-                        Absorb as Star
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setSection("local_ai")}
-                        className="flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-xl border text-[10.5px] cursor-pointer hover:bg-white/5 text-cyan-300"
-                        style={{ borderColor: "rgba(34,211,238,0.28)" }}
-                      >
-                        <Brain className="w-3 h-3" />
-                        Open Full AI Core
-                      </button>
-                    </div>
-                  </div>
-                )
-              ) : !cortexResponse ? (
-                <div className="py-8 text-center space-y-3">
-                  <div className="w-12 h-12 rounded-2xl mx-auto flex items-center justify-center bg-emerald-500/12 text-emerald-400 border border-emerald-500/25">
-                    <Dna className="w-6 h-6" />
-                  </div>
-                  <div className="space-y-1.5 px-3">
-                    <div className="text-[13.5px] font-bold text-slate-100">DARWIN Cortex Online</div>
-                    <p className="text-[11.5px] leading-relaxed text-slate-400">
-                      Ask across your entire absorbed 3D universe — Notes, Breakout Trends, Goals, Tasks, Storyboards & Insights. DARWIN traverses 2-hop synapses, illuminates the active 3D pathway, and strengthens recalled memory via Hebbian plasticity.
-                    </p>
-                  </div>
-                </div>
-              ) : (
-                <div className="space-y-3">
-                  <div className="flex items-center justify-between text-[10px] font-mono text-emerald-400">
-                    <span className="flex items-center gap-1">
-                      <Cpu className="w-3 h-3" />
-                      {cortexResponse.engine_used}
-                    </span>
-                    <span>
-                      {cortexResponse.activated_node_ids.length} stars · {cortexResponse.activated_edge_ids.length} synapses lit
-                    </span>
-                  </div>
-
-                  <div
-                    className="p-3.5 rounded-2xl border text-[12px] leading-relaxed text-slate-100"
-                    style={{ backgroundColor: "rgba(15, 23, 42, 0.72)", borderColor: "rgba(52, 211, 153, 0.28)" }}
-                  >
-                    <MarkdownRenderer content={cortexResponse.answer} />
-                  </div>
-
-                  {cortexResponse.cited_nodes.length > 0 && (
-                    <div className="space-y-1.5">
-                      <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                        Illuminated 3D Synaptic Pathway (Click to Fly)
-                      </div>
-                      <div className="flex flex-wrap gap-1.5">
-                        {cortexResponse.cited_nodes.slice(0, 10).map((cn) => {
-                          const col = DARWIN_KIND_COLORS[cn.kind]?.color ?? "#94A3B8";
-                          return (
-                            <button
-                              key={cn.id}
-                              type="button"
-                              onClick={() => {
-                                setSelectedNodeId(cn.id);
-                                setFlyToNodeId(cn.id);
-                              }}
-                              className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg border text-[10.5px] cursor-pointer hover:bg-white/10 text-slate-200 max-w-[200px]"
-                              style={{ borderColor: `${col}55`, backgroundColor: `${col}12` }}
-                            >
-                              <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: col }} />
-                              <span className="truncate">{cn.title}</span>
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Recursive Self-Evolution & Cross-Lens Actions */}
-                  <div className="grid grid-cols-2 gap-1.5 pt-1">
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        const star = await api.darwinAbsorbThought({
-                          title: cortexResponse.suggested_synthesis_title,
-                          content: cortexResponse.answer,
-                          kind: "synthesis",
-                        });
-                        await refreshDarwin();
-                        setSelectedNodeId(star.id);
-                        setFlyToNodeId(star.id);
-                        pushToast("DARWIN absorbed its synthesis as a permanent 3D Superstar!", "success");
-                      }}
-                      className="flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-xl border text-[10.5px] font-semibold cursor-pointer"
-                      style={{
-                        backgroundColor: "rgba(52,211,153,0.14)",
-                        borderColor: "rgba(52,211,153,0.38)",
-                        color: "#34D399",
-                      }}
-                    >
-                      <Sparkles className="w-3 h-3" />
-                      Absorb Superstar
-                    </button>
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        await api.createNote({
-                          title: cortexResponse.suggested_synthesis_title,
-                          content_md: cortexResponse.answer,
-                        });
-                        publishFlowThread({
-                          label: "Saved DARWIN brief to Scratchpad",
-                          actionLabel: "Open Scratchpad",
-                          accent: "#34D399",
-                          run: () => setSection("notes"),
-                        });
-                        pushToast("Saved DARWIN synthesis to Scratchpad!", "success");
-                      }}
-                      className="flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-xl border text-[10.5px] cursor-pointer hover:bg-white/5 text-slate-200"
-                      style={{ borderColor: "rgba(148,163,184,0.22)" }}
-                    >
-                      <FileText className="w-3 h-3 text-indigo-400" />
-                      Save → Scratchpad
-                    </button>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      launchAiPrompt(
-                        `Turn this DARWIN Constellation synthesis into concrete tasks, automations, or storyboard actions:\n\n${cortexResponse.answer}`
-                      )
-                    }
-                    className="w-full flex items-center justify-center gap-1.5 py-1.5 px-2.5 rounded-xl border text-[10.5px] font-medium cursor-pointer hover:bg-cyan-500/10 text-cyan-300 transition-colors"
-                    style={{ borderColor: "rgba(34,211,238,0.28)" }}
-                  >
-                    <Brain className="w-3.5 h-3.5" />
-                    Continue & Execute in AI Core Studio
-                    <ArrowUpRight className="w-3 h-3" />
-                  </button>
-                </div>
-              )}
-            </div>
-
-            {/* Unified Cortex Composer */}
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                handleSubmitCortex();
+        {/* FLOATING INSTANT ABSORB STAR CARD */}
+        <AnimatePresence>
+          {showAbsorbBar && (
+            <motion.form
+              initial={{ opacity: 0, y: -8, scale: 0.98 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: -8, scale: 0.98 }}
+              transition={springs.snappy}
+              onSubmit={(e) => void handleAbsorbThought(e)}
+              className="absolute top-14 left-1/2 -translate-x-1/2 z-20 w-[min(440px,92%)] p-3.5 rounded-2xl border backdrop-blur-xl shadow-2xl space-y-2.5"
+              style={{
+                backgroundColor: "rgba(6, 11, 24, 0.95)",
+                borderColor: "rgba(34, 211, 238, 0.42)",
               }}
-              className="p-3 border-t flex items-end gap-2 shrink-0"
-              style={{ borderColor: "rgba(148, 163, 184, 0.14)", backgroundColor: "rgba(5, 8, 16, 0.94)" }}
             >
-              <AutoGrowTextarea
-                minRows={1}
-                maxHeight={140}
-                value={cortexPrompt}
-                onChange={(e) => setCortexPrompt(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && !e.shiftKey) {
-                    e.preventDefault();
-                    handleSubmitCortex();
-                  }
-                }}
-                placeholder={
-                  cortexChannel === "execute"
-                    ? "Command DARWIN to act on Pulse, Flows or MCP... (Enter)"
-                    : "Query DARWIN's 3D Constellation memory... (Enter)"
-                }
-                className="flex-1 p-2.5 rounded-xl border text-[12px] bg-slate-950/90 text-slate-100 outline-none placeholder:text-slate-500"
-                style={{ borderColor: "rgba(148, 163, 184, 0.22)" }}
-              />
-              <button
-                type="submit"
-                disabled={cortexAsking || !cortexPrompt.trim()}
-                className="h-9 px-3 rounded-xl font-semibold flex items-center justify-center cursor-pointer disabled:opacity-40 shrink-0"
-                style={{
-                  backgroundColor: cortexChannel === "execute" ? "#22D3EE" : "#10B981",
-                  color: "#031712",
-                }}
-              >
-                <Send className="w-4 h-4" />
-              </button>
-            </form>
-          </div>
-        )}
-
-        {/* PANEL 2: OBSIDIAN-STYLE STAR INSPECTOR & [[WIKILINK]] EDITOR */}
-        {rightMode === "inspector" && (
-          <div className="flex-1 overflow-y-auto p-3.5 space-y-3.5">
-            {!selectedNode ? (
-              <div className="py-12 text-center text-[12px] text-slate-400">
-                Click any floating 3D star to fly in, edit Markdown & `[[wikilinks]]`, or traverse its living synapses.
+              <div className="flex items-center justify-between">
+                <span className="text-[12px] font-bold text-cyan-300 flex items-center gap-1.5">
+                  <Sparkles className="w-3.5 h-3.5" />
+                  New 3D Knowledge Star
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setShowAbsorbBar(false)}
+                  className="text-slate-400 hover:text-white cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
               </div>
-            ) : (
-              <>
-                {/* Star Header */}
-                <div className="flex items-start justify-between gap-2">
-                  <div className="flex items-center gap-1.5 flex-wrap">
-                    <span
-                      className="px-2 py-0.5 rounded-md text-[10px] font-bold uppercase"
-                      style={{
-                        backgroundColor: `${DARWIN_KIND_COLORS[selectedNode.kind]?.color ?? "#94A3B8"}22`,
-                        color: DARWIN_KIND_COLORS[selectedNode.kind]?.color ?? "#94A3B8",
-                      }}
-                    >
-                      {DARWIN_KIND_COLORS[selectedNode.kind]?.label ?? selectedNode.kind}
-                    </span>
-                    <span className="text-[10px] font-mono text-slate-400">
-                      Gen {selectedNode.evolution_gen} · {Math.round(selectedNode.luminosity * 100)}% Lum · {selectedNode.access_count} recalls
-                    </span>
-                  </div>
-                  <div className="flex items-center gap-1 shrink-0">
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        await api.darwinUpdateNode({ id: selectedNode.id, pinned: !selectedNode.pinned });
-                        await refreshDarwin();
-                      }}
-                      className="p-1 rounded hover:bg-white/10 cursor-pointer"
-                      style={{ color: selectedNode.pinned ? "#22D3EE" : "#94A3B8" }}
-                      title={selectedNode.pinned ? "Unpin star position" : "Pin star position"}
-                    >
-                      <Pin className="w-3.5 h-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        await api.darwinDeleteNode(selectedNode.id);
-                        setSelectedNodeId(null);
-                        await refreshDarwin();
-                        pushToast("Deleted star from DARWIN", "info");
-                      }}
-                      className="p-1 rounded hover:bg-rose-500/15 text-slate-400 hover:text-rose-400 cursor-pointer"
-                      title="Delete star"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                </div>
+              <div className="flex gap-2">
+                <input
+                  autoFocus
+                  value={absTitle}
+                  onChange={(e) => setAbsTitle(e.target.value)}
+                  placeholder="Title (e.g. Q2 Launch Thesis)"
+                  className="flex-1 h-8 px-2.5 rounded-xl border text-[12px] bg-slate-950/90 text-slate-100 outline-none"
+                  style={{ borderColor: "rgba(148,163,184,0.22)" }}
+                />
+                <select
+                  value={absKind}
+                  onChange={(e) => setAbsKind(e.target.value)}
+                  className="h-8 px-2 rounded-xl border text-[11px] bg-slate-950/90 text-slate-200 outline-none"
+                  style={{ borderColor: "rgba(148,163,184,0.22)" }}
+                >
+                  <option value="thought">Thought</option>
+                  <option value="note">Note</option>
+                  <option value="synthesis">Insight</option>
+                  <option value="goal">Goal</option>
+                </select>
+              </div>
+              <AutoGrowTextarea
+                minRows={2}
+                maxHeight={140}
+                value={absContent}
+                onChange={(e) => setAbsContent(e.target.value)}
+                placeholder="Write Markdown notes or connect existing stars with [[Star Title]]..."
+                className="w-full p-2.5 rounded-xl border text-[12px] bg-slate-950/90 text-slate-100 outline-none"
+                style={{ borderColor: "rgba(148,163,184,0.22)" }}
+              />
+              <div className="flex items-center justify-between gap-2">
+                <label className="flex items-center gap-1.5 text-[11px] text-slate-300 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={absAiEnrich}
+                    onChange={(e) => setAbsAiEnrich(e.target.checked)}
+                    className="accent-emerald-400"
+                  />
+                  AI Distill Concepts
+                </label>
+                <button
+                  type="submit"
+                  disabled={absorbing || (!absTitle.trim() && !absContent.trim())}
+                  className="px-3.5 py-1.5 rounded-xl text-[11.5px] font-bold cursor-pointer disabled:opacity-45"
+                  style={{ backgroundColor: "#22D3EE", color: "#031318" }}
+                >
+                  {absorbing ? "Igniting..." : "Ignite Star"}
+                </button>
+              </div>
+            </motion.form>
+          )}
+        </AnimatePresence>
 
-                {/* A-MEM Evolved Takeaway Banner */}
+        {/* SLIDE-OVER FLOATING STAR INSPECTOR (APPEARS ONLY WHEN A 3D STAR IS CLICKED!) */}
+        <AnimatePresence>
+          {selectedNode && (
+            <motion.div
+              key={selectedNode.id}
+              initial={{ opacity: 0, x: -24 }}
+              animate={{ opacity: 1, x: 0 }}
+              exit={{ opacity: 0, x: -24 }}
+              transition={springs.panel}
+              className="absolute top-14 left-3 bottom-3 z-20 w-[min(350px,calc(100%-24px))] rounded-2xl border backdrop-blur-xl shadow-2xl flex flex-col overflow-hidden"
+              style={{
+                backgroundColor: "rgba(7, 11, 23, 0.94)",
+                borderColor: "rgba(52, 211, 153, 0.28)",
+                boxShadow: "0 20px 52px rgba(0, 0, 0, 0.7)",
+              }}
+            >
+              {/* Inspector Header */}
+              <div
+                className="px-3 py-2.5 border-b flex items-center justify-between gap-2 shrink-0"
+                style={{ borderColor: "rgba(148, 163, 184, 0.14)" }}
+              >
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <span
+                    className="px-2 py-0.5 rounded-md text-[9.5px] font-bold uppercase shrink-0"
+                    style={{
+                      backgroundColor: `${DARWIN_KIND_COLORS[selectedNode.kind]?.color ?? "#94A3B8"}22`,
+                      color: DARWIN_KIND_COLORS[selectedNode.kind]?.color ?? "#94A3B8",
+                    }}
+                  >
+                    {DARWIN_KIND_COLORS[selectedNode.kind]?.label ?? selectedNode.kind}
+                  </span>
+                  <span className="text-[10px] font-mono text-slate-400 truncate">
+                    {selectedNode.constellation_name} · G{selectedNode.evolution_gen}
+                  </span>
+                </div>
+                <div className="flex items-center gap-1 shrink-0">
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await api.darwinUpdateNode({ id: selectedNode.id, pinned: !selectedNode.pinned });
+                      await refreshDarwin();
+                    }}
+                    className="p-1 rounded-lg hover:bg-white/10 cursor-pointer"
+                    style={{ color: selectedNode.pinned ? "#22D3EE" : "#94A3B8" }}
+                    title={selectedNode.pinned ? "Unpin star" : "Pin star"}
+                  >
+                    <Pin className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await api.darwinDeleteNode(selectedNode.id);
+                      setSelectedNodeId(null);
+                      await refreshDarwin();
+                      pushToast("Deleted star", "info");
+                    }}
+                    className="p-1 rounded-lg hover:bg-rose-500/15 text-slate-400 hover:text-rose-400 cursor-pointer"
+                    title="Delete star"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedNodeId(null)}
+                    className="p-1 rounded-lg hover:bg-white/10 text-slate-400 hover:text-white cursor-pointer"
+                    title="Close inspector"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+
+              {/* Inspector Body */}
+              <div className="flex-1 overflow-y-auto p-3 space-y-3">
                 {selectedNode.evolved_summary && (
                   <div
                     className="p-2.5 rounded-xl border space-y-1"
-                    style={{ backgroundColor: "rgba(52,211,153,0.08)", borderColor: "rgba(52,211,153,0.3)" }}
+                    style={{ backgroundColor: "rgba(52,211,153,0.08)", borderColor: "rgba(52,211,153,0.28)" }}
                   >
-                    <div className="text-[10px] font-bold text-emerald-300 flex items-center gap-1">
+                    <div className="text-[9.5px] font-bold text-emerald-300 flex items-center gap-1 uppercase tracking-wider">
                       <Dna className="w-3 h-3" />
-                      Evolved Memory Synthesis
+                      Evolved Takeaway
                     </div>
-                    <p className="text-[11.5px] text-slate-200 leading-relaxed">{selectedNode.evolved_summary}</p>
+                    <p className="text-[11px] text-slate-200 leading-relaxed">
+                      {selectedNode.evolved_summary}
+                    </p>
                   </div>
                 )}
 
-                {/* Editable Obsidian-style Fields */}
                 <div className="space-y-2">
                   <input
                     value={editTitle}
                     onChange={(e) => setEditTitle(e.target.value)}
-                    className="w-full px-2.5 py-1.5 rounded-xl border text-[13px] font-bold bg-slate-950/80 text-slate-100 outline-none"
+                    className="w-full px-2.5 py-1.5 rounded-xl border text-[12.5px] font-bold bg-slate-950/80 text-slate-100 outline-none"
                     style={{ borderColor: "rgba(148,163,184,0.2)" }}
                   />
                   <AutoGrowTextarea
-                    minRows={5}
-                    maxHeight={320}
+                    minRows={4}
+                    maxHeight={220}
                     value={editContent}
                     onChange={(e) => setEditContent(e.target.value)}
-                    placeholder="Write Markdown notes or link other stars via [[Star Title]]..."
-                    className="w-full p-2.5 rounded-xl border text-[12px] font-mono bg-slate-950/80 text-slate-200 outline-none"
+                    placeholder="Markdown notes or [[Star Title]] links..."
+                    className="w-full p-2.5 rounded-xl border text-[11.5px] font-mono bg-slate-950/80 text-slate-200 outline-none"
                     style={{ borderColor: "rgba(148,163,184,0.2)" }}
                   />
-                  <div className="space-y-1">
-                    <label className="text-[10px] uppercase tracking-wider text-slate-400">
-                      Concepts (comma separated)
-                    </label>
-                    <input
-                      value={editConcepts}
-                      onChange={(e) => setEditConcepts(e.target.value)}
-                      className="w-full h-7 px-2.5 rounded-lg border text-[11px] font-mono bg-slate-950/80 text-cyan-300 outline-none"
-                      style={{ borderColor: "rgba(148,163,184,0.2)" }}
-                    />
-                  </div>
+                  <input
+                    value={editConcepts}
+                    onChange={(e) => setEditConcepts(e.target.value)}
+                    placeholder="Concepts (comma separated)"
+                    className="w-full h-7 px-2.5 rounded-lg border text-[10.5px] font-mono bg-slate-950/80 text-cyan-300 outline-none"
+                    style={{ borderColor: "rgba(148,163,184,0.2)" }}
+                  />
+
                   <div className="flex items-center gap-1.5">
                     <button
                       type="button"
                       disabled={savingStar}
                       onClick={() => void handleSaveStarEdits()}
-                      className="flex-1 py-1.5 rounded-xl text-[11.5px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
+                      className="flex-1 py-1.5 rounded-xl text-[11px] font-semibold flex items-center justify-center gap-1 cursor-pointer"
                       style={{ backgroundColor: "#22D3EE", color: "#031318" }}
                     >
                       <Check className="w-3.5 h-3.5" />
-                      {savingStar ? "Saving..." : "Save & Re-Wire"}
+                      {savingStar ? "Saving..." : "Save"}
                     </button>
                     <button
                       type="button"
+                      disabled={streaming}
                       onClick={() =>
-                        void handleAskCortex(
-                          "ask",
-                          `Analyze "${selectedNode.title}" in the context of its connected stars in my 3D Constellation Brain. What non-obvious opportunities, risks, or next actions emerge?`,
-                          selectedNode.id
+                        void handleSendPrompt(
+                          `Analyze my DARWIN star "${selectedNode.title}" (${selectedNode.constellation_name}) and its connected synapses. Content: ${(selectedNode.evolved_summary || selectedNode.content).slice(0, 400)}. What insights or concrete next actions should I take?`
                         )
                       }
-                      className="px-2.5 py-1.5 rounded-xl border text-[11px] font-semibold text-emerald-300 hover:bg-emerald-500/15 cursor-pointer flex items-center gap-1"
+                      className="px-2.5 py-1.5 rounded-xl border text-[11px] font-semibold text-emerald-300 hover:bg-emerald-500/15 cursor-pointer flex items-center gap-1 disabled:opacity-40"
                       style={{ borderColor: "rgba(52,211,153,0.4)" }}
-                      title="Analyze this star and its 2-hop neighbors in DARWIN Cortex"
+                      title="Ask DARWIN about this star in the chat"
                     >
-                      <Sparkles className="w-3.5 h-3.5" />
-                      Analyze
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        launchAiPrompt(
-                          `Work with DARWIN star "${selectedNode.title}" (${selectedNode.constellation_name}):\n${selectedNode.evolved_summary || selectedNode.content}\n\nPropose concrete next actions across my tasks, storyboards, or automations.`
-                        )
-                      }
-                      className="p-1.5 rounded-xl border hover:bg-cyan-500/15 text-cyan-300 cursor-pointer"
-                      style={{ borderColor: "rgba(34,211,238,0.3)" }}
-                      title="Send Star to AI Core Studio"
-                    >
-                      <Brain className="w-3.5 h-3.5" />
+                      <Sparkles className="w-3 h-3" />
+                      Ask DARWIN
                     </button>
                     <button
                       type="button"
                       onClick={() =>
                         void handoffToTask({
-                          title: `Act on DARWIN star: ${selectedNode.title}`,
+                          title: `Act on: ${selectedNode.title}`,
                           notesMd: selectedNode.evolved_summary || selectedNode.content,
                           horizon: "today",
                         })
                       }
                       className="p-1.5 rounded-xl border hover:bg-white/10 text-amber-300 cursor-pointer"
                       style={{ borderColor: "rgba(148,163,184,0.2)" }}
-                      title="Create Today Task from Star"
+                      title="Create Today task"
                     >
                       <ListTodo className="w-3.5 h-3.5" />
                     </button>
                   </div>
                 </div>
 
-                {/* Manual Synapse Linker */}
-                <div
-                  className="p-2.5 rounded-xl border space-y-2"
-                  style={{ backgroundColor: "rgba(15,23,42,0.65)", borderColor: "rgba(148,163,184,0.16)" }}
-                >
-                  <div className="text-[10.5px] font-semibold text-slate-300 flex items-center gap-1.5">
-                    <Link2 className="w-3.5 h-3.5 text-cyan-400" />
-                    Forge Manual Synapse
+                {/* Quick Synapse Linker */}
+                <div className="space-y-1.5 pt-1 border-t" style={{ borderColor: "rgba(148,163,184,0.12)" }}>
+                  <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400 flex items-center justify-between">
+                    <span>Synapses ({selectedConnections.length})</span>
                   </div>
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex items-center gap-1">
                     <select
                       value={linkTargetId}
                       onChange={(e) => setLinkTargetId(e.target.value)}
-                      className="flex-1 min-w-0 h-7 px-2 rounded-lg border text-[11px] bg-slate-950 text-slate-200 outline-none"
+                      className="flex-1 min-w-0 h-7 px-2 rounded-lg border text-[10.5px] bg-slate-950 text-slate-200 outline-none"
                       style={{ borderColor: "rgba(148,163,184,0.2)" }}
                     >
-                      <option value="">Select target star...</option>
+                      <option value="">Connect to star...</option>
                       {nodes
                         .filter((n) => n.id !== selectedNode.id)
                         .slice(0, 60)
                         .map((n) => (
                           <option key={n.id} value={n.id}>
-                            {n.title} ({n.kind})
+                            {n.title}
                           </option>
                         ))}
                     </select>
                     <select
                       value={linkRel}
                       onChange={(e) => setLinkRel(e.target.value)}
-                      className="h-7 px-1.5 rounded-lg border text-[10.5px] bg-slate-950 text-slate-200 outline-none"
+                      className="h-7 px-1 rounded-lg border text-[10px] bg-slate-950 text-slate-300 outline-none"
                       style={{ borderColor: "rgba(148,163,184,0.2)" }}
                     >
                       <option value="amplifies">amplifies</option>
-                      <option value="evolves_from">evolves_from</option>
+                      <option value="evolves_from">evolves</option>
                       <option value="causal">causal</option>
-                      <option value="contradicts">contradicts</option>
-                      <option value="inspired_by">inspired_by</option>
+                      <option value="contradicts">conflicts</option>
                     </select>
                     <button
                       type="button"
                       disabled={!linkTargetId}
                       onClick={async () => {
                         if (!linkTargetId) return;
-                        await api.darwinLinkNodes(selectedNode.id, linkTargetId, linkRel, "User-forged synapse");
+                        await api.darwinLinkNodes(selectedNode.id, linkTargetId, linkRel, "User-linked");
                         setLinkTargetId("");
                         await refreshDarwin();
                         pushToast("Synapse forged!", "success");
                       }}
-                      className="h-7 px-2.5 rounded-lg text-[10.5px] font-semibold cursor-pointer disabled:opacity-40"
+                      className="h-7 px-2 rounded-lg text-[10.5px] font-semibold cursor-pointer disabled:opacity-40"
                       style={{ backgroundColor: "#34D399", color: "#031518" }}
                     >
                       Link
                     </button>
                   </div>
-                </div>
 
-                {/* Connected Synapses List */}
-                <div className="space-y-1.5">
-                  <div className="text-[10.5px] font-semibold uppercase tracking-wider text-slate-400">
-                    Connected Synapses ({selectedConnections.length})
-                  </div>
-                  {selectedConnections.length === 0 ? (
-                    <div className="text-[11px] text-slate-500">
-                      No synapses yet — click <strong>Evolve</strong> or link a star above!
-                    </div>
-                  ) : (
-                    selectedConnections.map(({ edge, neighbor }) => (
-                      <div
-                        key={edge.id}
-                        className="p-2 rounded-xl border flex items-center justify-between gap-2 hover:border-cyan-500/40 cursor-pointer"
-                        style={{ backgroundColor: "rgba(15,23,42,0.55)", borderColor: "rgba(148,163,184,0.14)" }}
-                        onClick={() => {
-                          if (neighbor) {
-                            setSelectedNodeId(neighbor.id);
-                            setFlyToNodeId(neighbor.id);
-                          }
-                        }}
-                      >
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-center gap-1.5">
-                            <span
-                              className="w-2 h-2 rounded-full shrink-0"
-                              style={{ backgroundColor: DARWIN_KIND_COLORS[neighbor?.kind ?? "thought"]?.color ?? "#94A3B8" }}
-                            />
-                            <span className="text-[11.5px] font-medium text-slate-100 truncate">
-                              {neighbor?.title}
-                            </span>
-                          </div>
-                          <div className="text-[10px] font-mono text-slate-400 truncate mt-0.5">
-                            {edge.relation_type} · {Math.round(edge.weight * 100)}% {edge.evidence ? `· ${edge.evidence}` : ""}
-                          </div>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={async (e) => {
-                            e.stopPropagation();
-                            await api.darwinDeleteEdge(edge.id);
-                            await refreshDarwin();
+                  {selectedConnections.length > 0 && (
+                    <div className="space-y-1 pt-1">
+                      {selectedConnections.map(({ edge, neighbor }) => (
+                        <div
+                          key={edge.id}
+                          onClick={() => {
+                            if (neighbor) {
+                              setSelectedNodeId(neighbor.id);
+                              setFlyToNodeId(neighbor.id);
+                            }
                           }}
-                          className="p-1 rounded hover:bg-rose-500/15 text-slate-500 hover:text-rose-400 cursor-pointer shrink-0"
-                          title="Remove synapse"
+                          className="px-2 py-1.5 rounded-xl border flex items-center justify-between gap-2 hover:border-cyan-500/40 cursor-pointer"
+                          style={{ backgroundColor: "rgba(15,23,42,0.55)", borderColor: "rgba(148,163,184,0.14)" }}
                         >
-                          <Unlink className="w-3 h-3" />
-                        </button>
-                      </div>
-                    ))
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-1.5">
+                              <span
+                                className="w-1.5 h-1.5 rounded-full shrink-0"
+                                style={{
+                                  backgroundColor:
+                                    DARWIN_KIND_COLORS[neighbor?.kind ?? "thought"]?.color ?? "#94A3B8",
+                                }}
+                              />
+                              <span className="text-[11px] font-medium text-slate-100 truncate">
+                                {neighbor?.title}
+                              </span>
+                            </div>
+                            <div className="text-[9.5px] font-mono text-slate-400">
+                              {edge.relation_type} · {Math.round(edge.weight * 100)}%
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={async (e) => {
+                              e.stopPropagation();
+                              await api.darwinDeleteEdge(edge.id);
+                              await refreshDarwin();
+                            }}
+                            className="p-1 rounded hover:bg-rose-500/15 text-slate-500 hover:text-rose-400 cursor-pointer shrink-0"
+                            title="Remove link"
+                          >
+                            <Unlink className="w-3 h-3" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
                   )}
                 </div>
-              </>
-            )}
-          </div>
-        )}
-
-        {/* PANEL 3: EVOLUTIONARY DNA LOG */}
-        {rightMode === "evolution" && (
-          <div className="flex-1 overflow-y-auto p-3.5 space-y-2.5">
-            <div className="flex items-center justify-between">
-              <span className="text-[11px] font-semibold text-slate-300">Evolutionary DNA Timeline</span>
-              <button
-                type="button"
-                disabled={evolving}
-                onClick={() => void handleEvolve(false)}
-                className="text-[10.5px] text-cyan-400 hover:underline cursor-pointer"
-              >
-                Run Fast Rust Pass
-              </button>
-            </div>
-            {evolutionLog.length === 0 ? (
-              <div className="py-10 text-center text-[11.5px] text-slate-400">
-                Click <strong className="text-emerald-400">Evolve</strong> to run DARWIN&apos;s first recorded Evolution Generation.
               </div>
-            ) : (
-              evolutionLog.map((ev) => (
-                <div
-                  key={ev.id}
-                  className="p-3 rounded-xl border space-y-1.5"
-                  style={{ backgroundColor: "rgba(15,23,42,0.65)", borderColor: "rgba(52,211,153,0.22)" }}
+            </motion.div>
+          )}
+        </AnimatePresence>
+      </div>
+
+      {/* RIGHT PANE: ONE UNIFIED, STRAIGHTFORWARD DARWIN CHAT */}
+      <aside
+        className="w-[468px] max-w-[48vw] shrink-0 h-full border-l flex flex-col overflow-hidden relative"
+        style={{
+          backgroundColor: "rgba(7, 11, 22, 0.98)",
+          borderColor: "rgba(52, 211, 153, 0.14)",
+        }}
+      >
+        {/* Clean Single-Row Chat Control Bar */}
+        <div
+          className="h-[44px] px-3 border-b flex items-center justify-between gap-2 shrink-0"
+          style={{ borderColor: "rgba(148, 163, 184, 0.14)" }}
+        >
+          {/* Engine / Model Switcher */}
+          <div className="flex items-center gap-1.5 min-w-0 flex-1">
+            <select
+              value={settings.ai_provider}
+              onChange={(e) =>
+                void handleProviderChange(e.target.value as typeof settings.ai_provider)
+              }
+              className="h-7 px-2 rounded-lg border text-[11px] font-medium outline-none cursor-pointer bg-slate-950/90 text-slate-100 max-w-[185px] truncate"
+              style={{
+                borderColor:
+                  isCloudProvider || isLocalReady
+                    ? "rgba(52, 211, 153, 0.32)"
+                    : "rgba(148, 163, 184, 0.2)",
+              }}
+              title="Choose DARWIN's active brain: Local GPU GGUF or Cloud Frontier API"
+            >
+              <option value="local">
+                Local ({isLocalReady ? localLlmStatus?.active_model_name : "Load Model"})
+              </option>
+              <option value="gemini">Gemini API</option>
+              <option value="anthropic">Claude API</option>
+              <option value="openai">OpenAI API</option>
+              <option value="openrouter">OpenRouter</option>
+              <option value="deepseek">DeepSeek</option>
+              <option value="groq">Groq</option>
+              <option value="ollama">Ollama</option>
+              <option value="custom">Custom API</option>
+            </select>
+
+            <button
+              type="button"
+              onClick={() => setShowModelsModal(true)}
+              className="h-7 px-2 rounded-lg border text-[10.5px] font-medium flex items-center gap-1 cursor-pointer hover:bg-white/10 text-cyan-300 shrink-0 transition-colors"
+              style={{
+                backgroundColor: !isLocalReady && !isCloudProvider ? "rgba(34,211,238,0.12)" : "transparent",
+                borderColor:
+                  !isLocalReady && !isCloudProvider
+                    ? "rgba(34,211,238,0.45)"
+                    : "rgba(148,163,184,0.2)",
+              }}
+              title="Download, load, or unload local GGUF models & GPU inference engines"
+            >
+              <Download className="w-3 h-3" />
+              <span>Models</span>
+              <span className="font-mono text-[9.5px] opacity-70">{downloadedModelsCount}</span>
+            </button>
+          </div>
+
+          {/* Minimalist Utility Icons */}
+          <div className="flex items-center gap-0.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                setShowHistoryPopover((v) => !v);
+                setShowEvolutionPopover(false);
+              }}
+              className="p-1.5 rounded-lg hover:bg-white/10 cursor-pointer transition-colors"
+              style={{ color: showHistoryPopover ? "#34D399" : "#94A3B8" }}
+              title={`Chat History (${sessions.length})`}
+            >
+              <History className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setActiveSessionId(null);
+                setMessages([]);
+                setActivatedNodeIds([]);
+                setActivatedEdgeIds([]);
+                setShowHistoryPopover(false);
+              }}
+              className="p-1.5 rounded-lg hover:bg-white/10 text-slate-400 hover:text-white cursor-pointer transition-colors"
+              title="New Chat"
+            >
+              <Plus className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setShowEvolutionPopover((v) => !v);
+                setShowHistoryPopover(false);
+              }}
+              className="p-1.5 rounded-lg hover:bg-white/10 cursor-pointer transition-colors"
+              style={{ color: showEvolutionPopover ? "#34D399" : "#94A3B8" }}
+              title={`Evolution DNA Log (${evolutionLog.length} generations)`}
+            >
+              <Dna className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setSettingsOpen(true)}
+              className="p-1.5 rounded-lg hover:bg-white/10 text-slate-400 hover:text-white cursor-pointer transition-colors"
+              title="Configure API Keys & Hardware Engine"
+            >
+              <Settings className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+
+        {/* Whisper-Thin Minimalist Hardware Performance Strip (Click to Popover) */}
+        <AiTelemetryCockpit
+          streaming={streaming}
+          livePhase={livePhase}
+          isCloudProvider={isCloudProvider}
+          providerLabel={isCloudProvider ? `${settings.ai_provider.toUpperCase()} Ready` : undefined}
+          onStopStream={() => void api.stopAiStream()}
+          onRestartEngine={async () => {
+            try {
+              const st = await api.restartLocalLlmModel();
+              await refreshLocalLlm();
+              pushToast(
+                `Engine restarted (${st.active_model_name ?? "ready"} · ngl ${st.gpu_layers_used})`,
+                "success"
+              );
+            } catch (e) {
+              pushToast(`Restart failed: ${String(e)}`, "error");
+            }
+          }}
+          onBoostVram={async () => {
+            try {
+              const st = await api.boostLocalLlmVram();
+              await refreshLocalLlm();
+              pushToast(`VRAM reclaimed (ngl ${st.gpu_layers_used})`, "success");
+            } catch (e) {
+              pushToast(`Reclaim failed: ${String(e)}`, "error");
+            }
+          }}
+        />
+
+        {/* Floating Chat History Popover */}
+        <AnimatePresence>
+          {showHistoryPopover && (
+            <motion.div
+              initial={{ opacity: 0, y: -6 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -6 }}
+              transition={springs.snappy}
+              className="absolute left-3 right-3 top-[78px] z-30 max-h-[300px] rounded-2xl border backdrop-blur-xl shadow-2xl flex flex-col overflow-hidden"
+              style={{
+                backgroundColor: "rgba(8, 12, 24, 0.97)",
+                borderColor: "rgba(52, 211, 153, 0.24)",
+              }}
+            >
+              <div
+                className="px-3 py-2 border-b flex items-center justify-between text-[11px] font-semibold text-slate-300"
+                style={{ borderColor: "rgba(148,163,184,0.14)" }}
+              >
+                <span>Saved Conversations ({sessions.length})</span>
+                <button
+                  type="button"
+                  onClick={() => setShowHistoryPopover(false)}
+                  className="text-slate-400 hover:text-white cursor-pointer"
                 >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="px-2 py-0.5 rounded-md text-[10px] font-mono font-bold bg-emerald-500/15 text-emerald-300">
-                      GEN {ev.generation} · {ev.engine_used}
-                    </span>
-                    <span className="text-[9.5px] font-mono text-slate-400">
-                      {ev.created_at.slice(5, 16).replace("T", " ")}
-                    </span>
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+              <div className="flex-1 overflow-y-auto p-2 space-y-1">
+                {sessions.length === 0 ? (
+                  <div className="text-[11px] text-slate-500 text-center py-6">
+                    Conversations save automatically.
                   </div>
-                  <p className="text-[11.5px] text-slate-200 leading-relaxed">{ev.summary}</p>
-                  <div className="flex flex-wrap gap-1.5 text-[10px] font-mono text-slate-400">
-                    <span>+{ev.nodes_absorbed} stars</span>
-                    <span>·</span>
-                    <span className="text-cyan-300">+{ev.synapses_forged} synapses</span>
-                    <span>·</span>
-                    <span className="text-emerald-300">+{ev.syntheses_born} syntheses</span>
-                    <span>·</span>
-                    <span>{ev.stars_refined} refined</span>
-                    <span>·</span>
-                    <span>-{ev.synapses_pruned} pruned</span>
+                ) : (
+                  sessions.map((s) => (
+                    <div
+                      key={s.id}
+                      onClick={() => {
+                        setActiveSessionId(s.id);
+                        setMessages(s.messages);
+                        setShowHistoryPopover(false);
+                      }}
+                      className="group flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl border text-[11.5px] cursor-pointer transition-colors hover:bg-white/5"
+                      style={{
+                        backgroundColor:
+                          activeSessionId === s.id ? "rgba(16,185,129,0.14)" : "transparent",
+                        borderColor:
+                          activeSessionId === s.id
+                            ? "rgba(52,211,153,0.35)"
+                            : "rgba(148,163,184,0.12)",
+                      }}
+                    >
+                      <span className="truncate text-slate-200">{s.title}</span>
+                      <button
+                        type="button"
+                        onClick={async (e) => {
+                          e.stopPropagation();
+                          await api.deleteAiSession(s.id);
+                          setSessions((prev) => prev.filter((x) => x.id !== s.id));
+                          if (activeSessionId === s.id) {
+                            setActiveSessionId(null);
+                            setMessages([]);
+                          }
+                        }}
+                        className="opacity-0 group-hover:opacity-80 hover:text-rose-400 p-0.5 cursor-pointer shrink-0"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                      </button>
+                    </div>
+                  ))
+                )}
+              </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
+
+        {/* Floating Evolution DNA Timeline Popover */}
+        <AnimatePresence>
+          {showEvolutionPopover && (
+            <motion.div
+              initial={{ opacity: 0, y: -6 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -6 }}
+              transition={springs.snappy}
+              className="absolute left-3 right-3 top-[78px] z-30 max-h-[340px] rounded-2xl border backdrop-blur-xl shadow-2xl flex flex-col overflow-hidden"
+              style={{
+                backgroundColor: "rgba(8, 12, 24, 0.97)",
+                borderColor: "rgba(52, 211, 153, 0.24)",
+              }}
+            >
+              <div
+                className="px-3 py-2 border-b flex items-center justify-between text-[11px] font-semibold text-slate-300"
+                style={{ borderColor: "rgba(148,163,184,0.14)" }}
+              >
+                <span className="flex items-center gap-1.5">
+                  <Dna className="w-3.5 h-3.5 text-emerald-400" />
+                  Evolution Timeline (Gen {darwinGraph?.generation ?? 1})
+                </span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={evolving}
+                    onClick={() => void handleEvolve(false)}
+                    className="text-[10px] text-cyan-400 hover:underline cursor-pointer"
+                  >
+                    Fast Pass
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowEvolutionPopover(false)}
+                    className="text-slate-400 hover:text-white cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+              <div className="flex-1 overflow-y-auto p-2.5 space-y-2">
+                {evolutionLog.length === 0 ? (
+                  <div className="py-8 text-center text-[11px] text-slate-400">
+                    Click <strong className="text-emerald-400">Evolve</strong> on the 3D galaxy to record Generation 1.
+                  </div>
+                ) : (
+                  evolutionLog.map((ev) => (
+                    <div
+                      key={ev.id}
+                      className="p-2.5 rounded-xl border space-y-1"
+                      style={{ backgroundColor: "rgba(15,23,42,0.65)", borderColor: "rgba(52,211,153,0.2)" }}
+                    >
+                      <div className="flex items-center justify-between text-[10px] font-mono">
+                        <span className="text-emerald-300 font-bold">
+                          GEN {ev.generation} · {ev.engine_used}
+                        </span>
+                        <span className="text-slate-500">
+                          {ev.created_at.slice(5, 16).replace("T", " ")}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-slate-200 leading-relaxed">{ev.summary}</p>
+                      <div className="text-[9.5px] font-mono text-slate-400">
+                        +{ev.nodes_absorbed} stars · +{ev.synapses_forged} synapses · +{ev.syntheses_born} syntheses
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
+
+        {/* SINGLE UNIFIED CONVERSATION STREAM */}
+        <div ref={chatScrollRef} className="flex-1 min-h-0 overflow-y-auto px-4 py-4 space-y-3.5">
+          {messages.length === 0 && !streaming ? (
+            <div className="h-full flex flex-col justify-center items-center text-center px-2 space-y-5">
+              <div className="space-y-2">
+                <div
+                  className="w-11 h-11 rounded-2xl mx-auto flex items-center justify-center"
+                  style={{
+                    background: "linear-gradient(135deg, rgba(16,185,129,0.2), rgba(6,182,212,0.2))",
+                    border: "1px solid rgba(52,211,153,0.38)",
+                    color: "#34D399",
+                    boxShadow: "0 0 24px rgba(16,185,129,0.18)",
+                  }}
+                >
+                  <Dna className="w-5 h-5" />
+                </div>
+                <h2 className="text-[15px] font-bold text-slate-100">Ask DARWIN Anything</h2>
+                <p className="text-[11.5px] text-slate-400 max-w-[340px] leading-relaxed">
+                  One unified chat for your 3D Constellations, tasks, schedules, storyboards, automations, and MCP tools. Relevant stars illuminate live as you talk.
+                </p>
+              </div>
+
+              {/* 4 Intuitive One-Click Starters */}
+              <div className="grid grid-cols-2 gap-2 w-full">
+                {QUICK_STARTERS.map((s) => {
+                  const Icon =
+                    s.icon === "sun"
+                      ? Sun
+                      : s.icon === "link"
+                        ? Link2
+                        : s.icon === "zap"
+                          ? Zap
+                          : Clapperboard;
+                  return (
+                    <button
+                      key={s.id}
+                      type="button"
+                      onClick={() => void handleSendPrompt(s.prompt)}
+                      className="p-2.5 rounded-2xl border text-left hover:bg-white/[0.04] hover:border-emerald-400/35 cursor-pointer transition-all group"
+                      style={{
+                        backgroundColor: "rgba(15, 23, 42, 0.55)",
+                        borderColor: "rgba(148, 163, 184, 0.14)",
+                      }}
+                    >
+                      <Icon className="w-3.5 h-3.5 mb-1.5" style={{ color: s.accent }} />
+                      <div className="text-[11.5px] font-semibold text-slate-100">{s.title}</div>
+                      <div className="text-[10px] text-slate-400 truncate mt-0.5">{s.subtitle}</div>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {!isLocalReady && !isCloudProvider && (
+                <button
+                  type="button"
+                  onClick={() => setShowModelsModal(true)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-[11px] font-semibold text-cyan-300 hover:bg-cyan-500/15 cursor-pointer transition-colors"
+                  style={{ borderColor: "rgba(34,211,238,0.35)" }}
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  Load a Local Model (or pick a Cloud API above)
+                </button>
+              )}
+            </div>
+          ) : (
+            <>
+              {messages.map((m, idx) => (
+                <motion.div
+                  key={idx}
+                  initial={{ opacity: 0, y: 5 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  transition={springs.snappy}
+                  className={`group flex flex-col ${m.role === "user" ? "items-end" : "items-start"}`}
+                >
+                  <div
+                    className="max-w-[92%] rounded-2xl px-3.5 py-2.5 text-[12.5px] leading-relaxed selectable"
+                    style={
+                      m.role === "user"
+                        ? {
+                            background: "linear-gradient(135deg, #059669, #0891B2)",
+                            color: "#FFFFFF",
+                          }
+                        : {
+                            backgroundColor: "rgba(15, 23, 42, 0.72)",
+                            color: "#F1F5F9",
+                            border: "1px solid rgba(148, 163, 184, 0.16)",
+                          }
+                    }
+                  >
+                    <MarkdownRenderer content={m.content} inverted={m.role === "user"} />
+                  </div>
+
+                  {/* Subtle Save-to-Galaxy & Note Actions on Assistant Replies */}
+                  {m.role === "assistant" && (
+                    <div className="flex items-center gap-2 mt-1 opacity-0 group-hover:opacity-100 transition-opacity">
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const title =
+                            m.content
+                              .replace(/[#*`]/g, "")
+                              .split("\n")
+                              .find((l) => l.trim().length > 4)
+                              ?.trim()
+                              .slice(0, 56) || "DARWIN Synthesis";
+                          const star = await api.darwinAbsorbThought({
+                            title,
+                            content: m.content,
+                            kind: "synthesis",
+                          });
+                          await refreshDarwin();
+                          setSelectedNodeId(star.id);
+                          setFlyToNodeId(star.id);
+                          setActivatedNodeIds([star.id]);
+                          pushToast("Saved reply as a glowing 3D Superstar!", "success");
+                        }}
+                        className="inline-flex items-center gap-1 text-[10px] text-emerald-400 hover:underline cursor-pointer"
+                      >
+                        <Sparkles className="w-2.5 h-2.5" />
+                        Save as 3D Star
+                      </button>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const title =
+                            m.content
+                              .replace(/[#*`]/g, "")
+                              .split("\n")
+                              .find((l) => l.trim().length > 4)
+                              ?.trim()
+                              .slice(0, 56) || "DARWIN Note";
+                          await api.createNote({ title, content_md: m.content });
+                          publishFlowThread({
+                            label: "Saved DARWIN reply to Scratchpad",
+                            actionLabel: "Open Scratchpad",
+                            accent: "#34D399",
+                            run: () => setSection("notes"),
+                          });
+                          pushToast("Saved to Scratchpad", "success");
+                        }}
+                        className="inline-flex items-center gap-1 text-[10px] text-slate-400 hover:text-slate-200 cursor-pointer"
+                      >
+                        <FileText className="w-2.5 h-2.5" />
+                        Save Note
+                      </button>
+                    </div>
+                  )}
+
+                  {/* Executed Tools & Rich Interactive Cards */}
+                  {m.tool_calls && m.tool_calls.length > 0 && (
+                    <div className="mt-1.5 w-full space-y-1.5">
+                      <div className="flex flex-wrap items-center gap-1">
+                        {m.tool_calls.map((tc, i) => {
+                          const jump = toolJumpTarget(tc.tool_name, tc.result);
+                          return (
+                            <div key={i} className="flex items-center gap-1">
+                              <span
+                                className="px-2 py-0.5 rounded-lg border font-mono text-[9.5px] flex items-center gap-1"
+                                style={{
+                                  backgroundColor: "rgba(3, 6, 15, 0.85)",
+                                  borderColor: tc.is_error
+                                    ? "rgba(244,63,94,0.4)"
+                                    : "rgba(52,211,153,0.24)",
+                                  color: tc.is_error ? "#FDA4AF" : "#94A3B8",
+                                }}
+                              >
+                                <Wrench className="w-2.5 h-2.5 text-emerald-400" />
+                                <span>{tc.tool_name}</span>
+                              </span>
+                              {jump && !tc.is_error && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    jump.section === "month"
+                                      ? openCalendarOnDate(jump.date)
+                                      : setSection(jump.section)
+                                  }
+                                  className="flex items-center gap-0.5 px-1.5 py-0.5 rounded-lg border text-[10px] font-medium cursor-pointer text-cyan-300 hover:bg-cyan-500/15"
+                                  style={{ borderColor: "rgba(34,211,238,0.3)" }}
+                                >
+                                  {jump.label}
+                                  <ArrowRight className="w-2.5 h-2.5" />
+                                </button>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+
+                      {m.tool_calls.map((tc, i) => {
+                        const card = !tc.is_error ? extractActionCard(tc.result) : null;
+                        const uiRes = !tc.is_error ? extractMcpUiResource(tc.result) : null;
+                        const srv = uiRes
+                          ? mcpServers.find((s) => s.name === tc.server_name)
+                          : undefined;
+                        if (!card && !uiRes) return null;
+                        return (
+                          <React.Fragment key={`rich-${i}`}>
+                            {card && <AiActionCard card={card} />}
+                            {uiRes && (
+                              <div className="mt-1.5">
+                                <SandboxedWidgetFrame
+                                  title={uiRes.title || `${tc.server_name}: ${tc.tool_name}`}
+                                  serverId={srv?.id}
+                                  resourceUri={uiRes.resourceUri}
+                                  badge="MCP App"
+                                />
+                              </div>
+                            )}
+                          </React.Fragment>
+                        );
+                      })}
+                    </div>
+                  )}
+                </motion.div>
+              ))}
+
+              {/* Live Streaming Bubble */}
+              {streaming && (
+                <div className="flex flex-col items-start space-y-1.5">
+                  {streamReasoning && (
+                    <div
+                      className="max-w-[90%] rounded-xl px-3 py-2 text-[10.5px] font-mono text-slate-400 whitespace-pre-wrap border"
+                      style={{
+                        backgroundColor: "rgba(3, 6, 15, 0.85)",
+                        borderColor: "rgba(168, 85, 247, 0.25)",
+                      }}
+                    >
+                      <div className="text-[9.5px] uppercase tracking-wider text-purple-400 mb-0.5">
+                        Reasoning...
+                      </div>
+                      {streamReasoning}
+                    </div>
+                  )}
+                  <div
+                    className="max-w-[92%] rounded-2xl px-3.5 py-2.5 border text-[12.5px] space-y-2"
+                    style={{
+                      backgroundColor: "rgba(15, 23, 42, 0.78)",
+                      borderColor: "rgba(52, 211, 153, 0.35)",
+                    }}
+                  >
+                    {streamTools.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-1">
+                        {streamTools.map((tc, i) => (
+                          <span
+                            key={i}
+                            className="px-2 py-0.5 rounded-lg border font-mono text-[9.5px] flex items-center gap-1 text-emerald-300"
+                            style={{
+                              backgroundColor: "rgba(16,185,129,0.1)",
+                              borderColor: "rgba(16,185,129,0.3)",
+                            }}
+                          >
+                            <Wrench className="w-2.5 h-2.5" />
+                            {tc.tool_name}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                    {streamText ? (
+                      <MarkdownRenderer content={streamText} />
+                    ) : (
+                      <span className="flex items-center gap-2 text-[11.5px] text-slate-300">
+                        <Sparkles className="w-3.5 h-3.5 animate-pulse text-emerald-400" />
+                        {livePhase?.detail ||
+                          (streamTools.length > 0
+                            ? "Synthesizing tool results..."
+                            : "Thinking...")}
+                      </span>
+                    )}
                   </div>
                 </div>
-              ))
+              )}
+            </>
+          )}
+        </div>
+
+        {/* CLEAN UNIFIED COMPOSER */}
+        <div
+          className="p-3 border-t shrink-0 relative"
+          style={{ borderColor: "rgba(148, 163, 184, 0.14)", backgroundColor: "rgba(5, 8, 16, 0.96)" }}
+        >
+          {/* Floating @Context Picker Popover */}
+          <AnimatePresence>
+            {showContextMenu && (
+              <motion.div
+                initial={{ opacity: 0, y: 6 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: 6 }}
+                transition={springs.snappy}
+                className="absolute left-3 right-3 bottom-[calc(100%+6px)] z-30 p-2.5 rounded-2xl border backdrop-blur-xl shadow-2xl space-y-2"
+                style={{
+                  backgroundColor: "rgba(8, 12, 24, 0.97)",
+                  borderColor: "rgba(52, 211, 153, 0.28)",
+                }}
+              >
+                <div className="flex items-center justify-between text-[10px] font-mono uppercase tracking-wider text-slate-400">
+                  <span>Pin Live Workspace Context</span>
+                  <button
+                    type="button"
+                    onClick={() => setShowContextMenu(false)}
+                    className="text-slate-400 hover:text-white cursor-pointer"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {CONTEXT_PIN_CHIPS.map((chip) => {
+                    const active = pinnedContextTokens.includes(chip.token);
+                    return (
+                      <button
+                        key={chip.token}
+                        type="button"
+                        onClick={() =>
+                          setPinnedContextTokens((prev) =>
+                            prev.includes(chip.token)
+                              ? prev.filter((x) => x !== chip.token)
+                              : [...prev, chip.token]
+                          )
+                        }
+                        className="px-2 py-1 rounded-lg border font-mono text-[10.5px] cursor-pointer transition-colors"
+                        style={{
+                          backgroundColor: active ? "rgba(16,185,129,0.18)" : "rgba(15,23,42,0.7)",
+                          borderColor: active ? "rgba(52,211,153,0.45)" : "rgba(148,163,184,0.18)",
+                          color: active ? "#34D399" : "#CBD5E1",
+                        }}
+                      >
+                        {active ? "✓ " : "+ "}
+                        {chip.token}
+                      </button>
+                    );
+                  })}
+                </div>
+              </motion.div>
             )}
-          </div>
-        )}
+          </AnimatePresence>
+
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void handleSendPrompt();
+            }}
+            className="rounded-2xl border overflow-hidden transition-colors focus-within:border-emerald-400/45"
+            style={{
+              backgroundColor: "rgba(10, 15, 30, 0.9)",
+              borderColor: "rgba(148, 163, 184, 0.2)",
+            }}
+          >
+            {/* Active Pinned Context Badges (only visible when pinned!) */}
+            {pinnedContextTokens.length > 0 && (
+              <div className="px-3 pt-2 flex flex-wrap gap-1">
+                {pinnedContextTokens.map((tok) => (
+                  <span
+                    key={tok}
+                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md font-mono text-[9.5px] bg-emerald-500/15 text-emerald-300 border border-emerald-500/30"
+                  >
+                    {tok}
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setPinnedContextTokens((prev) => prev.filter((x) => x !== tok))
+                      }
+                      className="hover:text-white cursor-pointer"
+                    >
+                      <X className="w-2.5 h-2.5" />
+                    </button>
+                  </span>
+                ))}
+              </div>
+            )}
+
+            <AutoGrowTextarea
+              minRows={1}
+              maxHeight={150}
+              submitOnEnter
+              value={input}
+              onChange={(e) => setInput(e.target.value)}
+              onEnterSubmit={() => {
+                if (!streaming && input.trim()) void handleSendPrompt();
+              }}
+              placeholder={
+                isCloudProvider
+                  ? `Message DARWIN (${settings.ai_model})...`
+                  : isLocalReady
+                    ? `Message DARWIN (${localLlmStatus?.active_model_name})...`
+                    : "Message DARWIN — load a model or pick a Cloud API above..."
+              }
+              className="w-full px-3.5 pt-2.5 pb-1.5 bg-transparent text-[12.5px] text-slate-100 outline-none placeholder:text-slate-500"
+            />
+
+            {/* Minimalist Composer Utility Footer */}
+            <div className="px-2.5 pb-2 pt-1 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => setShowContextMenu((v) => !v)}
+                  className="h-6 px-2 rounded-lg text-[10.5px] font-medium flex items-center gap-1 cursor-pointer hover:bg-white/10 transition-colors"
+                  style={{
+                    color:
+                      pinnedContextTokens.length > 0 || showContextMenu ? "#34D399" : "#94A3B8",
+                    backgroundColor: showContextMenu ? "rgba(16,185,129,0.14)" : "transparent",
+                  }}
+                  title="Pin live workspace context (@Today, @Storyboard, @Goals, etc.)"
+                >
+                  <AtSign className="w-3 h-3" />
+                  <span>Context</span>
+                  {pinnedContextTokens.length > 0 && (
+                    <span className="font-mono text-[9.5px]">({pinnedContextTokens.length})</span>
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const next = !fastMode;
+                    setFastMode(next);
+                    await api.updateLocalLlmConfig({ fast_mode: next }).catch(() => {});
+                  }}
+                  className="h-6 px-2 rounded-lg text-[10.5px] font-medium flex items-center gap-1 cursor-pointer hover:bg-white/10 transition-colors"
+                  style={{
+                    color: fastMode ? "#34D399" : "#C084FC",
+                  }}
+                  title={
+                    fastMode
+                      ? "Instant Mode: fast direct answers (click for Deep Think)"
+                      : "Deep Think Mode: extended reasoning (click for Instant)"
+                  }
+                >
+                  {fastMode ? <Zap className="w-3 h-3" /> : <Brain className="w-3 h-3" />}
+                  <span>{fastMode ? "Fast" : "Deep"}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setEnableMcp((v) => !v)}
+                  className="h-6 px-2 rounded-lg text-[10.5px] font-mono flex items-center gap-1 cursor-pointer hover:bg-white/10 transition-colors"
+                  style={{ color: enableMcp ? "#67E8F9" : "#64748B" }}
+                  title="Toggle connected external MCP tools in this conversation"
+                >
+                  <Cpu className="w-3 h-3" />
+                  <span>MCP{mcpTools.length > 0 ? `·${mcpTools.length}` : ""}</span>
+                </button>
+              </div>
+
+              {streaming ? (
+                <button
+                  type="button"
+                  onClick={() => void api.stopAiStream()}
+                  className="h-7 px-3 rounded-xl bg-rose-500 text-white text-[11px] font-semibold flex items-center gap-1 cursor-pointer hover:brightness-110"
+                >
+                  <Square className="w-3 h-3" />
+                  Stop
+                </button>
+              ) : (
+                <button
+                  type="submit"
+                  disabled={!input.trim()}
+                  className="h-7 px-3 rounded-xl text-[11px] font-bold flex items-center gap-1 cursor-pointer disabled:opacity-35 transition-all"
+                  style={{
+                    background: "linear-gradient(135deg, #10B981, #06B6D4)",
+                    color: "#031518",
+                  }}
+                >
+                  <Send className="w-3 h-3" />
+                  Send
+                </button>
+              )}
+            </div>
+          </form>
+        </div>
       </aside>
+
+      {/* SLEEK SLIDE-OVER MODELS & DOWNLOADS MODAL (ZERO EXTRA TAB!) */}
+      <AnimatePresence>
+        {showModelsModal && (
+          <motion.div
+            key="darwin-models-backdrop"
+            variants={backdropVariants}
+            initial="initial"
+            animate="animate"
+            exit="exit"
+            className="fixed inset-0 z-50 flex items-center justify-center p-4"
+            style={{ backgroundColor: "rgba(2, 5, 12, 0.72)", backdropFilter: "blur(10px)" }}
+            onClick={() => setShowModelsModal(false)}
+          >
+            <motion.div
+              key="darwin-models-dialog"
+              variants={modalVariants}
+              initial="initial"
+              animate="animate"
+              exit="exit"
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-4xl h-[84vh] rounded-3xl border flex flex-col overflow-hidden"
+              style={{
+                backgroundColor: "var(--bg-elevated)",
+                borderColor: "rgba(52, 211, 153, 0.3)",
+                boxShadow: "0 24px 64px rgba(0, 0, 0, 0.75)",
+              }}
+            >
+              <div
+                className="px-5 py-3.5 border-b flex items-center justify-between gap-3 shrink-0"
+                style={{ borderColor: "var(--border-subtle)" }}
+              >
+                <div className="flex items-center gap-2.5">
+                  <div
+                    className="w-8 h-8 rounded-xl flex items-center justify-center"
+                    style={{
+                      background: "linear-gradient(135deg, rgba(16,185,129,0.2), rgba(6,182,212,0.2))",
+                      border: "1px solid rgba(52,211,153,0.4)",
+                      color: "#34D399",
+                    }}
+                  >
+                    <Download className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <h2 className="text-sm font-bold">DARWIN Models &amp; Local Engine Hub</h2>
+                    <p className="text-[11px] opacity-65">
+                      Download curated GGUFs or any HuggingFace model, install GPU backends, or switch to Cloud APIs in Settings.
+                    </p>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowModelsModal(false);
+                      setSettingsOpen(true);
+                    }}
+                    className="px-2.5 py-1.5 rounded-xl border text-[11px] font-medium cursor-pointer hover:bg-white/10 flex items-center gap-1.5"
+                    style={{ borderColor: "var(--border-subtle)" }}
+                  >
+                    <Settings className="w-3.5 h-3.5" />
+                    Cloud API Keys
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowModelsModal(false)}
+                    className="p-1.5 rounded-xl hover:bg-white/10 opacity-70 hover:opacity-100 cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+              <div className="flex-1 min-h-0 overflow-hidden">
+                <Suspense
+                  fallback={
+                    <div className="h-full flex items-center justify-center">
+                      <div
+                        className="w-5 h-5 rounded-full border-2 border-t-transparent animate-spin"
+                        style={{ borderColor: "#10B981", borderTopColor: "transparent" }}
+                      />
+                    </div>
+                  }
+                >
+                  <LocalLlmView
+                    modelsOnly
+                    onModelLoaded={() => setShowModelsModal(false)}
+                  />
+                </Suspense>
+              </div>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
     </div>
   );
 };

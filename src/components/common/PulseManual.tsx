@@ -39,7 +39,7 @@ const MANUAL_SECTIONS: ManualSection[] = [
     items: [
       {
         heading: "The Five Chambers (Far-Left Mode Dock)",
-        body: "Pulse splits your workspace into 5 focused phases: Plan (tasks, calendar, goals, notes), Studio (storyboards, video analysis, captions, clipboard), Social (isolated multi-account browsers), Browser (Autonomous Trends Radar + native Rust ad-blocked web), and DARWIN (unified 3D Living Constellations, AI Core Studio, 3-lane Automations & MCP Protocol Hub). Only the active chamber's tools appear in the sidebar.",
+        body: "Pulse splits your workspace into 5 focused phases: Plan (tasks, calendar, goals, notes), Studio (storyboards, video analysis, captions, clipboard), Social (isolated multi-account browsers), Browser (Autonomous Trends Radar + native Rust ad-blocked web), and DARWIN (unified 3D Living Constellations + AI Chat, 3-lane Automations & MCP Protocol Hub). Only the active chamber's tools appear in the sidebar.",
       },
       {
         heading: "Zen Stage Mode",
@@ -231,7 +231,7 @@ const MANUAL_SECTIONS: ManualSection[] = [
     items: [
       {
         heading: "Core Navigation Hotkeys",
-        body: "1 Inbox · 2 Today · 3 Week · 4 Month · 5 Goals · 6 Storyboard · 7 Caption Vault · 8 Clipboard · Y Trends Radar · G Browser · D DARWIN 3D Constellations · L AI Core · W Automations · M MCP Protocol · A Co-Pilot Drawer · ? All Shortcuts.",
+        body: "1 Inbox · 2 Today · 3 Week · 4 Month · 5 Goals · 6 Storyboard · 7 Caption Vault · 8 Clipboard · Y Trends Radar · G Browser · D / L DARWIN (3D Constellations + AI Chat) · W Automations · M MCP Protocol · A Co-Pilot Drawer · ? All Shortcuts.",
       },
       {
         heading: "Local-First Privacy & Encrypted Vault",

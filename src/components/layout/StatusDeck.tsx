@@ -23,7 +23,7 @@ const StatusTelemetryChip: React.FC = () => {
   return (
     <button
       type="button"
-      onClick={() => setSection("local_ai")}
+      onClick={() => setSection("darwin")}
       className="hidden md:flex items-center gap-2.5 px-2.5 h-5 rounded-md font-mono text-[10px] cursor-pointer hover:bg-white/5 transition-colors"
       style={{ color: "var(--text-muted)" }}
       title={`Open DARWIN Cockpit | Rust Core: ${metrics.app_ram_mb} MB | WebViews (${metrics.active_webviews} live, ${metrics.sleeping_webviews} sleeping): ${metrics.webview_ram_mb} MB | CPU: ${metrics.cpu_percent}%`}

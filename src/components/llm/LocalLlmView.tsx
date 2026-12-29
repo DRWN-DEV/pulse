@@ -214,7 +214,15 @@ function fmtEta(secs: number): string {
   return `${m}m ${s}s left`;
 }
 
-export const LocalLlmView: React.FC = () => {
+export interface LocalLlmViewProps {
+  modelsOnly?: boolean;
+  onModelLoaded?: () => void;
+}
+
+export const LocalLlmView: React.FC<LocalLlmViewProps> = ({
+  modelsOnly = false,
+  onModelLoaded,
+}) => {
   const {
     localLlmStatus,
     localLlmModels,
@@ -234,7 +242,7 @@ export const LocalLlmView: React.FC = () => {
     pushToast,
   } = usePulse();
 
-  const [tab, setTab] = useState<"chat" | "models">("chat");
+  const [tab, setTab] = useState<"chat" | "models">(modelsOnly ? "models" : "chat");
   const [downloads, setDownloads] = useState<Record<string, LocalLlmDownloadProgress>>({});
   const [startingModelId, setStartingModelId] = useState<string | null>(null);
   const [installingBackend, setInstallingBackend] = useState<string | null>(null);
@@ -465,7 +473,11 @@ export const LocalLlmView: React.FC = () => {
       await api.startLocalLlmModel(model.id);
       await refreshLocalLlm();
       pushToast(`Loaded ${model.name} onto GPU (Flash-Attn + Q8_0 KV active!)`, "success");
-      setTab("chat");
+      if (modelsOnly) {
+        onModelLoaded?.();
+      } else {
+        setTab("chat");
+      }
     } catch (e) {
       pushToast(`Failed starting model: ${String(e)}`, "error");
     } finally {
@@ -585,14 +597,14 @@ export const LocalLlmView: React.FC = () => {
     [enableMcp, fastMode, input, persistSession, pinnedContextTokens, refreshProductivity, refreshStudio, streaming]
   );
 
-  // Auto-run any prompt dispatched from Ctrl+K Command Palette!
+  // Auto-run any prompt dispatched from Ctrl+K Command Palette (skip in modelsOnly modal mode)
   useEffect(() => {
-    if (!pendingAiPrompt || streaming) return;
+    if (modelsOnly || !pendingAiPrompt || streaming) return;
     const text = pendingAiPrompt;
     clearPendingAiPrompt();
     setTab("chat");
     void handleSendPrompt(text);
-  }, [pendingAiPrompt, streaming, clearPendingAiPrompt, handleSendPrompt]);
+  }, [modelsOnly, pendingAiPrompt, streaming, clearPendingAiPrompt, handleSendPrompt]);
 
   const activeEngineDl =
     downloads["engine-cuda13"] ||
@@ -620,8 +632,9 @@ export const LocalLlmView: React.FC = () => {
   };
 
   return (
-    <div className="h-full flex flex-col overflow-hidden px-7 py-5 gap-4">
+    <div className={`h-full flex flex-col overflow-hidden ${modelsOnly ? "px-5 py-4 gap-3.5" : "px-7 py-5 gap-4"}`}>
       {/* Header + GPU Telemetry Strip + Sub-Tabs */}
+      {!modelsOnly && (
       <div className="flex flex-wrap items-center justify-between gap-3 shrink-0">
         <div>
           <h1 className="text-xl font-semibold tracking-tight flex items-center gap-2">
@@ -713,6 +726,7 @@ export const LocalLlmView: React.FC = () => {
           </button>
         </div>
       </div>
+      )}
 
       {/* Live GPU Engine Setup / Quick Action Bar */}
       {(!engineInstalled || activeEngineDl) && (
@@ -931,7 +945,7 @@ export const LocalLlmView: React.FC = () => {
                         ? "var(--accent-hover)"
                         : "var(--text-primary)",
                   }}
-                  title="Switch between Local RTX GPU or Cloud Frontier APIs (Gemini, Claude, ChatGPT, OpenRouter, DeepSeek, Groq, Ollama)"
+                  title="Switch between Local GPU or Cloud Frontier APIs (Gemini, Claude, ChatGPT, OpenRouter, DeepSeek, Groq, Ollama)"
                 >
                   <option value="local">
                     Local GPU ({isReady ? localLlmStatus?.active_model_name : "Standby"})

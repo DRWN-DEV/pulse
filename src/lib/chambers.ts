@@ -47,7 +47,7 @@ export const CHAMBERS: ChamberMeta[] = [
   {
     id: "darwin",
     label: "DARWIN",
-    tagline: "3D Constellations, AI Core, Flows & MCP",
+    tagline: "3D Constellations, AI Chat, Flows & MCP",
     accent: "#10B981",
     defaultSection: "darwin",
     sections: ["darwin", "local_ai", "automations", "mcp"],
@@ -69,8 +69,8 @@ export const SECTION_LABELS: Record<AppSection, string> = {
   social: "Social Spaces",
   trends: "Trends Radar",
   browser: "Pulse Browser",
-  darwin: "3D Constellations",
-  local_ai: "AI Core",
+  darwin: "DARWIN",
+  local_ai: "DARWIN",
   automations: "Automations",
   mcp: "MCP Protocol",
 };

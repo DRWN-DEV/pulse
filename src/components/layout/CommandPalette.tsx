@@ -138,7 +138,7 @@ export const CommandPalette: React.FC = () => {
     const all = [
       {
         id: "act-darwin",
-        label: "Open DARWIN 3D Living Constellations & Cortex [D]",
+        label: "Open DARWIN — Unified 3D Constellations & AI Chat [D / L]",
         icon: <Brain className="w-4 h-4 text-emerald-400" />,
         run: () => setSection("darwin"),
       },
@@ -190,9 +190,9 @@ export const CommandPalette: React.FC = () => {
       },
       {
         id: "act-local-ai",
-        label: "Open DARWIN · AI Core Studio (Local GPU & Cloud APIs) [L]",
+        label: "Open DARWIN Models & AI Chat [L]",
         icon: <Brain className="w-4 h-4 text-cyan-400" />,
-        run: () => setSection("local_ai"),
+        run: () => setSection("darwin"),
       },
       {
         id: "act-automations",
