@@ -2,8 +2,8 @@ import React from "react";
 import { AnimatePresence, motion } from "motion/react";
 import {
   Bot,
-  ChevronRight,
   Command,
+  Dna,
   Download,
   Flame,
   Minus,
@@ -74,9 +74,11 @@ const TitlebarTimerPill: React.FC = () => {
 export const Titlebar: React.FC = () => {
   const {
     section,
+    setSection,
     activeSocialId,
     socialAccounts,
     localLlmStatus,
+    darwinGraph,
     focusShield,
     toggleFocusShield,
     setCommandPaletteOpen,
@@ -89,7 +91,8 @@ export const Titlebar: React.FC = () => {
     setUpdateModalOpen,
   } = usePulse();
 
-  const chamberMeta = getChamberMeta(chamberForSection(section));
+  const activeChamber = chamberForSection(section);
+  const chamberMeta = getChamberMeta(activeChamber);
   const activeSocial =
     section === "social"
       ? socialAccounts.find((a) => a.id === activeSocialId) ?? socialAccounts[0] ?? null
@@ -99,11 +102,15 @@ export const Titlebar: React.FC = () => {
       ? `${activeSocial.name} · ${activeSocial.account_label}`
       : activeSocial.name
     : SECTION_LABELS[section] ?? "Today";
+  const inDarwin = activeChamber === "darwin";
 
   return (
     <header
-      className="h-12 shrink-0 flex items-center justify-between gap-4 px-3.5 select-none"
-      style={{ backgroundColor: "var(--bg-shell)" }}
+      className="h-12 shrink-0 flex items-center justify-between gap-4 px-3.5 select-none relative border-b"
+      style={{
+        backgroundColor: "var(--bg-shell)",
+        borderColor: "rgba(34, 211, 238, 0.14)",
+      }}
       onMouseDown={(e) => {
         if ((e.target as HTMLElement).closest("[data-no-drag]")) return;
         if (e.buttons === 1) void api.windowStartDragging();
@@ -113,39 +120,111 @@ export const Titlebar: React.FC = () => {
         void api.windowToggleMaximize();
       }}
     >
-      {/* Left: Brand Mark + Spatial Chamber Breadcrumb */}
-      <div className="flex items-center gap-2.5 min-w-0">
+      {/* Left: Brand Mark ━━ DARWIN Beating Heart ━━ Active Chamber Fiber Conduit */}
+      <div className="flex items-center gap-1.5 min-w-0" data-no-drag>
         <div
           className="w-7 h-7 rounded-xl flex items-center justify-center shrink-0"
           style={{
-            background: "linear-gradient(135deg, var(--accent), #8B5CF6)",
-            boxShadow: "0 0 16px var(--accent-glow)",
+            background: "linear-gradient(135deg, #22D3EE, #10B981)",
+            boxShadow: "0 0 18px rgba(34, 211, 238, 0.38)",
           }}
         >
-          <Zap className="w-3.5 h-3.5 text-white" strokeWidth={2.5} />
+          <Zap className="w-3.5 h-3.5 text-[#021319]" strokeWidth={2.75} />
         </div>
-        <span className="font-semibold text-[13.5px] tracking-tight shrink-0">Pulse</span>
+        <span className="font-bold text-[13px] tracking-[0.08em] uppercase shrink-0 mr-0.5">
+          Pulse
+        </span>
 
-        <div className="hidden sm:flex items-center gap-1.5 min-w-0 ml-1">
-          <ChevronRight className="w-3.5 h-3.5 opacity-30 shrink-0" />
-          <span
-            className="inline-flex items-center gap-1.5 text-[11.5px] font-medium shrink-0"
-            style={{ color: "var(--text-muted)" }}
-          >
+        {/* Flowing SVG Fiber Connector -> DARWIN Beating Heart */}
+        <svg
+          width="26"
+          height="14"
+          viewBox="0 0 26 14"
+          className="hidden sm:block shrink-0 pointer-events-none"
+          aria-hidden="true"
+        >
+          <line x1="0" y1="7" x2="26" y2="7" stroke="rgba(34,211,238,0.22)" strokeWidth="1.2" />
+          <line
+            x1="0"
+            y1="7"
+            x2="26"
+            y2="7"
+            stroke="#22D3EE"
+            strokeWidth="1.5"
+            className="conduit-stream"
+          />
+          <circle cx="24" cy="7" r="2" fill="#22D3EE" />
+        </svg>
+
+        {/* DARWIN Beating Heart Pill (1-click jump from anywhere!) */}
+        <button
+          type="button"
+          onClick={() => setSection("darwin")}
+          className="hidden sm:inline-flex items-center gap-1.5 h-7 px-2.5 rounded-full border text-[11px] font-semibold cursor-pointer transition-all shrink-0 hover:brightness-115"
+          style={{
+            background: inDarwin
+              ? "linear-gradient(135deg, rgba(34,211,238,0.22), rgba(16,185,129,0.22))"
+              : "rgba(7, 21, 33, 0.85)",
+            borderColor: inDarwin ? "rgba(34, 211, 238, 0.6)" : "rgba(34, 211, 238, 0.25)",
+            color: inDarwin ? "#ECFEFF" : "#67E8F9",
+            boxShadow: inDarwin ? "0 0 18px rgba(34, 211, 238, 0.28)" : "none",
+          }}
+          title="DARWIN — Beating Heart of Pulse (Press D)"
+        >
+          <span className="relative flex items-center justify-center w-3.5 h-3.5">
+            <span className="absolute inset-0 rounded-full border border-cyan-400/60 darwin-heart-ring" />
+            <Dna className="w-3 h-3 text-cyan-300 relative z-10" />
+          </span>
+          <span className="tracking-wider">DARWIN</span>
+          <span className="font-mono text-[9.5px] text-emerald-300 opacity-90">
+            G{darwinGraph?.generation ?? 1}
+          </span>
+        </button>
+
+        {/* Flowing SVG Fiber Branch -> Active Chamber & View */}
+        {!inDarwin && (
+          <div className="hidden md:flex items-center gap-1.5 min-w-0">
+            <svg
+              width="30"
+              height="14"
+              viewBox="0 0 30 14"
+              className="shrink-0 pointer-events-none"
+              aria-hidden="true"
+            >
+              <line x1="0" y1="7" x2="30" y2="7" stroke="rgba(34,211,238,0.2)" strokeWidth="1.2" />
+              <line
+                x1="0"
+                y1="7"
+                x2="30"
+                y2="7"
+                stroke={chamberMeta.accent}
+                strokeWidth="1.6"
+                className="conduit-stream-fast"
+              />
+              <circle cx="2" cy="7" r="1.8" fill="#22D3EE" />
+              <circle cx="28" cy="7" r="2.2" fill={chamberMeta.accent} />
+            </svg>
             <span
-              className="w-1.5 h-1.5 rounded-full"
-              style={{ backgroundColor: chamberMeta.accent }}
-            />
-            {chamberMeta.label}
-          </span>
-          <ChevronRight className="w-3 h-3 opacity-30 shrink-0" />
-          <span
-            className="text-[12px] font-medium truncate max-w-[190px]"
-            style={{ color: "var(--text-primary)" }}
-          >
-            {viewTitle}
-          </span>
-        </div>
+              className="inline-flex items-center gap-1.5 h-6 px-2.5 rounded-full border text-[11px] font-medium shrink-0"
+              style={{
+                backgroundColor: "rgba(7, 21, 33, 0.78)",
+                borderColor: `${chamberMeta.accent}44`,
+                color: "var(--text-primary)",
+              }}
+            >
+              <span
+                className="w-1.5 h-1.5 rounded-full"
+                style={{
+                  backgroundColor: chamberMeta.accent,
+                  boxShadow: `0 0 8px ${chamberMeta.accent}`,
+                }}
+              />
+              <span>{chamberMeta.label}</span>
+              <span className="opacity-35">/</span>
+              <span className="truncate max-w-[140px] text-cyan-100">{viewTitle}</span>
+            </span>
+          </div>
+        )}
       </div>
 
       {/* Center: Spacious Command Spotlight + Active Ephemeral Pills */}

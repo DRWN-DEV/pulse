@@ -128,6 +128,13 @@ export const AiTelemetryCockpit: React.FC<AiTelemetryCockpitProps> = ({
   const gpuUtil = snap?.gpu_util_pct ?? 0;
   const sysCpu = snap?.sys_cpu_pct ?? 0;
   const stallWarn = Boolean(streaming && !isCloudProvider && snap?.stall_warning);
+  const partialOffload = Boolean(
+    !isCloudProvider &&
+      snap &&
+      snap.engine_state === "ready" &&
+      snap.gpu_layers_used > 0 &&
+      snap.gpu_layers_used < 99
+  );
 
   const miniLine = useMemo(() => buildSparklinePoints(gpuHist.slice(-16), 100, 42, 13), [gpuHist]);
 
@@ -217,6 +224,18 @@ export const AiTelemetryCockpit: React.FC<AiTelemetryCockpitProps> = ({
 
         {/* Right Minimalist Action Controls */}
         <div className="flex items-center gap-1 shrink-0">
+          {partialOffload && !streaming && (
+            <button
+              type="button"
+              disabled={boosting}
+              onClick={() => void handleBoost()}
+              className="flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-amber-500/20 text-amber-300 font-mono text-[9.5px] font-semibold cursor-pointer hover:bg-amber-500/30 disabled:opacity-40"
+              title={`Partial GPU offload (${snap?.gpu_layers_used} layers on GPU) causes slow tok/s. Click to hibernate idle WebViews & reload 100% on GPU!`}
+            >
+              <Gauge className="w-2.5 h-2.5" />
+              {boosting ? "Boosting..." : `Partial ${snap?.gpu_layers_used}L · Boost`}
+            </button>
+          )}
           {stallWarn && (
             <button
               type="button"
@@ -267,8 +286,21 @@ export const AiTelemetryCockpit: React.FC<AiTelemetryCockpitProps> = ({
             }}
           >
             <div className="flex items-center justify-between text-[10px] font-mono text-slate-400">
-              <span className="uppercase tracking-wider font-semibold text-slate-300">
-                Performance Telemetry
+              <span className="uppercase tracking-wider font-semibold text-slate-300 flex items-center gap-1.5">
+                <span>Performance</span>
+                {!isCloudProvider && snap?.engine_state === "ready" && (
+                  <span
+                    className="px-1.5 py-0.2 rounded text-[9px]"
+                    style={{
+                      backgroundColor: partialOffload
+                        ? "rgba(245,158,11,0.18)"
+                        : "rgba(16,185,129,0.16)",
+                      color: partialOffload ? "#FBBF24" : "#34D399",
+                    }}
+                  >
+                    {partialOffload ? `PARTIAL ${snap.gpu_layers_used}L` : "100% GPU"}
+                  </span>
+                )}
               </span>
               <span className="flex items-center gap-2">
                 {snap?.temperature_c != null && (

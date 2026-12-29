@@ -428,24 +428,144 @@ export const LeftRail: React.FC = () => {
       style={{ backgroundColor: "var(--bg-shell)" }}
       aria-label="Primary workspace navigation"
     >
-      {/* TIER 1: 60px Spatial Mode Dock (The Four Chambers) */}
-      <div className="w-[60px] shrink-0 flex flex-col items-center py-2.5 gap-2">
-        <nav className="flex flex-col items-center gap-1.5 w-full px-1.5" aria-label="Workspace chambers">
+      {/* TIER 1: 68px Living Conduit Mode Dock — DARWIN Beating Heart + Flowing SVG Spine */}
+      <div
+        className="w-[68px] shrink-0 flex flex-col items-center py-2.5 gap-2 relative border-r"
+        style={{ borderColor: "rgba(34, 211, 238, 0.12)" }}
+      >
+        <nav className="relative flex flex-col items-center gap-2 w-full px-1.5" aria-label="Workspace chambers">
+          {/* Continuous Bioluminescent Vertical Fiber-Optic Spine flowing from DARWIN Heart to all Chambers */}
+          {(() => {
+            const activeIdx = Math.max(0, CHAMBERS.findIndex((c) => c.id === activeChamber));
+            const ys = [27, 89, 147, 205, 263];
+            const activeY = ys[activeIdx] ?? 27;
+            const heartY = ys[0];
+            return (
+              <svg
+                width="68"
+                height="292"
+                viewBox="0 0 68 292"
+                className="absolute top-0 left-0 pointer-events-none"
+                aria-hidden="true"
+              >
+                {/* Full-spine subtle holographic trace */}
+                <line
+                  x1="34"
+                  y1={heartY}
+                  x2="34"
+                  y2={ys[ys.length - 1]}
+                  stroke="rgba(34, 211, 238, 0.16)"
+                  strokeWidth="1.5"
+                />
+                {/* Ambient slow energy flow down entire spine */}
+                <line
+                  x1="34"
+                  y1={heartY}
+                  x2="34"
+                  y2={ys[ys.length - 1]}
+                  stroke="rgba(34, 211, 238, 0.35)"
+                  strokeWidth="1.5"
+                  className="conduit-stream-slow"
+                />
+                {/* Active glowing fiber-optic path from DARWIN Heart -> Active Chamber -> Stage */}
+                {activeIdx === 0 ? (
+                  <path
+                    d={`M 34 ${heartY} L 68 ${heartY}`}
+                    fill="none"
+                    stroke="#22D3EE"
+                    strokeWidth="2"
+                    className="conduit-stream-fast"
+                  />
+                ) : (
+                  <>
+                    <path
+                      d={`M 34 ${heartY} L 34 ${activeY - 8} Q 34 ${activeY} 42 ${activeY} L 68 ${activeY}`}
+                      fill="none"
+                      stroke="rgba(34, 211, 238, 0.35)"
+                      strokeWidth="2.4"
+                    />
+                    <path
+                      d={`M 34 ${heartY} L 34 ${activeY - 8} Q 34 ${activeY} 42 ${activeY} L 68 ${activeY}`}
+                      fill="none"
+                      stroke="#22D3EE"
+                      strokeWidth="1.8"
+                      className="conduit-stream-fast"
+                    />
+                  </>
+                )}
+                {/* Glowing terminal junction node kissing the drawer/stage edge */}
+                <circle cx="65" cy={activeY} r="2.8" fill="#22D3EE" />
+              </svg>
+            );
+          })()}
+
           {CHAMBERS.map((ch) => {
             const isActive = activeChamber === ch.id;
+            const isHeart = ch.id === "darwin";
             const alertDot =
               ch.id === "plan" && overdueCount > 0
-                ? "#F43F5E"
+                ? "#FB7185"
                 : ch.id === "social" && warmSocialAccounts.length > 0
-                  ? "#10B981"
+                  ? "#34D399"
                   : ch.id === "browser" &&
                       browserTabs.some((t) => t.url !== "pulse://newtab" && t.runtime_state !== "sleeping")
-                    ? "#06B6D4"
+                    ? "#22D3EE"
                     : ch.id === "darwin" && waitingApprovalsCount > 0
-                      ? "#F59E0B"
+                      ? "#FBBF24"
                       : ch.id === "darwin" && localLlmStatus?.state === "ready"
                         ? "#10B981"
                         : null;
+
+            if (isHeart) {
+              return (
+                <motion.button
+                  key={ch.id}
+                  type="button"
+                  whileTap={{ scale: 0.94 }}
+                  onClick={() => handleSelectChamber(ch.id)}
+                  className="relative w-[54px] h-[54px] rounded-2xl flex flex-col items-center justify-center gap-0.5 cursor-pointer transition-all z-10"
+                  style={{ color: "#ECFEFF" }}
+                  title={`${ch.label} — ${ch.tagline}${isActive ? " (click to fold/expand sidebar)" : ""}`}
+                  aria-current={isActive ? "page" : undefined}
+                >
+                  {/* Twin organic sonar heartbeat rings */}
+                  <span
+                    className="absolute inset-1 rounded-2xl border border-cyan-400/50 pointer-events-none darwin-heart-ring"
+                  />
+                  <span
+                    className="absolute inset-1 rounded-2xl border border-emerald-400/40 pointer-events-none darwin-heart-ring-delayed"
+                  />
+                  {/* Beating Heart Core Surface */}
+                  <span
+                    className="absolute inset-0.5 rounded-2xl pointer-events-none darwin-heart-core"
+                    style={{
+                      background: isActive
+                        ? "linear-gradient(145deg, rgba(34,211,238,0.34), rgba(16,185,129,0.28))"
+                        : "linear-gradient(145deg, rgba(8,29,44,0.96), rgba(5,20,31,0.96))",
+                      border: isActive
+                        ? "1.5px solid rgba(34, 211, 238, 0.8)"
+                        : "1px solid rgba(34, 211, 238, 0.45)",
+                    }}
+                  />
+                  <span className="relative z-10 text-cyan-300">
+                    {CHAMBER_ICONS[ch.id]}
+                    {alertDot && (
+                      <span
+                        className="absolute -top-0.5 -right-1.5 w-2 h-2 rounded-full ring-2"
+                        style={{
+                          backgroundColor: alertDot,
+                          boxShadow: `0 0 8px ${alertDot}`,
+                          ["--tw-ring-color" as string]: "var(--bg-shell)",
+                        }}
+                      />
+                    )}
+                  </span>
+                  <span className="relative z-10 text-[8.5px] font-bold tracking-[0.12em] text-cyan-200 leading-none">
+                    DARWIN
+                  </span>
+                </motion.button>
+              );
+            }
 
             return (
               <motion.button
@@ -453,9 +573,11 @@ export const LeftRail: React.FC = () => {
                 type="button"
                 whileTap={{ scale: 0.95 }}
                 onClick={() => handleSelectChamber(ch.id)}
-                className="relative w-12 py-2 rounded-xl flex flex-col items-center justify-center gap-1 cursor-pointer transition-colors hover:text-[var(--text-primary)]"
+                className="relative w-[50px] h-[50px] rounded-xl flex flex-col items-center justify-center gap-1 cursor-pointer transition-colors hover:text-[var(--text-primary)] z-10"
                 style={{
                   color: isActive ? "var(--text-primary)" : "var(--text-muted)",
+                  backgroundColor: isActive ? "transparent" : "rgba(3, 12, 20, 0.88)",
+                  border: isActive ? "none" : "1px solid rgba(34, 211, 238, 0.12)",
                 }}
                 title={`${ch.label} — ${ch.tagline}${isActive ? " (click to fold/expand sidebar)" : ""}`}
                 aria-current={isActive ? "page" : undefined}
@@ -466,8 +588,9 @@ export const LeftRail: React.FC = () => {
                     transition={springs.pill}
                     className="absolute inset-0 rounded-xl pointer-events-none"
                     style={{
-                      backgroundColor: "var(--bg-surface)",
-                      boxShadow: `inset 2px 0 0 ${ch.accent}, 0 0 0 1px var(--border-subtle)`,
+                      background:
+                        "linear-gradient(145deg, rgba(12, 39, 58, 0.94), rgba(6, 22, 35, 0.96))",
+                      boxShadow: `0 0 0 1px ${ch.accent}88, 0 0 18px -4px ${ch.accent}66`,
                     }}
                   />
                 )}
@@ -481,6 +604,7 @@ export const LeftRail: React.FC = () => {
                       className="absolute -top-0.5 -right-1 w-2 h-2 rounded-full ring-2"
                       style={{
                         backgroundColor: alertDot,
+                        boxShadow: `0 0 6px ${alertDot}`,
                         ["--tw-ring-color" as string]: "var(--bg-shell)",
                       }}
                     />

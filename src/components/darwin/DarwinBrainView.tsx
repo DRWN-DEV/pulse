@@ -48,6 +48,7 @@ import {
   extractMcpUiResource,
 } from "../common/AiActionCard";
 import { AutoGrowTextarea } from "../common/AutoGrowTextarea";
+import { HoloSelect, type HoloSelectOption } from "../common/HoloSelect";
 import { MarkdownRenderer } from "../common/MarkdownRenderer";
 import { SandboxedWidgetFrame } from "../common/SandboxedWidgetFrame";
 import { AiTelemetryCockpit } from "../llm/AiTelemetryCockpit";
@@ -300,6 +301,38 @@ export const DarwinBrainView: React.FC = () => {
   const [enableMcp, setEnableMcp] = useState(true);
   const activeReqIdRef = useRef<string | null>(null);
   const chatScrollRef = useRef<HTMLDivElement>(null);
+  const streamTextBufRef = useRef("");
+  const streamReasoningBufRef = useRef("");
+  const streamFlushRafRef = useRef<number | null>(null);
+  const lastAutoScrollAtRef = useRef(0);
+
+  const clearStreamBuffers = useCallback(() => {
+    if (streamFlushRafRef.current !== null) {
+      window.cancelAnimationFrame(streamFlushRafRef.current);
+      streamFlushRafRef.current = null;
+    }
+    streamTextBufRef.current = "";
+    streamReasoningBufRef.current = "";
+    setStreamText("");
+    setStreamReasoning("");
+  }, []);
+
+  const scheduleStreamFlush = useCallback(() => {
+    if (streamFlushRafRef.current !== null) return;
+    streamFlushRafRef.current = window.requestAnimationFrame(() => {
+      streamFlushRafRef.current = null;
+      setStreamText(streamTextBufRef.current);
+      setStreamReasoning(streamReasoningBufRef.current);
+      const now = performance.now();
+      if (now - lastAutoScrollAtRef.current >= 64) {
+        lastAutoScrollAtRef.current = now;
+        chatScrollRef.current?.scrollTo({
+          top: chatScrollRef.current.scrollHeight,
+          behavior: "auto",
+        });
+      }
+    });
+  }, []);
 
   // Clean Popovers & Modals (Zero Main-Screen Clutter)
   const [showHistoryPopover, setShowHistoryPopover] = useState(false);
@@ -404,22 +437,18 @@ export const DarwinBrainView: React.FC = () => {
     }
   }, []);
 
-  // Live SSE Token Stream + Tool Sync + 3D Constellation Illumination
+  // Live SSE Token Stream (rAF-Batched for Zero-Jank 60fps 3D Constellations!) + Tool Sync
   useEffect(() => {
     const unsubs = [
       api.onEvent<LlmStreamChunkEvent>("pulse://llm-stream-chunk", (ev) => {
         if (ev.request_id !== activeReqIdRef.current) return;
-        if (ev.delta) setStreamText((prev) => prev + ev.delta);
-        if (ev.reasoning_delta) setStreamReasoning((prev) => prev + ev.reasoning_delta);
-        chatScrollRef.current?.scrollTo({
-          top: chatScrollRef.current.scrollHeight,
-          behavior: "auto",
-        });
+        if (ev.delta) streamTextBufRef.current += ev.delta;
+        if (ev.reasoning_delta) streamReasoningBufRef.current += ev.reasoning_delta;
+        scheduleStreamFlush();
       }),
       api.onEvent<{ request_id: string }>("pulse://llm-stream-reset", (ev) => {
         if (ev.request_id !== activeReqIdRef.current) return;
-        setStreamText("");
-        setStreamReasoning("");
+        clearStreamBuffers();
       }),
       api.onEvent<LlmEnginePhaseEvent>("pulse://llm-engine-phase", (ev) => {
         if (ev.request_id && activeReqIdRef.current && ev.request_id !== activeReqIdRef.current) {
@@ -432,6 +461,11 @@ export const DarwinBrainView: React.FC = () => {
         (ev) => {
           if (ev.request_id !== activeReqIdRef.current) return;
           setStreamTools((prev) => [...prev, ev.trace]);
+          if (streamFlushRafRef.current !== null) {
+            window.cancelAnimationFrame(streamFlushRafRef.current);
+            streamFlushRafRef.current = null;
+          }
+          streamTextBufRef.current = "";
           setStreamText("");
 
           // Live-illuminate 3D stars if DARWIN tools were invoked!
@@ -470,8 +504,7 @@ export const DarwinBrainView: React.FC = () => {
         if (ev.request_id !== activeReqIdRef.current) return;
         activeReqIdRef.current = null;
         setStreaming(false);
-        setStreamText("");
-        setStreamReasoning("");
+        clearStreamBuffers();
         setStreamTools([]);
         setLivePhase(null);
         const finalList = [...messagesRef.current, ev.message];
@@ -489,9 +522,13 @@ export const DarwinBrainView: React.FC = () => {
       }),
     ];
     return () => {
+      if (streamFlushRafRef.current !== null) {
+        window.cancelAnimationFrame(streamFlushRafRef.current);
+        streamFlushRafRef.current = null;
+      }
       unsubs.forEach((p) => p.then((fn) => fn()).catch(() => {}));
     };
-  }, [persistSession, refreshDarwin, refreshProductivity, refreshStudio]);
+  }, [clearStreamBuffers, persistSession, refreshDarwin, refreshProductivity, refreshStudio, scheduleStreamFlush]);
 
   const handleSendPrompt = useCallback(
     async (overrideText?: string) => {
@@ -524,8 +561,7 @@ export const DarwinBrainView: React.FC = () => {
       setInput("");
       setShowContextMenu(false);
       setStreaming(true);
-      setStreamText("");
-      setStreamReasoning("");
+      clearStreamBuffers();
       setStreamTools([]);
       setLivePhase({
         request_id: reqId,
@@ -552,8 +588,7 @@ export const DarwinBrainView: React.FC = () => {
         if (activeReqIdRef.current === reqId) {
           activeReqIdRef.current = null;
           setStreaming(false);
-          setStreamText("");
-          setStreamReasoning("");
+          clearStreamBuffers();
           setStreamTools([]);
           setLivePhase(null);
           const finalList = [...messagesRef.current, resolvedMsg];
@@ -567,8 +602,7 @@ export const DarwinBrainView: React.FC = () => {
         if (activeReqIdRef.current === reqId) {
           activeReqIdRef.current = null;
           setStreaming(false);
-          setStreamText("");
-          setStreamReasoning("");
+          clearStreamBuffers();
           setStreamTools([]);
           setLivePhase(null);
           setMessages((prev) => [
@@ -583,6 +617,7 @@ export const DarwinBrainView: React.FC = () => {
       }
     },
     [
+      clearStreamBuffers,
       enableMcp,
       fastMode,
       input,
@@ -711,6 +746,83 @@ export const DarwinBrainView: React.FC = () => {
     }
   };
 
+  const constellationSelectOptions: HoloSelectOption[] = useMemo(
+    () => [
+      { value: "all", label: "All Sectors", dotColor: "#22D3EE", meta: nodes.length },
+      ...constellations.map((c) => ({
+        value: c.id,
+        label: c.name,
+        dotColor: c.color,
+        meta: c.star_count,
+      })),
+    ],
+    [constellations, nodes.length]
+  );
+
+  const starKindOptions: HoloSelectOption[] = useMemo(
+    () => [
+      { value: "thought", label: "Thought", dotColor: DARWIN_KIND_COLORS.thought.color },
+      { value: "note", label: "Note", dotColor: DARWIN_KIND_COLORS.note.color },
+      { value: "synthesis", label: "Insight", dotColor: DARWIN_KIND_COLORS.synthesis.color },
+      { value: "goal", label: "Goal", dotColor: DARWIN_KIND_COLORS.goal.color },
+    ],
+    []
+  );
+
+  const linkTargetOptions: HoloSelectOption[] = useMemo(() => {
+    if (!selectedNode) return [];
+    return [
+      { value: "", label: "Connect to star..." },
+      ...nodes
+        .filter((n) => n.id !== selectedNode.id)
+        .slice(0, 60)
+        .map((n) => ({
+          value: n.id,
+          label: n.title,
+          dotColor: DARWIN_KIND_COLORS[n.kind]?.color ?? "#94A3B8",
+        })),
+    ];
+  }, [nodes, selectedNode]);
+
+  const linkRelationOptions: HoloSelectOption[] = useMemo(
+    () => [
+      { value: "amplifies", label: "amplifies", dotColor: "#34D399" },
+      { value: "evolves_from", label: "evolves", dotColor: "#22D3EE" },
+      { value: "causal", label: "causal", dotColor: "#818CF8" },
+      { value: "contradicts", label: "conflicts", dotColor: "#FB7185" },
+    ],
+    []
+  );
+
+  const providerSelectOptions: HoloSelectOption[] = useMemo(
+    () => [
+      {
+        value: "local",
+        label: isLocalReady
+          ? `Local · ${localLlmStatus?.active_model_name ?? "GPU"}`
+          : "Local GPU (Load Model)",
+        dotColor: isLocalReady ? "#34D399" : "#64748B",
+        meta: isLocalReady ? "LIVE" : "GPU",
+      },
+      { value: "gemini", label: "Gemini API", dotColor: "#22D3EE", meta: "API" },
+      { value: "anthropic", label: "Claude API", dotColor: "#F59E0B", meta: "API" },
+      { value: "openai", label: "OpenAI API", dotColor: "#10B981", meta: "API" },
+      { value: "openrouter", label: "OpenRouter", dotColor: "#A78BFA", meta: "API" },
+      { value: "deepseek", label: "DeepSeek", dotColor: "#38BDF8", meta: "API" },
+      { value: "groq", label: "Groq", dotColor: "#FB923C", meta: "FAST" },
+      { value: "ollama", label: "Ollama", dotColor: "#94A3B8", meta: "LOCAL" },
+      {
+        value: "custom",
+        label: settings.ai_model?.toLowerCase().includes("nvfp4")
+          ? "NVFP4 · vLLM Bridge"
+          : "Custom / vLLM NVFP4",
+        dotColor: "#2DD4BF",
+        meta: "OAI",
+      },
+    ],
+    [isLocalReady, localLlmStatus?.active_model_name, settings.ai_model]
+  );
+
   return (
     <div className="h-full w-full flex overflow-hidden relative" style={{ backgroundColor: "#03060E" }}>
       {/* LEFT STAGE: FULL-BLEED 3D FLOATING LIVING CONSTELLATIONS */}
@@ -723,6 +835,7 @@ export const DarwinBrainView: React.FC = () => {
           activatedNodeIds={activatedNodeIds}
           activatedEdgeIds={activatedEdgeIds}
           flyToNodeId={flyToNodeId}
+          inferenceActive={streaming}
           onSelectNode={handleSelectNode}
           onPinNodePosition={handlePinNodePosition}
         />
@@ -755,22 +868,17 @@ export const DarwinBrainView: React.FC = () => {
           </div>
           {constellations.length > 0 && (
             <>
-              <span className="h-4 w-[1px] bg-white/10" />
-              <select
+              <span className="h-4 w-[1px] bg-cyan-400/20" />
+              <HoloSelect
                 value={constellationFilter}
-                onChange={(e) => setConstellationFilter(e.target.value)}
-                className="h-7 px-2 rounded-xl bg-transparent text-[11px] text-slate-300 outline-none cursor-pointer"
+                options={constellationSelectOptions}
+                onChange={setConstellationFilter}
+                size="sm"
+                menuMinWidth={240}
+                className="max-w-[190px]"
                 title="Filter by 3D Constellation Sector"
-              >
-                <option value="all" className="bg-slate-950">
-                  All ({nodes.length})
-                </option>
-                {constellations.map((c) => (
-                  <option key={c.id} value={c.id} className="bg-slate-950">
-                    {c.name} ({c.star_count})
-                  </option>
-                ))}
-              </select>
+                ariaLabel="Filter by 3D Constellation Sector"
+              />
             </>
           )}
         </div>
@@ -807,27 +915,13 @@ export const DarwinBrainView: React.FC = () => {
             type="button"
             disabled={evolving}
             onClick={() => void handleEvolve(true)}
-            className="h-7 px-3 rounded-xl text-[11px] font-bold flex items-center gap-1 cursor-pointer transition-all disabled:opacity-55"
-            style={{
-              background: "linear-gradient(135deg, #10B981, #06B6D4)",
-              color: "#031518",
-              boxShadow: "0 0 16px rgba(16, 185, 129, 0.3)",
-            }}
+            className="holo-cta h-7 px-3 rounded-xl text-[11px] font-bold flex items-center gap-1 cursor-pointer disabled:opacity-55"
             title="Run DARWIN Evolution: wire 3D synapses, prune noise & synthesize new Superstars"
           >
             <Sparkles className={`w-3 h-3 ${evolving ? "animate-spin" : ""}`} />
             {evolving ? "Evolving..." : "Evolve"}
           </button>
         </div>
-
-        {/* SUBTLE BOTTOM-LEFT 3D ORBIT HINT */}
-        {!selectedNode && (
-          <div className="absolute bottom-3 left-3 z-10 text-[10px] font-mono text-slate-400/75 px-2.5 py-1 rounded-xl border backdrop-blur-md pointer-events-none select-none"
-            style={{ backgroundColor: "rgba(5, 9, 20, 0.65)", borderColor: "rgba(148, 163, 184, 0.12)" }}
-          >
-            Drag to orbit 3D · Scroll to zoom · Click any hovering star
-          </div>
-        )}
 
         {/* FLOATING INSTANT ABSORB STAR CARD */}
         <AnimatePresence>
@@ -866,17 +960,17 @@ export const DarwinBrainView: React.FC = () => {
                   className="flex-1 h-8 px-2.5 rounded-xl border text-[12px] bg-slate-950/90 text-slate-100 outline-none"
                   style={{ borderColor: "rgba(148,163,184,0.22)" }}
                 />
-                <select
+                <HoloSelect
                   value={absKind}
-                  onChange={(e) => setAbsKind(e.target.value)}
-                  className="h-8 px-2 rounded-xl border text-[11px] bg-slate-950/90 text-slate-200 outline-none"
-                  style={{ borderColor: "rgba(148,163,184,0.22)" }}
-                >
-                  <option value="thought">Thought</option>
-                  <option value="note">Note</option>
-                  <option value="synthesis">Insight</option>
-                  <option value="goal">Goal</option>
-                </select>
+                  options={starKindOptions}
+                  onChange={setAbsKind}
+                  size="sm"
+                  align="right"
+                  menuMinWidth={155}
+                  className="h-8 min-w-[106px]"
+                  title="Star Archetype"
+                  ariaLabel="Star Archetype"
+                />
               </div>
               <AutoGrowTextarea
                 minRows={2}
@@ -949,8 +1043,12 @@ export const DarwinBrainView: React.FC = () => {
                   <button
                     type="button"
                     onClick={async () => {
-                      await api.darwinUpdateNode({ id: selectedNode.id, pinned: !selectedNode.pinned });
-                      await refreshDarwin();
+                      try {
+                        await api.darwinUpdateNode({ id: selectedNode.id, pinned: !selectedNode.pinned });
+                        await refreshDarwin();
+                      } catch (err) {
+                        pushToast(`Could not update pin: ${String(err)}`, "error");
+                      }
                     }}
                     className="p-1 rounded-lg hover:bg-white/10 cursor-pointer"
                     style={{ color: selectedNode.pinned ? "#22D3EE" : "#94A3B8" }}
@@ -961,10 +1059,14 @@ export const DarwinBrainView: React.FC = () => {
                   <button
                     type="button"
                     onClick={async () => {
-                      await api.darwinDeleteNode(selectedNode.id);
-                      setSelectedNodeId(null);
-                      await refreshDarwin();
-                      pushToast("Deleted star", "info");
+                      try {
+                        await api.darwinDeleteNode(selectedNode.id);
+                        setSelectedNodeId(null);
+                        await refreshDarwin();
+                        pushToast("Deleted star", "info");
+                      } catch (err) {
+                        pushToast(`Could not delete star: ${String(err)}`, "error");
+                      }
                     }}
                     className="p-1 rounded-lg hover:bg-rose-500/15 text-slate-400 hover:text-rose-400 cursor-pointer"
                     title="Delete star"
@@ -1073,42 +1175,39 @@ export const DarwinBrainView: React.FC = () => {
                     <span>Synapses ({selectedConnections.length})</span>
                   </div>
                   <div className="flex items-center gap-1">
-                    <select
+                    <HoloSelect
                       value={linkTargetId}
-                      onChange={(e) => setLinkTargetId(e.target.value)}
-                      className="flex-1 min-w-0 h-7 px-2 rounded-lg border text-[10.5px] bg-slate-950 text-slate-200 outline-none"
-                      style={{ borderColor: "rgba(148,163,184,0.2)" }}
-                    >
-                      <option value="">Connect to star...</option>
-                      {nodes
-                        .filter((n) => n.id !== selectedNode.id)
-                        .slice(0, 60)
-                        .map((n) => (
-                          <option key={n.id} value={n.id}>
-                            {n.title}
-                          </option>
-                        ))}
-                    </select>
-                    <select
+                      options={linkTargetOptions}
+                      onChange={setLinkTargetId}
+                      size="xs"
+                      menuMinWidth={240}
+                      className="flex-1 min-w-0 rounded-lg"
+                      placeholder="Connect to star..."
+                      ariaLabel="Select target star to link"
+                    />
+                    <HoloSelect
                       value={linkRel}
-                      onChange={(e) => setLinkRel(e.target.value)}
-                      className="h-7 px-1 rounded-lg border text-[10px] bg-slate-950 text-slate-300 outline-none"
-                      style={{ borderColor: "rgba(148,163,184,0.2)" }}
-                    >
-                      <option value="amplifies">amplifies</option>
-                      <option value="evolves_from">evolves</option>
-                      <option value="causal">causal</option>
-                      <option value="contradicts">conflicts</option>
-                    </select>
+                      options={linkRelationOptions}
+                      onChange={setLinkRel}
+                      size="xs"
+                      align="right"
+                      menuMinWidth={138}
+                      className="rounded-lg shrink-0"
+                      ariaLabel="Select synapse relationship"
+                    />
                     <button
                       type="button"
                       disabled={!linkTargetId}
                       onClick={async () => {
                         if (!linkTargetId) return;
-                        await api.darwinLinkNodes(selectedNode.id, linkTargetId, linkRel, "User-linked");
-                        setLinkTargetId("");
-                        await refreshDarwin();
-                        pushToast("Synapse forged!", "success");
+                        try {
+                          await api.darwinLinkNodes(selectedNode.id, linkTargetId, linkRel, "User-linked");
+                          setLinkTargetId("");
+                          await refreshDarwin();
+                          pushToast("Synapse forged!", "success");
+                        } catch (err) {
+                          pushToast(`Link failed: ${String(err)}`, "error");
+                        }
                       }}
                       className="h-7 px-2 rounded-lg text-[10.5px] font-semibold cursor-pointer disabled:opacity-40"
                       style={{ backgroundColor: "#34D399", color: "#031518" }}
@@ -1152,8 +1251,12 @@ export const DarwinBrainView: React.FC = () => {
                             type="button"
                             onClick={async (e) => {
                               e.stopPropagation();
-                              await api.darwinDeleteEdge(edge.id);
-                              await refreshDarwin();
+                              try {
+                                await api.darwinDeleteEdge(edge.id);
+                                await refreshDarwin();
+                              } catch (err) {
+                                pushToast(`Unlink failed: ${String(err)}`, "error");
+                              }
                             }}
                             className="p-1 rounded hover:bg-rose-500/15 text-slate-500 hover:text-rose-400 cursor-pointer shrink-0"
                             title="Remove link"
@@ -1171,12 +1274,24 @@ export const DarwinBrainView: React.FC = () => {
         </AnimatePresence>
       </div>
 
+      {/* LIVING VERTICAL SYNAPSE CONDUIT BRIDGE (Connects 3D Galaxy directly into DARWIN Chat) */}
+      <div className="w-[3px] shrink-0 h-full relative vertical-conduit-beam flex items-center justify-center pointer-events-none z-20">
+        <span
+          className="w-2.5 h-2.5 rounded-full border border-cyan-300/90 shrink-0"
+          style={{
+            backgroundColor: streaming ? "#22D3EE" : "#0B2938",
+            boxShadow: streaming
+              ? "0 0 14px rgba(34, 211, 238, 0.95)"
+              : "0 0 10px rgba(34, 211, 238, 0.45)",
+          }}
+        />
+      </div>
+
       {/* RIGHT PANE: ONE UNIFIED, STRAIGHTFORWARD DARWIN CHAT */}
       <aside
-        className="w-[468px] max-w-[48vw] shrink-0 h-full border-l flex flex-col overflow-hidden relative"
+        className="w-[468px] max-w-[48vw] shrink-0 h-full flex flex-col overflow-hidden relative"
         style={{
-          backgroundColor: "rgba(7, 11, 22, 0.98)",
-          borderColor: "rgba(52, 211, 153, 0.14)",
+          backgroundColor: "rgba(4, 13, 21, 0.96)",
         }}
       >
         {/* Clean Single-Row Chat Control Bar */}
@@ -1186,32 +1301,19 @@ export const DarwinBrainView: React.FC = () => {
         >
           {/* Engine / Model Switcher */}
           <div className="flex items-center gap-1.5 min-w-0 flex-1">
-            <select
+            <HoloSelect
               value={settings.ai_provider}
-              onChange={(e) =>
-                void handleProviderChange(e.target.value as typeof settings.ai_provider)
+              options={providerSelectOptions}
+              onChange={(val) =>
+                void handleProviderChange(val as typeof settings.ai_provider)
               }
-              className="h-7 px-2 rounded-lg border text-[11px] font-medium outline-none cursor-pointer bg-slate-950/90 text-slate-100 max-w-[185px] truncate"
-              style={{
-                borderColor:
-                  isCloudProvider || isLocalReady
-                    ? "rgba(52, 211, 153, 0.32)"
-                    : "rgba(148, 163, 184, 0.2)",
-              }}
+              size="sm"
+              menuMinWidth={240}
+              accentBorder={isCloudProvider || isLocalReady}
+              className="max-w-[196px] rounded-lg"
               title="Choose DARWIN's active brain: Local GPU GGUF or Cloud Frontier API"
-            >
-              <option value="local">
-                Local ({isLocalReady ? localLlmStatus?.active_model_name : "Load Model"})
-              </option>
-              <option value="gemini">Gemini API</option>
-              <option value="anthropic">Claude API</option>
-              <option value="openai">OpenAI API</option>
-              <option value="openrouter">OpenRouter</option>
-              <option value="deepseek">DeepSeek</option>
-              <option value="groq">Groq</option>
-              <option value="ollama">Ollama</option>
-              <option value="custom">Custom API</option>
-            </select>
+              ariaLabel="Choose DARWIN AI Engine"
+            />
 
             <button
               type="button"
@@ -1306,12 +1408,18 @@ export const DarwinBrainView: React.FC = () => {
             try {
               const st = await api.boostLocalLlmVram();
               await refreshLocalLlm();
-              pushToast(`VRAM reclaimed (ngl ${st.gpu_layers_used})`, "success");
+              pushToast(
+                st.gpu_layers_used >= 99
+                  ? "Turbo GPU Active — 100% of layers loaded in VRAM!"
+                  : `VRAM reclaimed — reloaded at ${st.gpu_layers_used} GPU layers`,
+                "success"
+              );
             } catch (e) {
               pushToast(`Reclaim failed: ${String(e)}`, "error");
             }
           }}
         />
+        {streaming && <div className="darwin-stream-bar shrink-0" />}
 
         {/* Floating Chat History Popover */}
         <AnimatePresence>
@@ -1558,23 +1666,27 @@ export const DarwinBrainView: React.FC = () => {
                       <button
                         type="button"
                         onClick={async () => {
-                          const title =
-                            m.content
-                              .replace(/[#*`]/g, "")
-                              .split("\n")
-                              .find((l) => l.trim().length > 4)
-                              ?.trim()
-                              .slice(0, 56) || "DARWIN Synthesis";
-                          const star = await api.darwinAbsorbThought({
-                            title,
-                            content: m.content,
-                            kind: "synthesis",
-                          });
-                          await refreshDarwin();
-                          setSelectedNodeId(star.id);
-                          setFlyToNodeId(star.id);
-                          setActivatedNodeIds([star.id]);
-                          pushToast("Saved reply as a glowing 3D Superstar!", "success");
+                          try {
+                            const title =
+                              m.content
+                                .replace(/[#*`]/g, "")
+                                .split("\n")
+                                .find((l) => l.trim().length > 4)
+                                ?.trim()
+                                .slice(0, 56) || "DARWIN Synthesis";
+                            const star = await api.darwinAbsorbThought({
+                              title,
+                              content: m.content,
+                              kind: "synthesis",
+                            });
+                            await refreshDarwin();
+                            setSelectedNodeId(star.id);
+                            setFlyToNodeId(star.id);
+                            setActivatedNodeIds([star.id]);
+                            pushToast("Saved reply as a glowing 3D Superstar!", "success");
+                          } catch (err) {
+                            pushToast(`Could not save star: ${String(err)}`, "error");
+                          }
                         }}
                         className="inline-flex items-center gap-1 text-[10px] text-emerald-400 hover:underline cursor-pointer"
                       >
@@ -1584,21 +1696,25 @@ export const DarwinBrainView: React.FC = () => {
                       <button
                         type="button"
                         onClick={async () => {
-                          const title =
-                            m.content
-                              .replace(/[#*`]/g, "")
-                              .split("\n")
-                              .find((l) => l.trim().length > 4)
-                              ?.trim()
-                              .slice(0, 56) || "DARWIN Note";
-                          await api.createNote({ title, content_md: m.content });
-                          publishFlowThread({
-                            label: "Saved DARWIN reply to Scratchpad",
-                            actionLabel: "Open Scratchpad",
-                            accent: "#34D399",
-                            run: () => setSection("notes"),
-                          });
-                          pushToast("Saved to Scratchpad", "success");
+                          try {
+                            const title =
+                              m.content
+                                .replace(/[#*`]/g, "")
+                                .split("\n")
+                                .find((l) => l.trim().length > 4)
+                                ?.trim()
+                                .slice(0, 56) || "DARWIN Note";
+                            await api.createNote({ title, content_md: m.content });
+                            publishFlowThread({
+                              label: "Saved DARWIN reply to Scratchpad",
+                              actionLabel: "Open Scratchpad",
+                              accent: "#34D399",
+                              run: () => setSection("notes"),
+                            });
+                            pushToast("Saved to Scratchpad", "success");
+                          } catch (err) {
+                            pushToast(`Could not save note: ${String(err)}`, "error");
+                          }
                         }}
                         className="inline-flex items-center gap-1 text-[10px] text-slate-400 hover:text-slate-200 cursor-pointer"
                       >
@@ -1916,11 +2032,7 @@ export const DarwinBrainView: React.FC = () => {
                 <button
                   type="submit"
                   disabled={!input.trim()}
-                  className="h-7 px-3 rounded-xl text-[11px] font-bold flex items-center gap-1 cursor-pointer disabled:opacity-35 transition-all"
-                  style={{
-                    background: "linear-gradient(135deg, #10B981, #06B6D4)",
-                    color: "#031518",
-                  }}
+                  className="holo-cta h-7 px-3 rounded-xl text-[11px] font-bold flex items-center gap-1 cursor-pointer disabled:opacity-35"
                 >
                   <Send className="w-3 h-3" />
                   Send

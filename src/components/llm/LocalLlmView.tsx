@@ -1495,6 +1495,73 @@ export const LocalLlmView: React.FC<LocalLlmViewProps> = ({
             </div>
 
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+              {/* Official NVIDIA Blackwell FP4 (ornith-ai/Ornith-1.5-9B-NVFP4) vLLM / TensorRT-LLM Bridge Card */}
+              <div
+                className="rounded-2xl border p-4 space-y-3 surface-card lg:col-span-2"
+                style={{
+                  background: "linear-gradient(135deg, rgba(8, 32, 46, 0.88), rgba(6, 20, 32, 0.92))",
+                  borderColor: "rgba(34, 211, 238, 0.36)",
+                }}
+              >
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-sm font-semibold text-cyan-50">
+                        Ornith-1.5 9B NVFP4 (Blackwell FP4)
+                      </span>
+                      <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-cyan-500/20 text-cyan-300 border border-cyan-400/35">
+                        NVFP4 · Safetensors
+                      </span>
+                      <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300">
+                        8.82 GB · vLLM / TensorRT-LLM
+                      </span>
+                    </div>
+                    <p className="text-[11px] leading-relaxed" style={{ color: "var(--text-secondary)" }}>
+                      Official <code className="font-mono text-cyan-300">ornith-ai/Ornith-1.5-9B-NVFP4</code> uses NVIDIA ModelOpt FP4 <code className="font-mono">model.safetensors</code> (not GGUF — requires <strong>vLLM</strong> or <strong>TensorRT-LLM</strong> and ~9–12 GB VRAM). On 8 GB GPUs without vLLM, use <strong>Ornith-1.5 9B Turbo (IQ4_XS · 4.84 GB)</strong> below for zero-setup native CUDA speed + zero-VRAM n-gram speculation.
+                    </p>
+                    <div
+                      className="font-mono text-[10.5px] px-2.5 py-1.5 rounded-lg border truncate select-all"
+                      style={{ backgroundColor: "rgba(2, 8, 14, 0.78)", borderColor: "rgba(34,211,238,0.2)", color: "#67E8F9" }}
+                    >
+                      vllm serve ornith-ai/Ornith-1.5-9B-NVFP4 --max-model-len 16384 --port 8000
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void api.copyTextToClipboard(
+                          "vllm serve ornith-ai/Ornith-1.5-9B-NVFP4 --max-model-len 16384 --port 8000"
+                        );
+                        pushToast("Copied vLLM NVFP4 launch command!", "success");
+                      }}
+                      className="px-3 py-1.5 rounded-xl border text-xs font-medium cursor-pointer hover:bg-white/10"
+                      style={{ borderColor: "rgba(34,211,238,0.3)", color: "#A5F3FC" }}
+                    >
+                      Copy Command
+                    </button>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await updateSettings({
+                          ai_provider: "custom",
+                          ai_model: "ornith-ai/Ornith-1.5-9B-NVFP4",
+                          ai_endpoint: "http://127.0.0.1:8000/v1/chat/completions",
+                        });
+                        pushToast(
+                          "Connected DARWIN to local NVFP4 vLLM endpoint (127.0.0.1:8000)!",
+                          "success"
+                        );
+                        onModelLoaded?.();
+                      }}
+                      className="holo-cta px-3.5 py-1.5 rounded-xl text-xs font-bold cursor-pointer"
+                    >
+                      Connect NVFP4 (:8000)
+                    </button>
+                  </div>
+                </div>
+              </div>
+
               {defaultModels.map((m) => {
                 const dl = downloads[m.id];
                 const isActive = localLlmStatus?.active_model_id === m.id && isReady;

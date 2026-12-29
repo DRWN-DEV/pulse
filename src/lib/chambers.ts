@@ -13,10 +13,18 @@ export interface ChamberMeta {
 
 export const CHAMBERS: ChamberMeta[] = [
   {
+    id: "darwin",
+    label: "DARWIN",
+    tagline: "Beating heart — 3D Constellations, AI Chat, Flows & MCP",
+    accent: "#22D3EE",
+    defaultSection: "darwin",
+    sections: ["darwin", "local_ai", "automations", "mcp"],
+  },
+  {
     id: "plan",
     label: "Plan",
     tagline: "Clarify priorities & time-block",
-    accent: "#6366F1",
+    accent: "#38BDF8",
     defaultSection: "today",
     sections: ["today", "inbox", "week", "month", "goals", "filters", "notes", "analytics"],
   },
@@ -24,7 +32,7 @@ export const CHAMBERS: ChamberMeta[] = [
     id: "studio",
     label: "Studio",
     tagline: "Direct, draft & capture assets",
-    accent: "#F59E0B",
+    accent: "#2DD4BF",
     defaultSection: "storyboard",
     sections: ["storyboard", "drafts", "clipboard"],
   },
@@ -32,7 +40,7 @@ export const CHAMBERS: ChamberMeta[] = [
     id: "social",
     label: "Social",
     tagline: "Isolated multi-account spaces",
-    accent: "#F43F5E",
+    accent: "#34D399",
     defaultSection: "social",
     sections: ["social"],
   },
@@ -43,14 +51,6 @@ export const CHAMBERS: ChamberMeta[] = [
     accent: "#06B6D4",
     defaultSection: "trends",
     sections: ["trends", "browser"],
-  },
-  {
-    id: "darwin",
-    label: "DARWIN",
-    tagline: "3D Constellations, AI Chat, Flows & MCP",
-    accent: "#10B981",
-    defaultSection: "darwin",
-    sections: ["darwin", "local_ai", "automations", "mcp"],
   },
 ];
 

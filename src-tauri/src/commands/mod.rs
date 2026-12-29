@@ -928,6 +928,27 @@ pub async fn start_local_llm_model(
     state: State<'_, AppState>,
     model_id: String,
 ) -> Result<LocalLlmStatus, String> {
+    // Pre-flight VRAM Guard: if loading a large GPU model while VRAM is tight, automatically
+    // hibernate idle Social & Browser WebViews first so 100% of model layers stay in dedicated VRAM
+    // (preventing the 4 tok/s WDDM / partial CPU offload cliff — cookies & logins stay 100% persistent!).
+    let target_model_mb = state
+        .llm
+        .list_models(&state.db)
+        .into_iter()
+        .find(|m| m.id == model_id)
+        .map(|m| m.size_bytes as f64 / (1024.0 * 1024.0))
+        .unwrap_or(0.0);
+    if target_model_mb >= 2800.0 {
+        let gpu = state.llm.probe_live_gpu_metrics_fresh();
+        if gpu.vendor == "nvidia"
+            && gpu.vram_total_mb > 0
+            && (gpu.vram_free_mb as f64) < target_model_mb + 1100.0
+        {
+            let _ = state.social.sleep_all(&app);
+            let _ = state.browser.sleep_all(&app);
+            tokio::time::sleep(std::time::Duration::from_millis(350)).await;
+        }
+    }
     state.llm.start_model(&app, &state.db, &model_id).await
 }
 
@@ -936,8 +957,10 @@ pub async fn boost_local_llm_vram(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<LocalLlmStatus, String> {
-    // Reclaim WebView2 GPU compositor VRAM first, then reload active model at peak GPU layers
+    // Reclaim BOTH Social & Browser WebView2 GPU compositor VRAM first, then reload at 100% GPU layers
     let _ = state.social.sleep_all(&app);
+    let _ = state.browser.sleep_all(&app);
+    tokio::time::sleep(std::time::Duration::from_millis(350)).await;
     let active_id = state.llm.active_model_id().or_else(|| {
         state
             .llm

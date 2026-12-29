@@ -17,6 +17,7 @@ import { formatTimeHHMM, isOverdue, todayISO } from "../../lib/dates";
 import { springs } from "../../lib/motion";
 import { useFocusTimer, usePulse } from "../../store/PulseContext";
 import { AutoGrowTextarea } from "../common/AutoGrowTextarea";
+import { DarwinNexusFlow } from "../common/DarwinNexusFlow";
 import { TaskRow } from "./TaskRow";
 
 const HOURS = Array.from({ length: 14 }, (_, i) => i + 8); // 08:00 -> 21:00
@@ -198,6 +199,9 @@ export const TodayView: React.FC = () => {
           </button>
         </div>
       </div>
+
+      {/* Live Holographic DARWIN Nexus Conduit Flow */}
+      <DarwinNexusFlow />
 
       {/* Natural Language Quick Capture Bar */}
       <form

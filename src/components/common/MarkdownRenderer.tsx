@@ -291,8 +291,8 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
   compact = false,
   inverted = false,
 }) => {
-  const [showThink, setShowThink] = useState(false);
   const { thinking, answer, unclosedThink } = useMemo(() => splitThinkBlocks(content || ""), [content]);
+  const [showThink, setShowThink] = useState(() => thinking.length > 0 && !answer);
   const blocks = useMemo(() => parseMarkdownBlocks(answer), [answer]);
 
   return (

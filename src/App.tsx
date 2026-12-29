@@ -402,9 +402,15 @@ const PulseShell: React.FC = () => {
           <Titlebar />
           <div className="flex-1 flex min-h-0 overflow-hidden">
             <LeftRail />
-            {/* Inset Framed Floating Stage — clear spatial separation between chrome & work */}
-            <div className="flex-1 min-w-0 min-h-0 pr-2.5 pb-2 pt-0.5 flex">
+            {/* Inset Framed Holographic Glass Stage — clear spatial separation between chrome & work */}
+            <div className="flex-1 min-w-0 min-h-0 pr-2.5 pb-2 pt-1 flex">
               <main className="pulse-stage flex-1 min-w-0 min-h-0 rounded-2xl overflow-hidden relative">
+                {/* 4-Corner Luminous Holographic Glass Reticle Accents (pointer-events-none, zero WebView impact) */}
+                <span className="pointer-events-none absolute top-0 left-0 w-3.5 h-3.5 border-t-[1.5px] border-l-[1.5px] border-cyan-400/55 rounded-tl-2xl z-30" />
+                <span className="pointer-events-none absolute top-0 right-0 w-3.5 h-3.5 border-t-[1.5px] border-r-[1.5px] border-cyan-400/55 rounded-tr-2xl z-30" />
+                <span className="pointer-events-none absolute bottom-0 left-0 w-3.5 h-3.5 border-b-[1.5px] border-l-[1.5px] border-cyan-400/40 rounded-bl-2xl z-30" />
+                <span className="pointer-events-none absolute bottom-0 right-0 w-3.5 h-3.5 border-b-[1.5px] border-r-[1.5px] border-cyan-400/40 rounded-br-2xl z-30" />
+
                 <ErrorBoundary resetKey={viewKey} label="Workspace">
                   <AnimatePresence mode="popLayout" initial={false}>
                     <motion.div

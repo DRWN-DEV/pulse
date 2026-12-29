@@ -68,6 +68,7 @@ interface ConstellationCanvasProps {
   activatedNodeIds: string[];
   activatedEdgeIds: string[];
   flyToNodeId: string | null;
+  inferenceActive?: boolean;
   onSelectNode: (nodeId: string | null) => void;
   onPinNodePosition: (nodeId: string, x: number, y: number) => void;
 }
@@ -97,7 +98,7 @@ function constellationAnchor3D(c: DarwinConstellation, idx: number, total: numbe
   };
 }
 
-export const ConstellationCanvas: React.FC<ConstellationCanvasProps> = ({
+const ConstellationCanvasInner: React.FC<ConstellationCanvasProps> = ({
   nodes,
   edges,
   constellations,
@@ -105,6 +106,7 @@ export const ConstellationCanvas: React.FC<ConstellationCanvasProps> = ({
   activatedNodeIds,
   activatedEdgeIds,
   flyToNodeId,
+  inferenceActive = false,
   onSelectNode,
   onPinNodePosition,
 }) => {
@@ -114,6 +116,13 @@ export const ConstellationCanvas: React.FC<ConstellationCanvasProps> = ({
   const simMapRef = useRef<Map<string, SimNode3D>>(new Map());
   const projectedMapRef = useRef<Map<string, ProjectedNode>>(new Map());
   const deepStarsRef = useRef<DeepStar3D[]>([]);
+  const inferenceActiveRef = useRef(inferenceActive);
+  inferenceActiveRef.current = inferenceActive;
+  const starSpriteCacheRef = useRef<Map<string, HTMLCanvasElement>>(new Map());
+  const nebulaSpriteCacheRef = useRef<Map<string, HTMLCanvasElement>>(new Map());
+  const edgePhaseMapRef = useRef<Map<string, number>>(new Map());
+  const anchorMapRef = useRef<Map<string, { x: number; y: number; z: number }>>(new Map());
+  const physicsAwakeRef = useRef(true);
 
   // 3D Spherical Orbital Camera State
   const camRef = useRef({
@@ -246,6 +255,13 @@ export const ConstellationCanvas: React.FC<ConstellationCanvasProps> = ({
 
     simNodesRef.current = nextNodes;
     simMapRef.current = nextMap;
+    anchorMapRef.current = anchorMap;
+    const nextEdgePhases = new Map<string, number>();
+    for (const e of edges) {
+      nextEdgePhases.set(e.id, hashSeed(e.id));
+    }
+    edgePhaseMapRef.current = nextEdgePhases;
+    physicsAwakeRef.current = true;
   }, [nodes, edges, constellations]);
 
   // Smooth 3D Fly-To-Star camera animation
@@ -287,16 +303,33 @@ export const ConstellationCanvas: React.FC<ConstellationCanvasProps> = ({
 
     let width = container.clientWidth || 800;
     let height = container.clientHeight || 600;
-    let dpr = Math.min(window.devicePixelRatio || 1, 2);
+    // Cap DPR cleanly at 1.5: razor-sharp on HiDPI displays while cutting pixel fill-rate up to 44%
+    // so 3D Constellations stay locked at buttery 60fps even during heavy GPU inference!
+    let dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+    let cachedBgGrad: CanvasGradient | null = null;
 
     const resize = () => {
       width = container.clientWidth || 800;
       height = container.clientHeight || 600;
-      dpr = Math.min(window.devicePixelRatio || 1, 2);
+      dpr = Math.min(window.devicePixelRatio || 1, 1.5);
       canvas.width = Math.floor(width * dpr);
       canvas.height = Math.floor(height * dpr);
       canvas.style.width = `${width}px`;
       canvas.style.height = `${height}px`;
+      const cxS = width * 0.5;
+      const cyS = height * 0.5;
+      const grad = ctx.createRadialGradient(
+        cxS,
+        cyS * 0.88,
+        30,
+        cxS,
+        cyS,
+        Math.max(width, height) * 0.88
+      );
+      grad.addColorStop(0, "#071d2c");
+      grad.addColorStop(0.45, "#030d16");
+      grad.addColorStop(1, "#010509");
+      cachedBgGrad = grad;
     };
     resize();
     const ro = new ResizeObserver(resize);
@@ -334,6 +367,7 @@ export const ConstellationCanvas: React.FC<ConstellationCanvasProps> = ({
       if (hit) {
         draggedIdRef.current = hit.id;
         dragModeRef.current = "star";
+        physicsAwakeRef.current = true;
       } else {
         dragModeRef.current = "orbit";
         camRef.current.velYaw = 0;
@@ -432,12 +466,57 @@ export const ConstellationCanvas: React.FC<ConstellationCanvasProps> = ({
     let rafId = 0;
     const t0 = performance.now();
 
+    // Pre-bake 64x64 offscreen star corona sprites ONCE per color instead of allocating
+    // radial gradients every frame!
+    const getCoronaSprite = (color: string): HTMLCanvasElement => {
+      const existing = starSpriteCacheRef.current.get(color);
+      if (existing) return existing;
+      const off = document.createElement("canvas");
+      off.width = 64;
+      off.height = 64;
+      const octx = off.getContext("2d");
+      if (octx) {
+        const g = octx.createRadialGradient(32, 32, 3, 32, 32, 32);
+        g.addColorStop(0, `${color}88`);
+        g.addColorStop(0.42, `${color}2C`);
+        g.addColorStop(1, "rgba(0,0,0,0)");
+        octx.fillStyle = g;
+        octx.fillRect(0, 0, 64, 64);
+      }
+      starSpriteCacheRef.current.set(color, off);
+      return off;
+    };
+
+    // Pre-bake 128x128 offscreen nebula halo sprites ONCE per constellation color (zero per-frame gradients!)
+    const getNebulaSprite = (color: string): HTMLCanvasElement => {
+      const existing = nebulaSpriteCacheRef.current.get(color);
+      if (existing) return existing;
+      const off = document.createElement("canvas");
+      off.width = 128;
+      off.height = 128;
+      const octx = off.getContext("2d");
+      if (octx) {
+        const g = octx.createRadialGradient(64, 64, 5, 64, 64, 64);
+        g.addColorStop(0, `${color}24`);
+        g.addColorStop(0.5, `${color}0B`);
+        g.addColorStop(1, "rgba(0,0,0,0)");
+        octx.fillStyle = g;
+        octx.fillRect(0, 0, 128, 128);
+      }
+      nebulaSpriteCacheRef.current.set(color, off);
+      return off;
+    };
+
     const stepPhysics3D = () => {
+      if (!physicsAwakeRef.current) return;
       const list = simNodesRef.current;
       const map = simMapRef.current;
       const edgeList = edgesRef.current;
       const count = list.length;
-      if (count === 0) return;
+      if (count === 0) {
+        physicsAwakeRef.current = false;
+        return;
+      }
 
       // 1. 3D Soft Repulsion
       const repulseDist = 215;
@@ -495,7 +574,8 @@ export const ConstellationCanvas: React.FC<ConstellationCanvasProps> = ({
         }
       }
 
-      // 3. 3D Constellation Sector Gravity + Smooth Damping
+      // 3. 3D Constellation Sector Gravity + Smooth Damping + Kinetic-Energy Sleep
+      let totalEnergy = 0;
       for (const n of list) {
         if (n.pinned || draggedIdRef.current === n.id) continue;
         n.vx += (n.anchorX - n.x) * 0.0042;
@@ -513,10 +593,22 @@ export const ConstellationCanvas: React.FC<ConstellationCanvasProps> = ({
         n.x += n.vx;
         n.y += n.vy;
         n.z += n.vz;
+        totalEnergy += speed * speed;
+      }
+
+      if (totalEnergy < 0.04 && dragModeRef.current !== "star") {
+        physicsAwakeRef.current = false;
       }
     };
 
     const draw = (now: number) => {
+      // Zero GPU work when window is hidden/minimized
+      if (document.visibilityState !== "visible") {
+        rafId = window.requestAnimationFrame(draw);
+        return;
+      }
+
+      const activeBrain = inferenceActiveRef.current;
       const elapsed = (now - t0) * 0.001;
       stepPhysics3D();
 
@@ -576,19 +668,8 @@ export const ConstellationCanvas: React.FC<ConstellationCanvasProps> = ({
       ctx.save();
       ctx.scale(dpr, dpr);
 
-      // 1. Deep Futuristic Space Gradient Backdrop
-      const bg = ctx.createRadialGradient(
-        cxScreen,
-        cyScreen * 0.88,
-        30,
-        cxScreen,
-        cyScreen,
-        Math.max(width, height) * 0.88
-      );
-      bg.addColorStop(0, "#091326");
-      bg.addColorStop(0.45, "#050915");
-      bg.addColorStop(1, "#020308");
-      ctx.fillStyle = bg;
+      // 1. Deep Futuristic Space Gradient Backdrop (cached on resize — zero allocation/frame)
+      ctx.fillStyle = cachedBgGrad ?? "#020a12";
       ctx.fillRect(0, 0, width, height);
 
       // 2. Volumetric 3D Rotating Background Starfield
@@ -649,9 +730,41 @@ export const ConstellationCanvas: React.FC<ConstellationCanvasProps> = ({
         ctx.restore();
       };
 
-      drawOrbitalRing(325, 0.14, elapsed * 0.04, "rgba(34, 211, 238, 0.085)", false);
-      drawOrbitalRing(235, -0.52, -elapsed * 0.055, "rgba(52, 211, 153, 0.075)", true);
-      drawOrbitalRing(410, 0.85, elapsed * 0.025, "rgba(129, 140, 248, 0.055)", true);
+      drawOrbitalRing(325, 0.14, elapsed * 0.04, "rgba(34, 211, 238, 0.11)", false);
+      drawOrbitalRing(235, -0.52, -elapsed * 0.055, "rgba(45, 212, 191, 0.095)", true);
+      drawOrbitalRing(410, 0.85, elapsed * 0.025, "rgba(16, 185, 129, 0.075)", true);
+
+      // 3B. DARWIN Living Beating Heart Core at 3D Origin (0, 0, 0)
+      const coreProj = project3D(0, 0, 0);
+      if (coreProj.visible) {
+        const beatFreq = activeBrain ? 2.4 : 1.35;
+        const beat = Math.pow(0.5 + 0.5 * Math.sin(elapsed * beatFreq * Math.PI), 2);
+        const coreR = Math.max(12, Math.min(34, 24 * coreProj.scale * (0.9 + beat * 0.22)));
+        const heartSprite = getCoronaSprite("#22D3EE");
+        ctx.globalAlpha = 0.32 + beat * 0.28;
+        ctx.drawImage(
+          heartSprite,
+          coreProj.sx - coreR * 2.2,
+          coreProj.sy - coreR * 2.2,
+          coreR * 4.4,
+          coreR * 4.4
+        );
+        ctx.globalAlpha = 1;
+
+        // Expanding sonar pulse wave radiating outward from DARWIN's heart
+        const wave = (elapsed * (activeBrain ? 0.65 : 0.38)) % 1;
+        ctx.beginPath();
+        ctx.arc(coreProj.sx, coreProj.sy, coreR * 0.6 + wave * Math.min(92, 64 * coreProj.scale), 0, Math.PI * 2);
+        ctx.strokeStyle = `rgba(34, 211, 238, ${((1 - wave) * 0.34).toFixed(3)})`;
+        ctx.lineWidth = 1.25;
+        ctx.stroke();
+
+        // Crisp glowing core nucleus
+        ctx.beginPath();
+        ctx.arc(coreProj.sx, coreProj.sy, Math.max(2.6, Math.min(6.2, 4.5 * coreProj.scale)), 0, Math.PI * 2);
+        ctx.fillStyle = "#ECFEFF";
+        ctx.fill();
+      }
 
       // 4. Project all 3D Stars with Organic Living Float / Hover Offsets
       const list = simNodesRef.current;
@@ -676,7 +789,7 @@ export const ConstellationCanvas: React.FC<ConstellationCanvasProps> = ({
           sy: p.sy,
           cz: p.cz,
           scale: p.scale,
-          screenR: Math.max(2.2, sim.radius * p.scale),
+          screenR: Math.max(2.2, Math.min(16, sim.radius * p.scale)),
           visible: p.visible,
         };
         projMap.set(sim.id, proj);
@@ -689,6 +802,8 @@ export const ConstellationCanvas: React.FC<ConstellationCanvasProps> = ({
       const focusId = hoveredIdRef.current ?? selectedRef.current;
       const actNodes = activatedNodesRef.current;
       const actEdges = activatedEdgesRef.current;
+      const anchors = anchorMapRef.current;
+      const edgePhases = edgePhaseMapRef.current;
 
       const neighborSet = new Set<string>();
       if (focusId) {
@@ -699,7 +814,7 @@ export const ConstellationCanvas: React.FC<ConstellationCanvasProps> = ({
         }
       }
 
-      // 5. Render Volumetric 3D Constellation Nebula Halos (Back-to-Front)
+      // 5. Render Volumetric 3D Constellation Nebula Halos (Pre-Baked Sprites — Zero Per-Frame Gradients!)
       const projectedNebulas = constList
         .map((c, idx) => {
           let sumX = 0;
@@ -714,7 +829,7 @@ export const ConstellationCanvas: React.FC<ConstellationCanvasProps> = ({
               cnt++;
             }
           }
-          const fallback = constellationAnchor3D(c, idx, constList.length);
+          const fallback = anchors.get(c.id) ?? constellationAnchor3D(c, idx, constList.length);
           const cx = cnt > 0 ? sumX / cnt : fallback.x;
           const cy = cnt > 0 ? sumY / cnt : fallback.y;
           const cz = cnt > 0 ? sumZ / cnt : fallback.z;
@@ -726,15 +841,9 @@ export const ConstellationCanvas: React.FC<ConstellationCanvasProps> = ({
 
       for (const { c, cnt, p } of projectedNebulas) {
         const depthFade = Math.max(0.25, Math.min(1.0, 760 / p.cz));
-        const haloR = Math.max(55, (72 + Math.sqrt(Math.max(1, cnt)) * 34) * p.scale);
-        const grad = ctx.createRadialGradient(p.sx, p.sy, haloR * 0.08, p.sx, p.sy, haloR);
-        grad.addColorStop(0, `${c.color}24`);
-        grad.addColorStop(0.5, `${c.color}0B`);
-        grad.addColorStop(1, "rgba(0,0,0,0)");
-        ctx.fillStyle = grad;
-        ctx.beginPath();
-        ctx.arc(p.sx, p.sy, haloR, 0, Math.PI * 2);
-        ctx.fill();
+        const haloR = Math.max(55, Math.min(260, (72 + Math.sqrt(Math.max(1, cnt)) * 34) * p.scale));
+        const nebulaSprite = getNebulaSprite(c.color);
+        ctx.drawImage(nebulaSprite, p.sx - haloR, p.sy - haloR, haloR * 2, haloR * 2);
 
         // Futuristic bracketed 3D sector label
         ctx.save();
@@ -746,7 +855,7 @@ export const ConstellationCanvas: React.FC<ConstellationCanvasProps> = ({
         ctx.restore();
       }
 
-      // 6. Render 3D Synaptic Energy Filaments (Depth-Sorted)
+      // 6. Render 3D Synaptic Energy Filaments (Depth-Sorted, Sleek Capped Line Widths)
       const sortedEdges = edgeList
         .map((e) => {
           const a = projMap.get(e.source_id);
@@ -762,15 +871,16 @@ export const ConstellationCanvas: React.FC<ConstellationCanvasProps> = ({
         const isFocusEdge = focusId !== null && (e.source_id === focusId || e.target_id === focusId);
         const dimmed = focusId !== null && !isFocusEdge && !isActivated;
         const depthAlpha = Math.max(0.22, Math.min(1.0, 740 / avgZ));
+        const avgScale = (a.scale + b.scale) * 0.5;
 
         let baseColor = [125, 185, 255];
         let alpha = 0.24 * depthAlpha;
-        let lw = Math.max(0.6, (0.7 + e.weight * 1.1) * ((a.scale + b.scale) * 0.5));
+        let lw = Math.max(0.6, Math.min(1.85, (0.65 + e.weight * 0.95) * avgScale));
 
         if (isActivated) {
           baseColor = [34, 211, 238];
           alpha = 0.88;
-          lw = Math.max(1.8, 2.2 * ((a.scale + b.scale) * 0.5));
+          lw = Math.max(1.5, Math.min(2.8, 1.9 * avgScale));
         } else if (isFocusEdge) {
           baseColor =
             e.relation_type === "evolves_from" || e.relation_type === "amplifies"
@@ -781,7 +891,7 @@ export const ConstellationCanvas: React.FC<ConstellationCanvasProps> = ({
                   ? [251, 191, 36]
                   : [147, 197, 253];
           alpha = 0.82;
-          lw = Math.max(1.4, (1.4 + e.weight * 0.9) * ((a.scale + b.scale) * 0.5));
+          lw = Math.max(1.2, Math.min(2.4, (1.25 + e.weight * 0.75) * avgScale));
         } else if (dimmed) {
           alpha = 0.05;
           lw = 0.55;
@@ -798,8 +908,7 @@ export const ConstellationCanvas: React.FC<ConstellationCanvasProps> = ({
         const my = (a.sy + b.sy) * 0.5;
         const dx = b.sx - a.sx;
         const dy = b.sy - a.sy;
-        const bend = Math.min(18, Math.hypot(dx, dy) * 0.08);
-        const cx = mx - dy * 0.05 + (bend > 0 ? 0 : 0);
+        const cx = mx - dy * 0.05;
         const cy = my + dx * 0.05;
 
         ctx.beginPath();
@@ -811,12 +920,12 @@ export const ConstellationCanvas: React.FC<ConstellationCanvasProps> = ({
 
         // Bioluminescent synaptic energy packets traveling along living pathways
         if (isActivated || isFocusEdge || (!dimmed && e.weight >= 0.68)) {
-          const speed = isActivated ? 0.65 : 0.28;
-          const phase = ((elapsed * speed + hashSeed(e.id)) % 1 + 1) % 1;
+          const speed = isActivated ? (activeBrain ? 0.82 : 0.65) : activeBrain ? 0.42 : 0.28;
+          const phase = ((elapsed * speed + (edgePhases.get(e.id) ?? 0)) % 1 + 1) % 1;
           const inv = 1 - phase;
           const px = inv * inv * a.sx + 2 * inv * phase * cx + phase * phase * b.sx;
           const py = inv * inv * a.sy + 2 * inv * phase * cy + phase * phase * b.sy;
-          const pktR = Math.max(1.4, (isActivated ? 2.8 : 1.7) * ((a.scale + b.scale) * 0.5));
+          const pktR = Math.max(1.4, Math.min(3.4, (isActivated ? 2.5 : 1.6) * avgScale));
           ctx.beginPath();
           ctx.arc(px, py, pktR, 0, Math.PI * 2);
           ctx.fillStyle = isActivated ? "#A5F3FC" : "#E0F2FE";
@@ -826,6 +935,17 @@ export const ConstellationCanvas: React.FC<ConstellationCanvasProps> = ({
 
       // 7. Render 3D Stars Back-to-Front (True Perspective Depth!)
       projectedList.sort((a, b) => b.cz - a.cz);
+      const labelCandidates: Array<{
+        text: string;
+        sx: number;
+        sy: number;
+        fontSize: number;
+        bold: boolean;
+        fillStyle: string;
+        priority: number;
+        forceShow: boolean;
+        highlightPill: boolean;
+      }> = [];
 
       for (const pn of projectedList) {
         const n = pn.sim;
@@ -844,7 +964,7 @@ export const ConstellationCanvas: React.FC<ConstellationCanvasProps> = ({
         if (isActivated || isSelected) {
           const pulse = (elapsed * 1.1) % 1;
           ctx.beginPath();
-          ctx.arc(pn.sx, pn.sy, r + 4 + pulse * 22 * pn.scale, 0, Math.PI * 2);
+          ctx.arc(pn.sx, pn.sy, r + 4 + pulse * Math.min(30, 22 * pn.scale), 0, Math.PI * 2);
           ctx.strokeStyle = isActivated
             ? `rgba(34, 211, 238, ${((1 - pulse) * 0.78).toFixed(3)})`
             : `rgba(52, 211, 153, ${((1 - pulse) * 0.65).toFixed(3)})`;
@@ -852,22 +972,18 @@ export const ConstellationCanvas: React.FC<ConstellationCanvasProps> = ({
           ctx.stroke();
         }
 
-        // Volumetric luminous corona
-        const coronaR = r * (isSelected || isHovered || isActivated ? 3.8 : 2.75);
-        const cGrad = ctx.createRadialGradient(pn.sx, pn.sy, r * 0.25, pn.sx, pn.sy, coronaR);
-        cGrad.addColorStop(0, `${n.color}${dimmed ? "1A" : "66"}`);
-        cGrad.addColorStop(0.45, `${n.color}${dimmed ? "08" : "22"}`);
-        cGrad.addColorStop(1, "rgba(0,0,0,0)");
-        ctx.fillStyle = cGrad;
-        ctx.beginPath();
-        ctx.arc(pn.sx, pn.sy, coronaR, 0, Math.PI * 2);
-        ctx.fill();
+        // Volumetric luminous corona (pre-baked offscreen sprite — zero per-frame allocations!)
+        const coronaR = r * (isSelected || isHovered || isActivated ? 3.5 : 2.6);
+        const sprite = getCoronaSprite(n.color);
+        ctx.globalAlpha = dimmed ? 0.25 : 0.92;
+        ctx.drawImage(sprite, pn.sx - coronaR, pn.sy - coronaR, coronaR * 2, coronaR * 2);
+        ctx.globalAlpha = 1;
 
         // 4-point celestial diamond flare on DARWIN Synthesis Superstars
         if (n.data.kind === "synthesis" && !dimmed) {
-          const flare = r * 2.6;
+          const flare = r * 2.45;
           ctx.strokeStyle = `rgba(167, 243, 208, ${(0.82 * depthFactor).toFixed(3)})`;
-          ctx.lineWidth = Math.max(0.8, 1.2 * pn.scale);
+          ctx.lineWidth = Math.max(0.8, Math.min(1.8, 1.2 * pn.scale));
           ctx.beginPath();
           ctx.moveTo(pn.sx - flare, pn.sy);
           ctx.lineTo(pn.sx + flare, pn.sy);
@@ -904,7 +1020,7 @@ export const ConstellationCanvas: React.FC<ConstellationCanvasProps> = ({
           ctx.restore();
         }
 
-        // Depth-aware crisp floating label
+        // Collect candidate labels for collision-free crisp rendering
         const showLabel =
           isSelected ||
           isHovered ||
@@ -914,17 +1030,75 @@ export const ConstellationCanvas: React.FC<ConstellationCanvasProps> = ({
           (pn.scale >= 0.82 && (n.data.kind === "synthesis" || n.data.importance >= 0.78));
 
         if (showLabel && !dimmed) {
-          const label = n.data.title.length > 34 ? `${n.data.title.slice(0, 32)}…` : n.data.title;
-          const fontSize = Math.max(9.2, Math.min(12.2, 10.4 * pn.scale));
-          ctx.font = `${isSelected || isHovered || isActivated ? "600" : "500"} ${fontSize.toFixed(1)}px Inter, system-ui, sans-serif`;
-          ctx.textAlign = "center";
-          ctx.fillStyle =
-            isSelected || isActivated
-              ? "#FFFFFF"
-              : `rgba(226, 232, 240, ${(0.92 * depthFactor).toFixed(3)})`;
-          ctx.fillText(label, pn.sx, pn.sy + r + 13);
+          const text = n.data.title.length > 30 ? `${n.data.title.slice(0, 28)}…` : n.data.title;
+          const fontSize = Math.max(9.5, Math.min(12.2, 10.2 * Math.min(1.35, pn.scale)));
+          const priority = isSelected
+            ? 1000
+            : isHovered
+              ? 900
+              : isActivated
+                ? 700
+                : isNeighbor && focusId !== null
+                  ? 520
+                  : n.data.kind === "synthesis"
+                    ? 360
+                    : Math.round((1 / Math.max(0.1, pn.cz)) * 100000) + n.data.importance * 100;
+
+          labelCandidates.push({
+            text,
+            sx: pn.sx,
+            sy: pn.sy + r + 14,
+            fontSize,
+            bold: isSelected || isHovered || isActivated,
+            fillStyle:
+              isSelected || isActivated
+                ? "#FFFFFF"
+                : `rgba(226, 232, 240, ${(0.92 * depthFactor).toFixed(3)})`,
+            priority,
+            forceShow: isSelected || isHovered,
+            highlightPill: isSelected || isHovered || isActivated,
+          });
         }
       }
+
+      // 8. Collision-Free Priority Floating Labels (Never Overlap When Zoomed In!)
+      labelCandidates.sort((a, b) => b.priority - a.priority);
+      const placedLabels: Array<{ x1: number; y1: number; x2: number; y2: number }> = [];
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+
+      for (const lbl of labelCandidates) {
+        ctx.font = `${lbl.bold ? "600" : "500"} ${lbl.fontSize.toFixed(1)}px Inter, system-ui, sans-serif`;
+        const w = ctx.measureText(lbl.text).width;
+        const padX = 7;
+        const padY = 4;
+        const x1 = lbl.sx - w * 0.5 - padX;
+        const x2 = lbl.sx + w * 0.5 + padX;
+        const y1 = lbl.sy - lbl.fontSize * 0.5 - padY;
+        const y2 = lbl.sy + lbl.fontSize * 0.5 + padY;
+
+        if (!lbl.forceShow) {
+          let overlaps = false;
+          for (const box of placedLabels) {
+            if (x1 < box.x2 && x2 > box.x1 && y1 < box.y2 && y2 > box.y1) {
+              overlaps = true;
+              break;
+            }
+          }
+          if (overlaps) continue;
+        }
+        placedLabels.push({ x1, y1, x2, y2 });
+
+        if (lbl.highlightPill) {
+          ctx.fillStyle = "rgba(2, 11, 20, 0.78)";
+          ctx.beginPath();
+          ctx.roundRect(x1 + 2, y1 + 1, x2 - x1 - 4, y2 - y1 - 2, 6);
+          ctx.fill();
+        }
+        ctx.fillStyle = lbl.fillStyle;
+        ctx.fillText(lbl.text, lbl.sx, lbl.sy);
+      }
+      ctx.textBaseline = "alphabetic";
 
       ctx.restore();
       rafId = window.requestAnimationFrame(draw);
@@ -946,7 +1120,8 @@ export const ConstellationCanvas: React.FC<ConstellationCanvasProps> = ({
     <div ref={containerRef} className="relative w-full h-full overflow-hidden select-none">
       <canvas ref={canvasRef} className="block w-full h-full" />
 
-      {/* Bottom-Left Archetype Legend + 3D Controls Hint */}
+      {/* Bottom-Left Archetype Legend + 3D Controls Hint (auto-hides cleanly while Star Inspector is open) */}
+      {!selectedNodeId && (
       <div className="absolute bottom-3 left-3 flex flex-col gap-1.5 max-w-[68%] pointer-events-none">
         <div
           className="px-3 py-1.5 rounded-xl border backdrop-blur-md flex items-center gap-3 flex-wrap"
@@ -970,9 +1145,12 @@ export const ConstellationCanvas: React.FC<ConstellationCanvasProps> = ({
         </div>
         <div className="px-2 text-[9.5px] font-mono text-slate-400/80 flex items-center gap-2">
           <Compass className="w-3 h-3 text-cyan-400/80" />
-          Drag space to Orbit 3D · Right-Drag / Shift-Drag to Pan · Scroll to Zoom · Drag Star to Reposition
+          {inferenceActive
+            ? "DARWIN Core Active · 60fps Neural Telemetry · Drag to Orbit · Scroll to Zoom"
+            : "Drag to Orbit 3D · Right-Drag to Pan · Scroll to Zoom · Click Star to Inspect"}
         </div>
       </div>
+      )}
 
       {/* Bottom-Right Futuristic 3D Camera HUD */}
       <div
@@ -1025,3 +1203,6 @@ export const ConstellationCanvas: React.FC<ConstellationCanvasProps> = ({
     </div>
   );
 };
+
+export const ConstellationCanvas = React.memo(ConstellationCanvasInner);
+ConstellationCanvas.displayName = "ConstellationCanvas";

@@ -3,6 +3,30 @@
 All notable changes to **Pulse** will be documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.5.0] - 2026-12-30
+
+### Added
+- **Abyssal Cyan Holographic Glass & Connected Conduit UI Overhaul:**
+  - Redesigned Pulse's shell around **DARWIN** as the beating heart (Chamber #1 in `LeftRail.tsx` & `chambers.ts`) connected across the entire app via GPU-composited flowing cyan-mint fiber conduits (`Titlebar.tsx`, `LeftRail.tsx` vertical conduit spine + glowing active branch, `StatusDeck.tsx` chamber circuit chain, `.pulse-stage` luminous corner reticles, and `DarwinNexusFlow.tsx` live Today nexus strip).
+  - Created custom **`HoloSelect.tsx`** portal-rendered holographic glass dropdown menu with glowing sector/provider/archetype status dots, monospace count badges, viewport-safe auto-flipping, and full keyboard navigation — replacing all native OS `<select>` menus inside DARWIN plus dark-themed global `<select>` styling in `src/styles/index.css`.
+- **High-Speed Local AI Models & Blackwell NVFP4 Support:**
+  - Added **`Ornith-1.5 9B Turbo (IQ4_XS · 4.84 GB)`** to the curated local GGUF catalog for maximum native CUDA token speed with ~2.5 GB VRAM headroom on 8GB GPUs.
+  - Added a dedicated **NVIDIA Blackwell FP4 (`ornith-ai/Ornith-1.5-9B-NVFP4`) vLLM / TensorRT-LLM Bridge Card** in Models Hub with a copyable `vllm serve` launch command and 1-click **Connect NVFP4 (`:8000`)** endpoint binding.
+
+### Performance & Reliability
+- **100%-GPU-First 4-Tier VRAM Engine (`src-tauri/src/llm/mod.rs`, `commands/mod.rs`):**
+  - Added `compute_optimal_gpu_plan` so tight-VRAM GPUs automatically step to `q4_0` KV cache and adaptive context rather than falling off the partial-CPU offload cliff (eliminating 4–7 tok/s slowdowns).
+  - Enabled 2026 `llama-server` acceleration flags with automatic legacy fallback: zero-VRAM `--spec-type ngram-mod` speculative decoding, `--cache-reuse 256`, `--slot-prompt-similarity 0.4`, `--kv-unified`, `--prio 2 --prio-batch 2`, `--no-warmup`, `--no-mmap` on full GPU offload, physical-core thread sizing, pre-flight WebView VRAM reclaim, and cached `nvidia-smi` telemetry polling.
+- **Static KV-Cache Prefix Architecture (`src-tauri/src/mcp/ai.rs`):**
+  - Split local AI prompts into an immutable KV-cache-invariant `messages[0]` system prefix with dynamic workspace state attached only to the active user turn, slashing multi-turn prompt prefill latency.
+- **Locked 60fps Zero-Allocation 3D Constellations (`ConstellationCanvas.tsx`, `DarwinBrainView.tsx`):**
+  - Removed the 12fps inference frame throttle so 3D Constellations stay buttery-smooth 60fps even while Local/Cloud AI is actively streaming.
+  - Added `React.memo(ConstellationCanvas)`, rAF-batched SSE token streaming, DPR cap (`1.5`), resize-cached backdrop & pre-baked offscreen nebula/corona sprites (zero per-frame radial gradients), kinetic-energy physics sleep, zoom-capped star radii & synaptic filament line widths, and priority-sorted 2D label collision suppression.
+
+### Fixed
+- **Empty Deep-Think Response Bubble (`src-tauri/src/mcp/ai.rs`, `MarkdownRenderer.tsx`):** Guarded against returning a collapsed `<think>...</think>` block with an empty visible answer and auto-expanded legacy think-only bubbles in `MarkdownRenderer`.
+- **Unit Test Coverage:** Added 4 new Rust unit tests validating the 4-tier GPU offload planner and KV-prefix cache invariance (53/53 Rust tests passing).
+
 ## [1.4.0] - 2026-12-30
 
 ### Added

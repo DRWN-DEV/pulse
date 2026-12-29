@@ -2,87 +2,101 @@
 
 :root,
 [data-theme="dark"] {
-  --bg-shell: #050507;
-  --bg-canvas: #0a0a0e;
-  --bg-rail: #08080b;
-  --bg-surface: #121217;
-  --bg-elevated: #18181f;
-  --bg-hover: rgba(255, 255, 255, 0.05);
-  --bg-active: rgba(255, 255, 255, 0.085);
-  --bg-glass: rgba(16, 16, 21, 0.88);
-  --border-subtle: rgba(255, 255, 255, 0.072);
-  --border-strong: rgba(255, 255, 255, 0.14);
-  --text-primary: #f4f4f6;
-  --text-secondary: #a1a1aa;
-  --text-muted: #70707c;
-  --shadow-elevated: 0 24px 64px -12px rgba(0, 0, 0, 0.65), 0 0 0 1px rgba(255, 255, 255, 0.07);
-  --shadow-stage: 0 10px 36px -14px rgba(0, 0, 0, 0.72), inset 0 1px 0 rgba(255, 255, 255, 0.055);
-  --shadow-card: 0 2px 10px rgba(0, 0, 0, 0.24);
-  --scrollbar-thumb: rgba(255, 255, 255, 0.12);
-  --scrollbar-hover: rgba(255, 255, 255, 0.24);
-  --code-bg: #0c0c10;
+  color-scheme: dark;
+  --bg-shell: #02080e;
+  --bg-canvas: #040d15;
+  --bg-rail: #030a11;
+  --bg-surface: rgba(7, 21, 33, 0.78);
+  --bg-elevated: rgba(9, 28, 43, 0.92);
+  --bg-hover: rgba(34, 211, 238, 0.065);
+  --bg-active: rgba(34, 211, 238, 0.125);
+  --bg-glass: rgba(5, 18, 29, 0.86);
+  --border-subtle: rgba(34, 211, 238, 0.14);
+  --border-strong: rgba(34, 211, 238, 0.34);
+  --text-primary: #effbff;
+  --text-secondary: #9bc5d4;
+  --text-muted: #5d8797;
+  --holo-cyan: #22d3ee;
+  --holo-mint: #2dd4bf;
+  --holo-emerald: #10b981;
+  --holo-glow: rgba(34, 211, 238, 0.24);
+  --holo-line: rgba(34, 211, 238, 0.28);
+  --holo-line-bright: rgba(34, 211, 238, 0.88);
+  --shadow-elevated: 0 24px 64px -12px rgba(0, 6, 14, 0.82), 0 0 0 1px rgba(34, 211, 238, 0.18), 0 0 28px -8px rgba(34, 211, 238, 0.16);
+  --shadow-stage: 0 14px 48px -16px rgba(0, 8, 18, 0.88), 0 0 36px -14px rgba(34, 211, 238, 0.16), inset 0 1px 0 rgba(103, 232, 249, 0.14);
+  --shadow-card: 0 4px 16px rgba(0, 8, 16, 0.35), inset 0 1px 0 rgba(103, 232, 249, 0.06);
+  --scrollbar-thumb: rgba(34, 211, 238, 0.18);
+  --scrollbar-hover: rgba(34, 211, 238, 0.38);
+  --code-bg: #030b12;
 }
 
 [data-theme="light"] {
-  --bg-shell: #e8ebf1;
-  --bg-canvas: #fafbfe;
-  --bg-rail: #f0f2f7;
-  --bg-surface: #ffffff;
+  --bg-shell: #e4eef3;
+  --bg-canvas: #f5fafc;
+  --bg-rail: #eaf3f7;
+  --bg-surface: rgba(255, 255, 255, 0.9);
   --bg-elevated: #ffffff;
-  --bg-hover: rgba(15, 23, 42, 0.048);
-  --bg-active: rgba(15, 23, 42, 0.088);
+  --bg-hover: rgba(8, 145, 178, 0.06);
+  --bg-active: rgba(8, 145, 178, 0.12);
   --bg-glass: rgba(255, 255, 255, 0.92);
-  --border-subtle: rgba(15, 23, 42, 0.085);
-  --border-strong: rgba(15, 23, 42, 0.16);
-  --text-primary: #111318;
-  --text-secondary: #525866;
-  --text-muted: #7e8596;
-  --shadow-elevated: 0 20px 50px -12px rgba(15, 23, 42, 0.18), 0 0 0 1px rgba(15, 23, 42, 0.08);
-  --shadow-stage: 0 6px 24px -10px rgba(15, 23, 42, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.9);
-  --shadow-card: 0 1px 4px rgba(15, 23, 42, 0.06);
-  --scrollbar-thumb: rgba(15, 23, 42, 0.16);
-  --scrollbar-hover: rgba(15, 23, 42, 0.28);
-  --code-bg: #f3f4f6;
+  --border-subtle: rgba(8, 145, 178, 0.14);
+  --border-strong: rgba(8, 145, 178, 0.32);
+  --text-primary: #0b1922;
+  --text-secondary: #375766;
+  --text-muted: #658695;
+  --holo-cyan: #0891b2;
+  --holo-mint: #0d9488;
+  --holo-emerald: #059669;
+  --holo-glow: rgba(8, 145, 178, 0.18);
+  --holo-line: rgba(8, 145, 178, 0.24);
+  --holo-line-bright: rgba(8, 145, 178, 0.72);
+  --shadow-elevated: 0 20px 50px -12px rgba(8, 47, 73, 0.18), 0 0 0 1px rgba(8, 145, 178, 0.16);
+  --shadow-stage: 0 8px 28px -10px rgba(8, 47, 73, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.95);
+  --shadow-card: 0 2px 8px rgba(8, 47, 73, 0.06);
+  --scrollbar-thumb: rgba(8, 145, 178, 0.22);
+  --scrollbar-hover: rgba(8, 145, 178, 0.4);
+  --code-bg: #eef5f8;
 }
 
+/* Default & Cyan Accent — Bioluminescent Holographic Cyan-Teal */
 [data-accent="indigo"] {
-  --accent: #6366f1;
-  --accent-hover: #818cf8;
-  --accent-soft: rgba(99, 102, 241, 0.14);
-  --accent-border: rgba(99, 102, 241, 0.34);
-  --accent-glow: rgba(99, 102, 241, 0.22);
+  --accent: #06b6d4;
+  --accent-hover: #22d3ee;
+  --accent-soft: rgba(6, 182, 212, 0.15);
+  --accent-border: rgba(34, 211, 238, 0.42);
+  --accent-glow: rgba(34, 211, 238, 0.26);
 }
 
 [data-accent="emerald"] {
   --accent: #10b981;
   --accent-hover: #34d399;
-  --accent-soft: rgba(16, 185, 129, 0.14);
-  --accent-border: rgba(16, 185, 129, 0.34);
-  --accent-glow: rgba(16, 185, 129, 0.22);
+  --accent-soft: rgba(16, 185, 129, 0.15);
+  --accent-border: rgba(52, 211, 153, 0.42);
+  --accent-glow: rgba(16, 185, 129, 0.26);
 }
 
 [data-accent="amber"] {
   --accent: #f59e0b;
   --accent-hover: #fbbf24;
-  --accent-soft: rgba(245, 158, 11, 0.14);
-  --accent-border: rgba(245, 158, 11, 0.34);
-  --accent-glow: rgba(245, 158, 11, 0.22);
+  --accent-soft: rgba(245, 158, 11, 0.15);
+  --accent-border: rgba(251, 191, 36, 0.42);
+  --accent-glow: rgba(245, 158, 11, 0.24);
 }
 
 [data-accent="rose"] {
   --accent: #f43f5e;
   --accent-hover: #fb7185;
-  --accent-soft: rgba(244, 63, 94, 0.14);
-  --accent-border: rgba(244, 63, 94, 0.34);
-  --accent-glow: rgba(244, 63, 94, 0.22);
+  --accent-soft: rgba(244, 63, 94, 0.15);
+  --accent-border: rgba(251, 113, 133, 0.42);
+  --accent-glow: rgba(244, 63, 94, 0.24);
 }
 
 [data-accent="cyan"] {
   --accent: #06b6d4;
   --accent-hover: #22d3ee;
-  --accent-soft: rgba(6, 182, 212, 0.14);
-  --accent-border: rgba(6, 182, 212, 0.34);
-  --accent-glow: rgba(6, 182, 212, 0.22);
+  --accent-soft: rgba(6, 182, 212, 0.16);
+  --accent-border: rgba(34, 211, 238, 0.46);
+  --accent-glow: rgba(34, 211, 238, 0.3);
 }
 
 * {
@@ -96,7 +110,7 @@ body,
   width: 100%;
   margin: 0;
   padding: 0;
-  background-color: var(--bg-canvas);
+  background-color: var(--bg-shell);
   color: var(--text-primary);
   font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   font-feature-settings: "cv02", "cv03", "cv04", "cv11";
@@ -106,22 +120,95 @@ body,
   font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
 
-/* Framed Arc/Linear-style floating workspace Stage */
+/* ============================================================
+   HOLOGRAPHIC ABYSSAL CYAN GLASS STAGE & CORNER BRACKETS
+   ============================================================ */
 .pulse-stage {
-  background-color: var(--bg-canvas);
-  border: 1px solid var(--border-subtle);
+  background:
+    radial-gradient(65% 45% at 50% 0%, rgba(6, 182, 212, 0.07), transparent 72%),
+    var(--bg-canvas);
+  border: 1px solid rgba(34, 211, 238, 0.24);
   box-shadow: var(--shadow-stage);
+  isolation: isolate;
 }
 
-/* Accessible focus-visible indicator without ugly mouse-click rings */
+[data-theme="light"] .pulse-stage {
+  background: var(--bg-canvas);
+  border-color: rgba(8, 145, 178, 0.22);
+}
+
+/* Top plasma rim beam across the holographic stage */
+.pulse-stage::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 6%;
+  right: 6%;
+  height: 1.5px;
+  pointer-events: none;
+  z-index: 40;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(34, 211, 238, 0.55) 22%,
+    rgba(45, 212, 191, 0.78) 50%,
+    rgba(34, 211, 238, 0.55) 78%,
+    transparent 100%
+  );
+  box-shadow: 0 0 12px rgba(34, 211, 238, 0.45);
+  opacity: 0.9;
+}
+
+[data-theme="light"] .pulse-stage::after {
+  opacity: 0.35;
+  box-shadow: none;
+}
+
+/* Luminous glass surface card (matching futuristic cyan-rimmed glass HUD) */
+.holo-glass {
+  background: linear-gradient(155deg, rgba(10, 31, 47, 0.82), rgba(5, 16, 26, 0.88));
+  border: 1px solid rgba(34, 211, 238, 0.2);
+  box-shadow:
+    0 8px 28px -12px rgba(0, 8, 16, 0.72),
+    inset 0 1px 0 rgba(103, 232, 249, 0.14);
+}
+
+[data-theme="light"] .holo-glass {
+  background: rgba(255, 255, 255, 0.92);
+  border-color: rgba(8, 145, 178, 0.2);
+  box-shadow: 0 6px 20px -10px rgba(8, 47, 73, 0.14);
+}
+
+/* Luminous Holographic CTA Pill (inspired by bright cyan-mint primary HUD action) */
+.holo-cta {
+  background: linear-gradient(135deg, #22d3ee 0%, #2dd4bf 55%, #10b981 100%);
+  color: #02141a;
+  box-shadow:
+    0 0 18px rgba(34, 211, 238, 0.38),
+    inset 0 1px 0 rgba(255, 255, 255, 0.45);
+  transition:
+    transform 160ms cubic-bezier(0.16, 1, 0.3, 1),
+    box-shadow 180ms cubic-bezier(0.16, 1, 0.3, 1),
+    filter 160ms ease;
+}
+
+.holo-cta:hover {
+  transform: translateY(-1px);
+  box-shadow:
+    0 0 26px rgba(34, 211, 238, 0.56),
+    inset 0 1px 0 rgba(255, 255, 255, 0.6);
+  filter: brightness(1.06);
+}
+
+/* Accessible focus-visible indicator */
 button:focus-visible,
 [role="button"]:focus-visible,
 a:focus-visible {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--holo-cyan);
   outline-offset: 2px;
 }
 
-/* Custom hairline scrollbars */
+/* Custom hairline cyan scrollbars */
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
@@ -150,9 +237,142 @@ a:focus-visible {
 }
 
 /* ============================================================
-   APPLE / LINEAR / RAYCAST SURFACE & AURORA RIM PRIMITIVES
+   FLOWING BIOLUMINESCENT CONDUIT & DARWIN HEARTBEAT ENGINE
+   (100% CSS GPU-composited — <0.1% GPU cost, zero VRAM impact!)
    ============================================================ */
+@keyframes conduit-flow-forward {
+  from {
+    stroke-dashoffset: 48;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
 
+@keyframes conduit-flow-slow {
+  from {
+    stroke-dashoffset: 96;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+.conduit-stream {
+  stroke-dasharray: 8 16;
+  animation: conduit-flow-forward 1.45s linear infinite;
+}
+
+.conduit-stream-fast {
+  stroke-dasharray: 10 14;
+  animation: conduit-flow-forward 0.85s linear infinite;
+}
+
+.conduit-stream-slow {
+  stroke-dasharray: 6 26;
+  animation: conduit-flow-slow 3.2s linear infinite;
+}
+
+/* DARWIN Beating Heart Organic Dual-Beat Sonar Pulse */
+@keyframes darwin-heartbeat {
+  0%,
+  100% {
+    transform: scale(1);
+    box-shadow:
+      0 0 14px rgba(34, 211, 238, 0.42),
+      0 0 28px rgba(16, 185, 129, 0.22);
+  }
+  14% {
+    transform: scale(1.07);
+    box-shadow:
+      0 0 22px rgba(34, 211, 238, 0.72),
+      0 0 42px rgba(16, 185, 129, 0.36);
+  }
+  28% {
+    transform: scale(1.01);
+    box-shadow:
+      0 0 15px rgba(34, 211, 238, 0.45),
+      0 0 28px rgba(16, 185, 129, 0.24);
+  }
+  42% {
+    transform: scale(1.05);
+    box-shadow:
+      0 0 20px rgba(45, 212, 191, 0.65),
+      0 0 36px rgba(34, 211, 238, 0.32);
+  }
+  60% {
+    transform: scale(1);
+  }
+}
+
+@keyframes darwin-sonar-ring {
+  0% {
+    transform: scale(0.92);
+    opacity: 0.72;
+  }
+  100% {
+    transform: scale(1.68);
+    opacity: 0;
+  }
+}
+
+.darwin-heart-core {
+  animation: darwin-heartbeat 2.8s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+.darwin-heart-ring {
+  animation: darwin-sonar-ring 2.8s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+}
+
+.darwin-heart-ring-delayed {
+  animation: darwin-sonar-ring 2.8s cubic-bezier(0.16, 1, 0.3, 1) 1.4s infinite;
+}
+
+/* Vertical Flowing Energy Bridge (between 3D Galaxy & DARWIN Chat) */
+@keyframes vertical-conduit-pulse {
+  0% {
+    transform: translateY(-100%);
+    opacity: 0.2;
+  }
+  45% {
+    opacity: 1;
+  }
+  100% {
+    transform: translateY(320%);
+    opacity: 0.1;
+  }
+}
+
+.vertical-conduit-beam {
+  position: relative;
+  overflow: hidden;
+  background: linear-gradient(
+    180deg,
+    rgba(34, 211, 238, 0.08) 0%,
+    rgba(34, 211, 238, 0.28) 50%,
+    rgba(16, 185, 129, 0.12) 100%
+  );
+}
+
+.vertical-conduit-beam::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: 28%;
+  background: linear-gradient(
+    180deg,
+    transparent 0%,
+    rgba(34, 211, 238, 0.95) 50%,
+    transparent 100%
+  );
+  animation: vertical-conduit-pulse 2.6s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+/* ============================================================
+   AURORA RIM & HOLOGRAPHIC SURFACE INTERACTIONS
+   ============================================================ */
 @property --aurora-angle {
   syntax: "<angle>";
   initial-value: 0deg;
@@ -165,7 +385,6 @@ a:focus-visible {
   }
 }
 
-/* Restrained Apple-Intelligence / Raycast style 1.5px animated prism hairline */
 .aurora-rim {
   position: relative;
 }
@@ -178,12 +397,12 @@ a:focus-visible {
   padding: 1px;
   background: conic-gradient(
     from var(--aurora-angle),
-    rgba(255, 255, 255, 0.08) 0deg,
-    rgba(99, 102, 241, 0.55) 75deg,
-    rgba(56, 189, 248, 0.5) 140deg,
-    rgba(244, 114, 182, 0.42) 205deg,
-    rgba(255, 255, 255, 0.08) 280deg,
-    rgba(255, 255, 255, 0.08) 360deg
+    rgba(34, 211, 238, 0.08) 0deg,
+    rgba(34, 211, 238, 0.72) 80deg,
+    rgba(45, 212, 191, 0.65) 145deg,
+    rgba(16, 185, 129, 0.52) 210deg,
+    rgba(34, 211, 238, 0.08) 285deg,
+    rgba(34, 211, 238, 0.08) 360deg
   );
   -webkit-mask:
     linear-gradient(#fff 0 0) content-box,
@@ -192,46 +411,82 @@ a:focus-visible {
   mask-composite: exclude;
   pointer-events: none;
   z-index: 20;
-  animation: aurora-rim-rotate 7s linear infinite;
-  opacity: 0.85;
+  animation: aurora-rim-rotate 6.5s linear infinite;
+  opacity: 0.9;
 }
 
 [data-theme="light"] .aurora-rim::before {
   opacity: 0.55;
 }
 
-/* Subtle top specular bevel on elevated obsidian cards */
+/* Specular hover lift on holographic cards */
 .surface-card {
   transition:
+    transform 190ms cubic-bezier(0.16, 1, 0.3, 1),
     border-color 180ms cubic-bezier(0.22, 1, 0.36, 1),
     background-color 180ms cubic-bezier(0.22, 1, 0.36, 1),
     box-shadow 220ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .surface-card:hover {
-  border-color: var(--border-strong);
-  box-shadow: 0 8px 24px -12px rgba(0, 0, 0, 0.45);
+  transform: translateY(-1px);
+  border-color: rgba(34, 211, 238, 0.42);
+  box-shadow:
+    0 10px 28px -12px rgba(0, 12, 24, 0.7),
+    0 0 18px -6px rgba(34, 211, 238, 0.22);
 }
 
-/* Subtle ambient canvas glow (ultra-restrained, zero distraction) */
+/* Abyssal Holographic Canopy + Subtle Precision Matrix Grid */
 .canvas-ambient {
   position: fixed;
   inset: 0;
   pointer-events: none;
   z-index: 0;
-  background:
-    radial-gradient(60% 40% at 50% -8%, var(--accent-glow), transparent 70%),
-    radial-gradient(35% 30% at 88% 12%, rgba(56, 189, 248, 0.07), transparent 72%);
-  opacity: 0.65;
+  background-image:
+    radial-gradient(62% 40% at 50% -12%, rgba(34, 211, 238, 0.16), transparent 72%),
+    radial-gradient(38% 34% at 4% 22%, rgba(16, 185, 129, 0.13), transparent 70%),
+    radial-gradient(36% 30% at 92% 16%, rgba(6, 182, 212, 0.11), transparent 74%),
+    radial-gradient(rgba(34, 211, 238, 0.085) 1px, transparent 1px);
+  background-size: 100% 100%, 100% 100%, 100% 100%, 26px 26px;
+  opacity: 0.85;
 }
 
 [data-theme="light"] .canvas-ambient {
-  opacity: 0.3;
+  opacity: 0.28;
 }
 
-[data-motion="reduced"] .aurora-rim::before {
-  animation: none;
-  opacity: 0.35;
+/* Futuristic Plasma Streaming Energy Hairline */
+@keyframes darwin-plasma-scan {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(220%);
+  }
+}
+
+.darwin-stream-bar {
+  position: relative;
+  height: 2px;
+  width: 100%;
+  overflow: hidden;
+  background: rgba(34, 211, 238, 0.14);
+}
+
+.darwin-stream-bar::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  width: 48%;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(16, 185, 129, 0.9) 35%,
+    rgba(34, 211, 238, 1) 65%,
+    transparent 100%
+  );
+  box-shadow: 0 0 12px rgba(34, 211, 238, 0.7);
+  animation: darwin-plasma-scan 1.15s cubic-bezier(0.4, 0, 0.2, 1) infinite;
 }
 
 /* Storyboard Flow Connector animated directional energy dash */
@@ -249,29 +504,25 @@ a:focus-visible {
   animation: pulse-edge-flow 0.9s linear infinite;
 }
 
-[data-motion="reduced"] .storyboard-edge-flow {
-  animation: none;
-}
-
 /* Task & Calendar Pinpoint Spotlight Beacon */
 @keyframes pulse-pinpoint-glow {
   0% {
-    box-shadow: 0 0 0 0 rgba(99, 102, 241, 0.72), 0 0 24px rgba(34, 211, 238, 0.45);
-    border-color: rgba(34, 211, 238, 0.9);
+    box-shadow: 0 0 0 0 rgba(34, 211, 238, 0.75), 0 0 24px rgba(34, 211, 238, 0.48);
+    border-color: rgba(34, 211, 238, 0.95);
   }
   45% {
-    box-shadow: 0 0 0 7px rgba(99, 102, 241, 0), 0 0 28px rgba(99, 102, 241, 0.48);
-    border-color: rgba(129, 140, 248, 0.95);
+    box-shadow: 0 0 0 7px rgba(34, 211, 238, 0), 0 0 28px rgba(45, 212, 191, 0.5);
+    border-color: rgba(45, 212, 191, 0.95);
   }
   100% {
-    box-shadow: 0 0 0 0 rgba(99, 102, 241, 0), 0 0 12px rgba(99, 102, 241, 0.2);
-    border-color: var(--accent);
+    box-shadow: 0 0 0 0 rgba(34, 211, 238, 0), 0 0 12px rgba(34, 211, 238, 0.22);
+    border-color: var(--holo-cyan);
   }
 }
 
 .pulse-pinpoint-ring {
   animation: pulse-pinpoint-glow 1.15s cubic-bezier(0.22, 1, 0.36, 1) 3;
-  border-color: var(--accent) !important;
+  border-color: var(--holo-cyan) !important;
   background-color: var(--accent-soft) !important;
 }
 
@@ -279,10 +530,117 @@ a:focus-visible {
   animation: pulse-pinpoint-glow 1.15s cubic-bezier(0.22, 1, 0.36, 1) 2;
 }
 
+/* Reduced-Motion Accessibility Guards */
+[data-motion="reduced"] .aurora-rim::before,
+[data-motion="reduced"] .conduit-stream,
+[data-motion="reduced"] .conduit-stream-fast,
+[data-motion="reduced"] .conduit-stream-slow,
+[data-motion="reduced"] .darwin-heart-core,
+[data-motion="reduced"] .darwin-heart-ring,
+[data-motion="reduced"] .darwin-heart-ring-delayed,
+[data-motion="reduced"] .vertical-conduit-beam::after,
+[data-motion="reduced"] .darwin-stream-bar::after,
+[data-motion="reduced"] .storyboard-edge-flow,
 [data-motion="reduced"] .pulse-pinpoint-ring,
 [data-motion="reduced"] .pulse-day-beacon {
-  animation: none;
-  box-shadow: 0 0 0 2px var(--accent);
+  animation: none !important;
+}
+
+[data-motion="reduced"] .surface-card:hover,
+[data-motion="reduced"] .holo-cta:hover {
+  transform: none;
+}
+
+/* Holographic Futuristic Select Dropdown (HoloSelect) */
+.holo-select-trigger {
+  background: linear-gradient(155deg, rgba(6, 22, 34, 0.9), rgba(3, 13, 22, 0.92));
+  border-color: rgba(34, 211, 238, 0.24);
+  color: #e6fbff;
+  box-shadow: inset 0 1px 0 rgba(103, 232, 249, 0.1);
+}
+
+.holo-select-trigger[data-accent-border="true"] {
+  border-color: rgba(45, 212, 191, 0.42);
+  box-shadow:
+    inset 0 1px 0 rgba(103, 232, 249, 0.16),
+    0 0 14px -4px rgba(34, 211, 238, 0.26);
+}
+
+.holo-select-trigger:hover,
+.holo-select-trigger[data-open="true"] {
+  border-color: rgba(34, 211, 238, 0.58);
+  background: linear-gradient(155deg, rgba(9, 31, 48, 0.95), rgba(4, 17, 28, 0.96));
+  box-shadow:
+    0 0 18px -4px rgba(34, 211, 238, 0.34),
+    inset 0 1px 0 rgba(103, 232, 249, 0.22);
+}
+
+.holo-select-menu {
+  background: linear-gradient(165deg, rgba(5, 20, 32, 0.97), rgba(2, 10, 18, 0.985));
+  border: 1px solid rgba(34, 211, 238, 0.36);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  box-shadow:
+    0 22px 54px -12px rgba(0, 5, 12, 0.94),
+    0 0 28px -8px rgba(34, 211, 238, 0.28),
+    inset 0 1px 0 rgba(103, 232, 249, 0.14);
+}
+
+.holo-select-item {
+  color: #cbd5e1;
+  border: 1px solid transparent;
+}
+
+.holo-select-item[data-active="true"] {
+  background: rgba(34, 211, 238, 0.09);
+  border-color: rgba(34, 211, 238, 0.2);
+  color: #f0fdff;
+}
+
+.holo-select-item[data-selected="true"] {
+  background: linear-gradient(90deg, rgba(34, 211, 238, 0.16), rgba(45, 212, 191, 0.1));
+  border-color: rgba(34, 211, 238, 0.38);
+  color: #ecfeff;
+  box-shadow: inset 0 1px 0 rgba(165, 243, 252, 0.14);
+}
+
+[data-theme="light"] .holo-select-trigger {
+  background: rgba(255, 255, 255, 0.94);
+  border-color: rgba(8, 145, 178, 0.26);
+  color: #0b1922;
+  box-shadow: 0 2px 8px rgba(8, 47, 73, 0.06);
+}
+
+[data-theme="light"] .holo-select-menu {
+  background: rgba(255, 255, 255, 0.98);
+  border-color: rgba(8, 145, 178, 0.28);
+  box-shadow: 0 16px 40px -10px rgba(8, 47, 73, 0.2);
+}
+
+[data-theme="light"] .holo-select-item {
+  color: #334155;
+}
+
+[data-theme="light"] .holo-select-item[data-active="true"] {
+  background: rgba(8, 145, 178, 0.08);
+  color: #0b1922;
+}
+
+[data-theme="light"] .holo-select-item[data-selected="true"] {
+  background: rgba(8, 145, 178, 0.14);
+  border-color: rgba(8, 145, 178, 0.34);
+  color: #083344;
+}
+
+/* Global Abyssal Cyan polish for remaining native selects across secondary forms */
+[data-theme="dark"] select {
+  color-scheme: dark;
+}
+
+[data-theme="dark"] select option,
+[data-theme="dark"] select optgroup {
+  background-color: #04121e;
+  color: #e2f8ff;
 }
 
 /* Selectable text inside notes, inputs, logs */

@@ -4,12 +4,14 @@ import {
   Activity,
   ArrowRight,
   Cpu,
+  Dna,
   Maximize2,
   Minimize2,
   Plus,
   Sparkles,
   X,
 } from "lucide-react";
+import { CHAMBERS, chamberForSection } from "../../lib/chambers";
 import { springs } from "../../lib/motion";
 import { api } from "../../lib/tauri";
 import { usePulse, useTelemetry } from "../../store/PulseContext";
@@ -58,6 +60,7 @@ const StatusTelemetryChip: React.FC = () => {
 export const StatusDeck: React.FC = () => {
   const {
     section,
+    setSection,
     activeSocialId,
     splitViewMode,
     activeBoardId,
@@ -75,15 +78,16 @@ export const StatusDeck: React.FC = () => {
 
   const [savingPreset, setSavingPreset] = useState(false);
   const [presetName, setPresetName] = useState("");
+  const activeChamber = chamberForSection(section);
 
   return (
     <footer
-      className="h-8 shrink-0 px-3 flex items-center justify-between gap-3 select-none border-t"
+      className="h-8 shrink-0 px-3 flex items-center justify-between gap-3 select-none border-t relative"
       style={{
         backgroundColor: "var(--bg-shell)",
-        borderColor: "var(--border-subtle)",
+        borderColor: "rgba(34, 211, 238, 0.16)",
       }}
-      aria-label="Workspace presets and system telemetry"
+      aria-label="Workspace presets, DARWIN conduit nexus, and system telemetry"
     >
       {/* Left: Workspace Presets Strip */}
       <div className="flex items-center gap-1.5 min-w-0 overflow-x-auto">
@@ -190,8 +194,83 @@ export const StatusDeck: React.FC = () => {
         </AnimatePresence>
       </div>
 
-      {/* Center: Contextual Continue-Flow Pill (when active) + Quiet Hardware Telemetry */}
+      {/* Center: Live Connected Conduit Chain (DARWIN Heart <-> All Chambers) + Flow Thread + Telemetry */}
       <div className="flex items-center gap-2 min-w-0">
+        {!flowThread && (
+          <nav
+            className="hidden xl:flex items-center shrink-0"
+            aria-label="Connected DARWIN chamber circuit"
+          >
+            {CHAMBERS.map((ch, idx) => {
+              const isAct = activeChamber === ch.id;
+              const isHeart = ch.id === "darwin";
+              return (
+                <React.Fragment key={ch.id}>
+                  {idx > 0 && (
+                    <svg
+                      width="18"
+                      height="10"
+                      viewBox="0 0 18 10"
+                      className="shrink-0 pointer-events-none"
+                      aria-hidden="true"
+                    >
+                      <line
+                        x1="0"
+                        y1="5"
+                        x2="18"
+                        y2="5"
+                        stroke="rgba(34,211,238,0.22)"
+                        strokeWidth="1.2"
+                      />
+                      <line
+                        x1="0"
+                        y1="5"
+                        x2="18"
+                        y2="5"
+                        stroke="#22D3EE"
+                        strokeWidth="1.3"
+                        className={isAct || activeChamber === "darwin" ? "conduit-stream-fast" : "conduit-stream-slow"}
+                      />
+                    </svg>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setSection(ch.defaultSection)}
+                    className="inline-flex items-center gap-1 px-2 h-5 rounded-full border text-[10px] font-medium cursor-pointer transition-all hover:text-[var(--text-primary)]"
+                    style={{
+                      backgroundColor: isAct
+                        ? "rgba(34, 211, 238, 0.16)"
+                        : isHeart
+                          ? "rgba(16, 185, 129, 0.1)"
+                          : "transparent",
+                      borderColor: isAct
+                        ? "rgba(34, 211, 238, 0.55)"
+                        : isHeart
+                          ? "rgba(34, 211, 238, 0.3)"
+                          : "rgba(34, 211, 238, 0.12)",
+                      color: isAct ? "#ECFEFF" : isHeart ? "#67E8F9" : "var(--text-muted)",
+                      boxShadow: isAct ? "0 0 10px rgba(34,211,238,0.25)" : "none",
+                    }}
+                    title={`Jump to ${ch.label} — ${ch.tagline}`}
+                  >
+                    {isHeart ? (
+                      <Dna className="w-2.5 h-2.5 text-cyan-300" />
+                    ) : (
+                      <span
+                        className="w-1.5 h-1.5 rounded-full"
+                        style={{
+                          backgroundColor: isAct ? ch.accent : "rgba(138,184,199,0.45)",
+                          boxShadow: isAct ? `0 0 6px ${ch.accent}` : "none",
+                        }}
+                      />
+                    )}
+                    <span>{ch.label}</span>
+                  </button>
+                </React.Fragment>
+              );
+            })}
+          </nav>
+        )}
         <AnimatePresence mode="wait">
           {flowThread && (
             <motion.div
