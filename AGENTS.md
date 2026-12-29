@@ -35,6 +35,7 @@ This file is the **single source of truth** for safely understanding, modifying,
 | `video/mod.rs` | **Studio Video Intelligence:** Bundled/PATH `ffmpeg` & `ffprobe` resolution (`resolve_media_binary`), scene-cut keyframe extraction, 3×3 contact sheets, audio loudness telemetry, local Whisper CPU transcription, and multimodal Vision caption generation. |
 | `nlp/mod.rs` | Natural-language date/time/tag/priority/recurrence parser. |
 | `system/mod.rs` | Windows Credential Manager (`keyring`) per-provider API key storage, clipboard vault watcher, encrypted backups/ZIP export, system telemetry (`sysinfo`). |
+| `updater/mod.rs` | Signed Ed25519 auto-updater (`tauri-plugin-updater`) checking `DRWN-DEV/pulse` `latest.json`, streaming `pulse://update-progress`, stopping local LLM safely, and restarting on install. |
 | `vault/mod.rs` | Content-hashed deduplicated local media vault (`SHA-256`) + thumbnail generation. |
 
 ### Frontend (`src/`)
@@ -89,16 +90,21 @@ cargo clippy --all-targets -- -D warnings
 cargo test --lib
 ```
 
-### Building the All-in-One Windows Installer (NSIS `.exe` + MSI `.msi`)
+### Building the All-in-One Windows Installer (NSIS `.exe` + MSI `.msi` + Signed `latest.json`)
 ```powershell
 # 1. Stage bundled FFmpeg + FFprobe into src-tauri/resources/bin/
 powershell -ExecutionPolicy Bypass -File .\scripts\stage-ffmpeg.ps1
 
-# 2. Build production Windows installers (bundles pulse.exe + WebView2 Bootstrapper + FFmpeg)
+# 2. Build signed production Windows installers (requires TAURI_SIGNING_PRIVATE_KEY env var)
+$env:TAURI_SIGNING_PRIVATE_KEY = Get-Content -Raw "$env:USERPROFILE\.tauri\pulse-updater.key"
 npx tauri build
+
+# 3. Generate Tauri v2 updater manifest (latest.json) for GitHub Releases
+powershell -ExecutionPolicy Bypass -File .\scripts\generate-latest-json.ps1
 # Output:
-#   src-tauri/target/release/bundle/nsis/Pulse_1.0.0_x64-setup.exe
-#   src-tauri/target/release/bundle/msi/Pulse_1.0.0_x64_en-US.msi
+#   src-tauri/target/release/bundle/nsis/Pulse_<ver>_x64-setup.exe (+ .sig)
+#   src-tauri/target/release/bundle/msi/Pulse_<ver>_x64_en-US.msi
+#   src-tauri/target/release/bundle/latest.json
 ```
 
 ---

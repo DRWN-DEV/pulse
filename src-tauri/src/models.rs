@@ -1225,3 +1225,30 @@ pub struct VideoAnalysisResult {
     pub needs_vision_rerun: bool,
     pub created_at: String,
 }
+
+// ============================================================
+// SIGNED AUTO-UPDATER (Ed25519 / tauri-plugin-updater)
+// ============================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AppUpdateInfo {
+    pub current_version: String,
+    pub available: bool,
+    pub version: Option<String>,
+    pub notes: Option<String>,
+    pub pub_date: Option<String>,
+    pub checked_at: String,
+    /// "up_to_date" | "available" | "offline" | "error"
+    pub status: String,
+    pub message: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AppUpdateProgressEvent {
+    /// "checking" | "downloading" | "installing" | "restarting" | "error"
+    pub phase: String,
+    pub downloaded_bytes: u64,
+    pub total_bytes: Option<u64>,
+    pub percent: f64,
+    pub detail: String,
+}

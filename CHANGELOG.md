@@ -3,6 +3,15 @@
 All notable changes to **Pulse** will be documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.1] - 2026-12-29
+
+### Added
+- **Cryptographically Signed Auto-Updater (Ed25519 / `tauri-plugin-updater`):** Pulse automatically checks GitHub Releases (`DRWN-DEV/pulse`) on launch and every 6 hours, displaying a subtle `Update vX.Y.Z` pill in the Titlebar, a release-notes preview & live download progress modal, a `Check for Updates` control inside **Settings → General & Look**, and a `Ctrl+K` Command Palette action.
+- **Automated Signed Release Pipeline:** Added `scripts/generate-latest-json.ps1` and upgraded `.github/workflows/release.yml` to automatically sign NSIS installers with Ed25519, generate `latest.json`, and publish GitHub Releases whenever a `v*` tag is pushed.
+
+### Changed
+- Updated repository URLs, package metadata, LICENSE copyright, and Windows installer publisher to **DRWN (`DRWN-DEV`)**.
+
 ## [1.0.0] - 2026-12-29
 
 ### Added

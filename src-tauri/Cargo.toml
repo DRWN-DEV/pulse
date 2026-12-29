@@ -1,6 +1,6 @@
 [package]
 name = "pulse"
-version = "1.0.0"
+version = "1.0.1"
 description = "Pulse — Ultra-Fast Rust Social & Productivity Command OS"
 authors = ["DRWN (DRWN-DEV)"]
 repository = "https://github.com/DRWN-DEV/pulse"
@@ -23,6 +23,7 @@ tauri = { version = "2", features = ["unstable", "tray-icon", "image-png", "imag
 tauri-plugin-global-shortcut = "2"
 tauri-plugin-notification = "2"
 tauri-plugin-opener = "2"
+tauri-plugin-updater = "2"
 tokio = { version = "1", features = ["full"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

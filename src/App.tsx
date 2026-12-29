@@ -4,6 +4,7 @@ import { ErrorBoundary } from "./components/common/ErrorBoundary";
 import { SettingsModal } from "./components/common/SettingsModal";
 import { ShortcutsModal } from "./components/common/ShortcutsModal";
 import { ToastContainer } from "./components/common/ToastContainer";
+import { UpdateModal } from "./components/common/UpdateModal";
 import { CommandPalette } from "./components/layout/CommandPalette";
 import { LeftRail } from "./components/layout/LeftRail";
 import { StatusDeck } from "./components/layout/StatusDeck";
@@ -89,6 +90,8 @@ const PulseShell: React.FC = () => {
     setCommandPaletteOpen,
     setShortcutsOpen,
     setSettingsOpen,
+    setUpdateModalOpen,
+    updateInstalling,
     setAddSocialOpen,
     setRolloverOpen,
     remindersRadarOpen,
@@ -142,6 +145,7 @@ const PulseShell: React.FC = () => {
         setCommandPaletteOpen(false);
         setShortcutsOpen(false);
         setSettingsOpen(false);
+        if (!updateInstalling) setUpdateModalOpen(false);
         setAddSocialOpen(false);
         setRolloverOpen(false);
         setRemindersRadarOpen(false);
@@ -242,9 +246,11 @@ const PulseShell: React.FC = () => {
     setShortcutsOpen,
     setSidebarCollapsed,
     setTriageDeckOpen,
+    setUpdateModalOpen,
     sidebarCollapsed,
     toggleFocusShield,
     triageDeckOpen,
+    updateInstalling,
   ]);
 
   const renderMain = () => {
@@ -375,6 +381,7 @@ const PulseShell: React.FC = () => {
           )}
         </AnimatePresence>
         <SettingsModal />
+        <UpdateModal />
         <ShortcutsModal />
         <ToastContainer />
       </div>

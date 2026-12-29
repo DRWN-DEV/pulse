@@ -7,7 +7,7 @@ use crate::mcp::server::execute_mcp_macro;
 use crate::mcp::McpManager;
 use crate::models::{
     ActionLedgerEntry, AiChatMessage, AiChatRequest, AiChatSession, AiPcTelemetrySnapshot,
-    AnalyticsSummary, AppSettings,
+    AnalyticsSummary, AppSettings, AppUpdateInfo,
     AssetRecord, Automation, AutomationEngineStatus, AutomationRun, BackupInfo, BrainStatus,
     BuiltInMcpStatus, ClipboardItem, ContentDraft, CreateGoalInput, CreateHabitInput,
     CreateNoteInput, CreateSocialAccountInput, CreateStoryboardCardInput,
@@ -27,6 +27,7 @@ use crate::system::{
     has_ai_api_key, has_provider_api_key, list_configured_ai_providers, save_ai_api_key,
     save_provider_api_key, sync_all_global_hotkeys, SharedTelemetry,
 };
+use crate::updater::UpdaterManager;
 use crate::vault::{
     ingest_clipboard_image_now, list_vault_secret_names, read_vault_secret, save_vault_secret,
     write_clipboard_text, AssetVault,
@@ -45,6 +46,7 @@ pub struct AppState {
     pub brain: BrainManager,
     pub telemetry: SharedTelemetry,
     pub vault: AssetVault,
+    pub updater: UpdaterManager,
 }
 
 fn spawn_brain_reindex(brain: &BrainManager) {
@@ -1898,6 +1900,36 @@ fn resync_automation_triggers(app: &AppHandle, state: &AppState) {
         .flatten()
         .unwrap_or_else(|| "Ctrl+Shift+Space".to_string());
     sync_all_global_hotkeys(app, &main_hk, &state.db, &state.automations);
+}
+
+#[tauri::command]
+pub fn get_app_version() -> String {
+    UpdaterManager::current_version()
+}
+
+#[tauri::command]
+pub async fn check_for_updates(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    notify: Option<bool>,
+) -> Result<AppUpdateInfo, String> {
+    state
+        .updater
+        .check(&app, notify.unwrap_or(false))
+        .await
+}
+
+#[tauri::command]
+pub async fn get_cached_update_info(state: State<'_, AppState>) -> Result<Option<AppUpdateInfo>, String> {
+    Ok(state.updater.last_checked_info().await)
+}
+
+#[tauri::command]
+pub async fn install_app_update(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    state.updater.install_pending(&app, &state.llm).await
 }
 
 #[tauri::command]

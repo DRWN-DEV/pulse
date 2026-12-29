@@ -29,4 +29,4 @@ Whether you're contributing by hand or pairing with an AI coding agent (Claude, 
    git tag -a v1.1.0 -m "Release v1.1.0"
    git push origin main --tags
    ```
-   Pushing a `v*` tag automatically triggers [`.github/workflows/release.yml`](.github/workflows/release.yml) to build and package fresh Windows NSIS (`.exe`) and MSI (`.msi`) installers with bundled FFmpeg and WebView2 Bootstrapper.
+   Pushing a `v*` tag automatically triggers [`.github/workflows/release.yml`](.github/workflows/release.yml) to build, cryptographically sign (Ed25519), generate `latest.json`, and publish a GitHub Release with fresh Windows NSIS (`.exe`) and MSI (`.msi`) installers so all installed copies of Pulse receive an automatic in-app update notification.

@@ -207,6 +207,10 @@ const MANUAL_SECTIONS: ManualSection[] = [
         heading: "Local-First Privacy & Encrypted Vault",
         body: "All tasks, notes, boards, and automations live locally in SQLite WAL with FTS5 search. API keys and MCP tokens are stored in Windows Credential Manager. Export full ZIP or Markdown snapshots anytime from Vault & Backups.",
       },
+      {
+        heading: "Ed25519 Signed Auto-Updates",
+        body: "Pulse silently checks DRWN-DEV/pulse GitHub Releases on launch and every 6 hours. When a newer version is published, click the green Update pill in the top bar (or Settings → General & Look → Check for Updates) to verify the cryptographic signature and update in place without losing any data.",
+      },
     ],
   },
 ];

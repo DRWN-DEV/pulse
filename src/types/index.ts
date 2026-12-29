@@ -1110,3 +1110,22 @@ export interface StoryboardPipelineResult {
   draft_ids: string[];
   treatment_md: string;
 }
+
+export interface AppUpdateInfo {
+  current_version: string;
+  available: boolean;
+  version?: string | null;
+  notes?: string | null;
+  pub_date?: string | null;
+  checked_at: string;
+  status: "up_to_date" | "available" | "offline" | "error";
+  message?: string | null;
+}
+
+export interface AppUpdateProgressEvent {
+  phase: "checking" | "downloading" | "installing" | "restarting" | "error";
+  downloaded_bytes: number;
+  total_bytes?: number | null;
+  percent: number;
+  detail: string;
+}

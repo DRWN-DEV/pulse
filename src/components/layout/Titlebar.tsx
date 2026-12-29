@@ -4,6 +4,7 @@ import {
   Bot,
   ChevronRight,
   Command,
+  Download,
   Flame,
   Minus,
   Pause,
@@ -82,6 +83,10 @@ export const Titlebar: React.FC = () => {
     aiDrawerOpen,
     setAiDrawerOpen,
     comboCount,
+    updateInfo,
+    updateInstalling,
+    updateProgress,
+    setUpdateModalOpen,
   } = usePulse();
 
   const chamberMeta = getChamberMeta(chamberForSection(section));
@@ -202,6 +207,39 @@ export const Titlebar: React.FC = () => {
 
       {/* Right: Restrained Action Triad + Native Window Controls */}
       <div className="flex items-center gap-1.5 shrink-0" data-no-drag>
+        <AnimatePresence>
+          {(updateInfo?.available || updateInstalling) && (
+            <motion.button
+              key="titlebar-update-pill"
+              type="button"
+              initial={{ opacity: 0, scale: 0.9 }}
+              animate={{ opacity: 1, scale: 1 }}
+              exit={{ opacity: 0, scale: 0.9 }}
+              transition={springs.snappy}
+              onClick={() => setUpdateModalOpen(true)}
+              className="flex items-center gap-1.5 h-8 px-2.5 rounded-xl border text-[11.5px] font-semibold cursor-pointer hover:brightness-110 transition-all"
+              style={{
+                backgroundColor: "rgba(16, 185, 129, 0.16)",
+                borderColor: "rgba(16, 185, 129, 0.45)",
+                color: "#34D399",
+              }}
+              title={
+                updateInstalling
+                  ? updateProgress?.detail || "Installing signed Pulse update..."
+                  : `Signed Pulse v${updateInfo?.version ?? ""} update available — click to review & install`
+              }
+            >
+              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+              <Download className="w-3.5 h-3.5" />
+              <span>
+                {updateInstalling
+                  ? `Updating ${Math.round(updateProgress?.percent ?? 0)}%`
+                  : `Update v${updateInfo?.version ?? ""}`}
+              </span>
+            </motion.button>
+          )}
+        </AnimatePresence>
+
         <button
           type="button"
           onClick={() => void toggleFocusShield()}

@@ -27,6 +27,8 @@ import type {
   AnalyticsSummary,
   AppSection,
   AppSettings,
+  AppUpdateInfo,
+  AppUpdateProgressEvent,
   Automation,
   AutomationEngineStatus,
   AutomationRun,
@@ -179,6 +181,15 @@ interface PulseContextValue {
   launchAiPrompt: (prompt: string) => void;
   clearPendingAiPrompt: () => void;
   settings: AppSettings;
+  appVersion: string;
+  updateInfo: AppUpdateInfo | null;
+  updateChecking: boolean;
+  updateInstalling: boolean;
+  updateProgress: AppUpdateProgressEvent | null;
+  updateModalOpen: boolean;
+  setUpdateModalOpen: (v: boolean) => void;
+  checkForUpdates: (opts?: { silent?: boolean; openModalIfAvailable?: boolean }) => Promise<AppUpdateInfo | null>;
+  installAppUpdate: () => Promise<void>;
   toasts: ToastItem[];
   loading: boolean;
 
@@ -365,6 +376,12 @@ export const PulseProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [brainStatus, setBrainStatus] = useState<BrainStatus | null>(null);
   const [pendingAiPrompt, setPendingAiPrompt] = useState<string | null>(null);
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
+  const [appVersion, setAppVersion] = useState<string>("1.0.1");
+  const [updateInfo, setUpdateInfo] = useState<AppUpdateInfo | null>(null);
+  const [updateChecking, setUpdateChecking] = useState(false);
+  const [updateInstalling, setUpdateInstalling] = useState(false);
+  const [updateProgress, setUpdateProgress] = useState<AppUpdateProgressEvent | null>(null);
+  const [updateModalOpen, setUpdateModalOpen] = useState(false);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [loading, setLoading] = useState(true);
 
@@ -632,6 +649,7 @@ export const PulseProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     remindersRadarOpen ||
     triageDeckOpen ||
     aiDrawerOpen ||
+    updateModalOpen ||
     activeReviewRunId !== null ||
     selectedTaskId !== null;
 
@@ -704,7 +722,32 @@ export const PulseProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       api.onEvent<McpElicitationRequest>("pulse://mcp-elicitation-request", (req) => {
         setPendingElicitation(req);
       }),
+      api.onEvent<AppUpdateInfo>("pulse://update-available", (info) => {
+        setUpdateInfo(info);
+        if (info.available && info.version) {
+          pushToast(
+            `Pulse v${info.version} is available (Ed25519 signed)`,
+            "success",
+            () => setUpdateModalOpen(true),
+            "View Update"
+          );
+        }
+      }),
+      api.onEvent<AppUpdateProgressEvent>("pulse://update-progress", (prog) => {
+        setUpdateProgress(prog);
+        if (prog.phase === "error") {
+          setUpdateInstalling(false);
+        }
+      }),
     ];
+
+    void api.getAppVersion().then(setAppVersion).catch(() => {});
+    void api
+      .getCachedUpdateInfo()
+      .then((cached) => {
+        if (cached) setUpdateInfo(cached);
+      })
+      .catch(() => {});
 
     let syncTimer: number | null = null;
     let pendingDomain: "productivity" | "all" = "productivity";
@@ -1478,6 +1521,62 @@ export const PulseProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     [pushToast, refreshAutomations, refreshProductivity, refreshStudio]
   );
 
+  const checkForUpdates = useCallback(
+    async (opts?: { silent?: boolean; openModalIfAvailable?: boolean }) => {
+      setUpdateChecking(true);
+      try {
+        const info = await api.checkForUpdates(false);
+        setUpdateInfo(info);
+        if (info.available && info.version) {
+          if (opts?.openModalIfAvailable) {
+            setUpdateModalOpen(true);
+          } else if (!opts?.silent) {
+            pushToast(
+              `Pulse v${info.version} is ready to install`,
+              "success",
+              () => setUpdateModalOpen(true),
+              "Install"
+            );
+          }
+        } else if (!opts?.silent) {
+          if (info.status === "offline") {
+            pushToast(info.message || "Unable to check for updates while offline", "warning");
+          } else if (info.status === "error") {
+            pushToast(info.message || "Update check failed", "error");
+          } else {
+            pushToast(info.message || `Pulse v${info.current_version} is up to date`, "info");
+          }
+        }
+        return info;
+      } catch (e) {
+        if (!opts?.silent) {
+          pushToast(`Update check failed: ${String(e)}`, "error");
+        }
+        return null;
+      } finally {
+        setUpdateChecking(false);
+      }
+    },
+    [pushToast]
+  );
+
+  const installAppUpdate = useCallback(async () => {
+    setUpdateInstalling(true);
+    setUpdateProgress({
+      phase: "downloading",
+      downloaded_bytes: 0,
+      total_bytes: null,
+      percent: 0,
+      detail: "Starting signed update download...",
+    });
+    try {
+      await api.installAppUpdate();
+    } catch (e) {
+      setUpdateInstalling(false);
+      pushToast(`Update install failed: ${String(e)}`, "error");
+    }
+  }, [pushToast]);
+
   const updateSettings = useCallback(
     async (patch: Partial<Omit<AppSettings, "has_api_key">>) => {
       try {
@@ -1577,6 +1676,15 @@ export const PulseProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       launchAiPrompt,
       clearPendingAiPrompt,
       settings,
+      appVersion,
+      updateInfo,
+      updateChecking,
+      updateInstalling,
+      updateProgress,
+      updateModalOpen,
+      setUpdateModalOpen,
+      checkForUpdates,
+      installAppUpdate,
       toasts,
       loading,
       activeFocusTaskId,
@@ -1674,6 +1782,14 @@ export const PulseProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       launchAiPrompt,
       clearPendingAiPrompt,
       settings,
+      appVersion,
+      updateInfo,
+      updateChecking,
+      updateInstalling,
+      updateProgress,
+      updateModalOpen,
+      checkForUpdates,
+      installAppUpdate,
       toasts,
       loading,
       activeFocusTaskId,

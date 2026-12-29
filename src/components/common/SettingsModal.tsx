@@ -11,7 +11,9 @@ import {
   KeyRound,
   Palette,
   PlugZap,
+  RefreshCw,
   Shield,
+  ShieldCheck,
   Sliders,
   Sparkles,
   Trash2,
@@ -127,6 +129,12 @@ export const SettingsModal: React.FC = () => {
     refreshStudio,
     refreshLocalLlm,
     pushToast,
+    appVersion,
+    updateInfo,
+    updateChecking,
+    updateInstalling,
+    checkForUpdates,
+    setUpdateModalOpen,
   } = usePulse();
 
   const [activeTab, setActiveTab] = useState<SettingsTab>("general");
@@ -455,6 +463,71 @@ export const SettingsModal: React.FC = () => {
                           />
                         </label>
                       ))}
+                    </div>
+                  </section>
+
+                  {/* Signed Auto-Updater & Version */}
+                  <section className="space-y-3 pt-4 border-t" style={{ borderColor: "var(--border-subtle)" }}>
+                    <h3
+                      className="font-semibold uppercase tracking-wider text-[10.5px] flex items-center gap-1.5"
+                      style={{ color: "var(--text-muted)" }}
+                    >
+                      <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" /> Signed Auto-Updates &amp; Version
+                    </h3>
+                    <div
+                      className="rounded-xl border p-3.5 flex flex-wrap items-center justify-between gap-3"
+                      style={{ backgroundColor: "var(--bg-surface)", borderColor: "var(--border-subtle)" }}
+                    >
+                      <div className="space-y-1 min-w-0">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="font-semibold text-[12.5px]">Pulse v{appVersion}</span>
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-mono bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                            <ShieldCheck className="w-3 h-3" />
+                            Ed25519 Verified
+                          </span>
+                          {updateInfo?.available && updateInfo.version && (
+                            <span className="px-2 py-0.5 rounded-full text-[10px] font-mono bg-cyan-500/15 text-cyan-300 border border-cyan-500/30">
+                              v{updateInfo.version} ready
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-[11px]" style={{ color: "var(--text-muted)" }}>
+                          {updateInfo?.message ||
+                            "Checks DRWN-DEV/pulse GitHub Releases automatically on launch and verifies every update cryptographically."}
+                        </p>
+                      </div>
+
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          disabled={updateChecking || updateInstalling}
+                          onClick={() => void checkForUpdates({ silent: false, openModalIfAvailable: true })}
+                          className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-medium cursor-pointer disabled:opacity-50 hover:bg-white/5 transition-colors"
+                          style={{
+                            backgroundColor: "var(--bg-canvas)",
+                            borderColor: "var(--border-subtle)",
+                            color: "var(--text-primary)",
+                          }}
+                        >
+                          <RefreshCw className={`w-3.5 h-3.5 ${updateChecking ? "animate-spin" : ""}`} />
+                          {updateChecking ? "Checking..." : "Check for Updates"}
+                        </button>
+
+                        {updateInfo?.available && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSettingsOpen(false);
+                              setUpdateModalOpen(true);
+                            }}
+                            className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold text-white cursor-pointer hover:brightness-110 transition-all"
+                            style={{ background: "linear-gradient(135deg, #10B981, #06B6D4)" }}
+                          >
+                            <Download className="w-3.5 h-3.5" />
+                            Update v{updateInfo.version}
+                          </button>
+                        )}
+                      </div>
                     </div>
                   </section>
                 </div>

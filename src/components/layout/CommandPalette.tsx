@@ -9,6 +9,7 @@ import {
   CheckCircle2,
   Clock,
   Cpu,
+  Download,
   FileText,
   Globe,
   Hash,
@@ -52,6 +53,7 @@ export const CommandPalette: React.FC = () => {
     setSettingsOpen,
     setRolloverOpen,
     sleepAllSocial,
+    checkForUpdates,
   } = usePulse();
 
   const [query, setQuery] = useState("");
@@ -192,10 +194,16 @@ export const CommandPalette: React.FC = () => {
         icon: <Wrench className="w-4 h-4" />,
         run: () => setSettingsOpen(true),
       },
+      {
+        id: "act-check-updates",
+        label: "Check for Signed Pulse App Updates (GitHub Releases)",
+        icon: <Download className="w-4 h-4 text-emerald-400" />,
+        run: () => void checkForUpdates({ silent: false, openModalIfAvailable: true }),
+      },
     ];
     if (!q) return all;
     return all.filter((a) => a.label.toLowerCase().includes(q));
-  }, [query, setAiDrawerOpen, setRemindersRadarOpen, setRolloverOpen, setSection, setSettingsOpen, setTriageDeckOpen, sleepAllSocial, toggleFocusShield]);
+  }, [checkForUpdates, query, setAiDrawerOpen, setRemindersRadarOpen, setRolloverOpen, setSection, setSettingsOpen, setTriageDeckOpen, sleepAllSocial, toggleFocusShield]);
 
   const handleCaptureSubmit = async (e?: React.FormEvent) => {
     e?.preventDefault();

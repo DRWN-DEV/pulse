@@ -8,6 +8,7 @@ pub mod models;
 pub mod nlp;
 pub mod social;
 pub mod system;
+pub mod updater;
 pub mod vault;
 pub mod video;
 pub mod windows;
@@ -25,6 +26,7 @@ use system::{setup_tray, sync_all_global_hotkeys, TelemetryState};
 use tauri::webview::WebviewBuilder;
 use tauri::window::WindowBuilder;
 use tauri::{LogicalPosition, LogicalSize, Manager, WebviewUrl};
+use updater::UpdaterManager;
 use vault::{spawn_background_automations, spawn_clipboard_watcher, AssetVault};
 
 pub fn default_db_path_headless() -> PathBuf {
@@ -64,6 +66,7 @@ pub fn run() {
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
             let data_dir = app
                 .path()
@@ -86,6 +89,7 @@ pub fn run() {
                 asset_vault.clone(),
             );
             let telemetry = Arc::new(TelemetryState::new());
+            let updater_mgr = UpdaterManager::new();
             let brain_mgr = BrainManager::new(
                 db.clone(),
                 social.clone(),
@@ -131,6 +135,7 @@ pub fn run() {
                 automations_mgr.clone(),
             );
             spawn_background_automations(handle.clone(), db.clone(), asset_vault.clone());
+            updater_mgr.spawn_background_check(handle.clone());
 
             // Start Built-in Pulse MCP + Webhook + Range Media Streaming HTTP Server, Automations & Cognitive Brain
             let mcp_boot = mcp_mgr.clone();
@@ -165,6 +170,7 @@ pub fn run() {
                 brain: brain_mgr,
                 telemetry,
                 vault: asset_vault,
+                updater: updater_mgr,
             });
 
             Ok(())
@@ -353,6 +359,10 @@ pub fn run() {
             commands::get_configured_ai_providers,
             commands::test_ai_provider_connection,
             commands::get_system_metrics,
+            commands::get_app_version,
+            commands::check_for_updates,
+            commands::get_cached_update_info,
+            commands::install_app_update,
             commands::window_minimize,
             commands::window_toggle_maximize,
             commands::window_close,
