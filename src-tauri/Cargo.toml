@@ -2,7 +2,8 @@
 name = "pulse"
 version = "1.0.0"
 description = "Pulse — Ultra-Fast Rust Social & Productivity Command OS"
-authors = ["Pulse Studio"]
+authors = ["DRWN (DRWN-DEV)"]
+repository = "https://github.com/DRWN-DEV/pulse"
 edition = "2021"
 rust-version = "1.82"
 

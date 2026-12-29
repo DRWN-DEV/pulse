@@ -19,11 +19,11 @@
   "bundle": {
     "active": true,
     "targets": ["nsis", "msi"],
-    "publisher": "Pulse Command Studio",
+    "publisher": "DRWN",
     "category": "Productivity",
     "shortDescription": "Ultra-fast Rust Productivity, AI & Social Command OS",
     "longDescription": "Pulse combines multi-horizon planning, studio storyboards with AI video intelligence, isolated multi-account social workspaces, a 3-lane automation engine, local GPU & cloud AI orchestration, and a 48-tool bidirectional MCP server inside a ~40MB native Rust desktop app.",
-    "copyright": "Copyright (c) 2026 Pulse Command Studio",
+    "copyright": "Copyright (c) 2026 DRWN (DRWN-DEV)",
     "license": "MIT",
     "resources": [
       "resources/bin/*"

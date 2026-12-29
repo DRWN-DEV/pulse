@@ -2,6 +2,11 @@
   "name": "pulse-desktop",
   "private": true,
   "version": "1.0.0",
+  "author": "DRWN (DRWN-DEV)",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/DRWN-DEV/pulse.git"
+  },
   "type": "module",
   "scripts": {
     "dev": "vite",

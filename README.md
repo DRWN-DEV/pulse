@@ -5,7 +5,7 @@
 <br />
 <br />
 
-[![Release](https://img.shields.io/badge/Release-v1.0.0-6366F1?style=for-the-badge&logo=github)](https://github.com/chelseacamillefresno-oss/pulse/releases/latest)
+[![Release](https://img.shields.io/badge/Release-v1.0.0-6366F1?style=for-the-badge&logo=github)](https://github.com/DRWN-DEV/pulse/releases/latest)
 [![Built With Rust](https://img.shields.io/badge/Rust-Tauri_v2-F97316?style=for-the-badge&logo=rust&logoColor=white)](https://tauri.app/)
 [![RAM Footprint](https://img.shields.io/badge/Idle_RAM-~40_MB-10B981?style=for-the-badge)](#why-pulse)
 [![MCP Protocol](https://img.shields.io/badge/MCP-48_Native_Tools-06B6D4?style=for-the-badge)](#bidirectional-mcp-ecosystem)
@@ -103,7 +103,7 @@ Pulse organizes everything around **Four Chambers** in a sleek, low-density Obsi
 
 ## Download & Install (Windows All-in-One Installer)
 
-Download the latest self-contained Windows installer from [**GitHub Releases**](https://github.com/chelseacamillefresno-oss/pulse/releases/latest):
+Download the latest self-contained Windows installer from [**GitHub Releases**](https://github.com/DRWN-DEV/pulse/releases/latest):
 
 - **`Pulse_1.0.0_x64-setup.exe`** *(Recommended — NSIS Installer)*
 - **`Pulse_1.0.0_x64_en-US.msi`** *(Enterprise / MSI Installer)*
@@ -191,7 +191,7 @@ This repository is intentionally structured as an **AI-Native Codebase** so you 
 
 ### Run Locally in Dev Mode
 ```bash
-git clone https://github.com/chelseacamillefresno-oss/pulse.git
+git clone https://github.com/DRWN-DEV/pulse.git
 cd pulse
 npm install
 npm run tauri dev
@@ -219,4 +219,4 @@ npx tauri build
 
 ## License
 
-Released under the [MIT License](LICENSE). Built for speed, privacy, and creative momentum.
+Released under the [MIT License](LICENSE) © 2026 [DRWN](https://github.com/DRWN-DEV). Built for speed, privacy, and creative momentum.
