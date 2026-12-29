@@ -23,6 +23,7 @@ import { backdropVariants, drawerVariants } from "../../lib/motion";
 import { api } from "../../lib/tauri";
 import { usePulse } from "../../store/PulseContext";
 import type { Horizon, TaskStatus } from "../../types";
+import { AutoGrowTextarea } from "../common/AutoGrowTextarea";
 
 export const TaskDetailDrawer: React.FC = () => {
   const {
@@ -110,7 +111,7 @@ export const TaskDetailDrawer: React.FC = () => {
             initial="initial"
             animate="animate"
             exit="exit"
-            className="w-full max-w-md h-full border-l flex flex-col"
+            className="w-[min(680px,94vw)] h-full border-l flex flex-col"
             style={{
               backgroundColor: "var(--bg-elevated)",
               borderColor: "var(--border-strong)",
@@ -314,15 +315,31 @@ export const TaskDetailDrawer: React.FC = () => {
         </div>
 
         {/* Body */}
-        <div className="flex-1 overflow-y-auto p-4 space-y-4">
-          <input
-            value={title}
-            onChange={(e) => setTitle(e.target.value)}
-            onBlur={commitTitle}
-            onKeyDown={(e) => e.key === "Enter" && commitTitle()}
-            className="w-full text-base font-semibold bg-transparent outline-none"
-            style={{ color: "var(--text-primary)" }}
-          />
+        <div className="flex-1 overflow-y-auto p-5 space-y-5">
+          <div className="space-y-1">
+            <span
+              className="text-[10px] font-semibold uppercase tracking-wider px-1"
+              style={{ color: "var(--text-muted)" }}
+            >
+              Task Title
+            </span>
+            <AutoGrowTextarea
+              value={title}
+              minRows={1}
+              maxHeight={200}
+              submitOnEnter
+              onChange={(e) => setTitle(e.target.value)}
+              onBlur={commitTitle}
+              onEnterSubmit={commitTitle}
+              placeholder="Task title..."
+              className="w-full text-[17px] leading-snug font-semibold rounded-xl border px-3 py-2.5 outline-none transition-colors focus:border-[var(--accent-border)]"
+              style={{
+                color: "var(--text-primary)",
+                backgroundColor: "var(--bg-surface)",
+                borderColor: "var(--border-subtle)",
+              }}
+            />
+          </div>
 
           {/* Properties Grid */}
           <div className="grid grid-cols-2 gap-2.5 text-xs">
@@ -547,8 +564,8 @@ export const TaskDetailDrawer: React.FC = () => {
                 <input
                   value={newTag}
                   onChange={(e) => setNewTag(e.target.value)}
-                  placeholder="+ tag"
-                  className="w-20 px-2 py-0.5 rounded-md border text-xs outline-none bg-transparent"
+                  placeholder="+ add tag"
+                  className="w-28 focus:w-44 transition-all px-2.5 py-1 rounded-lg border text-xs outline-none bg-transparent focus:border-[var(--accent-border)]"
                   style={{ borderColor: "var(--border-subtle)" }}
                 />
               </form>
@@ -600,15 +617,15 @@ export const TaskDetailDrawer: React.FC = () => {
                 value={newSubtask}
                 onChange={(e) => setNewSubtask(e.target.value)}
                 placeholder="Add subtask..."
-                className="flex-1 rounded-lg border px-2.5 py-1.5 text-xs outline-none"
+                className="flex-1 rounded-xl border px-3 py-2 text-[13px] outline-none focus:border-[var(--accent-border)]"
                 style={{ backgroundColor: "var(--bg-surface)", borderColor: "var(--border-subtle)" }}
               />
               <button
                 type="submit"
-                className="p-1.5 rounded-lg border cursor-pointer hover:bg-white/5"
+                className="p-2 rounded-xl border cursor-pointer hover:bg-white/5"
                 style={{ borderColor: "var(--border-subtle)" }}
               >
-                <Plus className="w-3.5 h-3.5" />
+                <Plus className="w-4 h-4" />
               </button>
             </form>
           </div>
@@ -622,9 +639,9 @@ export const TaskDetailDrawer: React.FC = () => {
               value={notesMd}
               onChange={(e) => setNotesMd(e.target.value)}
               onBlur={commitNotes}
-              rows={7}
+              rows={10}
               placeholder="Write specs, post hooks, links, or checklists in Markdown..."
-              className="w-full rounded-xl border p-3 text-xs font-mono leading-relaxed outline-none resize-y"
+              className="w-full min-h-[220px] rounded-xl border p-3.5 text-[13px] font-mono leading-relaxed outline-none resize-y focus:border-[var(--accent-border)]"
               style={{
                 backgroundColor: "var(--bg-surface)",
                 borderColor: "var(--border-subtle)",

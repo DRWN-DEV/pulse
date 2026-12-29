@@ -103,10 +103,11 @@ export const TaskRow: React.FC<TaskRowProps> = ({ task, compact, extraActions })
 
       {/* Main Content */}
       <div className="flex-1 min-w-0">
-        <div className="flex items-center gap-2">
+        <div className="flex items-start gap-2">
           <span
-            className={`text-[13px] font-medium truncate ${done ? "line-through" : ""}`}
+            className={`text-[13px] font-medium leading-snug line-clamp-2 break-words flex-1 ${done ? "line-through" : ""}`}
             style={{ color: "var(--text-primary)" }}
+            title={task.title}
           >
             {task.title}
           </span>

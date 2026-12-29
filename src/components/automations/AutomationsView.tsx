@@ -789,7 +789,7 @@ export const AutomationsView: React.FC = () => {
               <input
                 value={draft.name}
                 onChange={(e) => patchDraft((p) => ({ ...p, name: e.target.value }))}
-                className="bg-transparent text-sm font-semibold outline-none min-w-[140px] max-w-[320px] truncate px-1.5 py-0.5 rounded hover:bg-white/5 focus:bg-white/5"
+                className="bg-transparent text-sm font-semibold outline-none min-w-[180px] max-w-[460px] flex-1 px-1.5 py-0.5 rounded hover:bg-white/5 focus:bg-white/5"
               />
               {dirty && (
                 <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 shrink-0">
@@ -1638,7 +1638,7 @@ export const AutomationsView: React.FC = () => {
 
             {/* RIGHT INSPECTOR */}
             <aside
-              className="w-[330px] shrink-0 border-l overflow-hidden"
+              className="w-[410px] max-w-[44vw] shrink-0 border-l overflow-hidden"
               style={{ backgroundColor: "var(--bg-rail)", borderColor: "var(--border-subtle)" }}
             >
               <AutomationInspector

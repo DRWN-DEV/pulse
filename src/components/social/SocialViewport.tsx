@@ -676,13 +676,13 @@ export const SocialViewport: React.FC = () => {
             <motion.div
               key="split-companion"
               initial={{ width: 0, opacity: 0 }}
-              animate={{ width: 385, opacity: 1 }}
+              animate={{ width: 430, opacity: 1 }}
               exit={{ width: 0, opacity: 0 }}
               transition={springs.panel}
               className="shrink-0 border-r overflow-hidden"
               style={{ backgroundColor: "var(--bg-canvas)", borderColor: "var(--border-subtle)" }}
             >
-              <div className="w-[385px] h-full flex flex-col overflow-hidden">
+              <div className="w-[430px] h-full flex flex-col overflow-hidden">
                 <div
                   className="px-3.5 py-2 border-b flex items-center justify-between text-xs font-semibold"
                   style={{ borderColor: "var(--border-subtle)" }}

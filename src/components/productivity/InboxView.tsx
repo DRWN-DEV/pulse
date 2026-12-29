@@ -3,6 +3,7 @@ import { AnimatePresence } from "motion/react";
 import { ArrowRight, Inbox, Layers, Plus } from "lucide-react";
 import { addDaysISO, todayISO } from "../../lib/dates";
 import { usePulse } from "../../store/PulseContext";
+import { AutoGrowTextarea } from "../common/AutoGrowTextarea";
 import { TaskRow } from "./TaskRow";
 
 export const InboxView: React.FC = () => {
@@ -71,24 +72,30 @@ export const InboxView: React.FC = () => {
 
       <form
         onSubmit={handleAdd}
-        className="flex items-center gap-2.5 px-4 py-3 rounded-2xl border"
+        className="flex items-start gap-2.5 px-4 py-3 rounded-2xl border focus-within:border-[var(--accent-border)] transition-colors"
         style={{
           backgroundColor: "var(--bg-surface)",
           borderColor: "var(--border-subtle)",
         }}
       >
-        <Plus className="w-4 h-4 shrink-0" style={{ color: "var(--accent)" }} />
-        <input
+        <Plus className="w-4 h-4 shrink-0 mt-1" style={{ color: "var(--accent)" }} />
+        <AutoGrowTextarea
           value={text}
+          minRows={1}
+          maxHeight={150}
+          submitOnEnter
           onChange={(e) => setText(e.target.value)}
+          onEnterSubmit={() => {
+            document.activeElement?.closest("form")?.requestSubmit();
+          }}
           placeholder='Dump anything... e.g., "Pitch brand collab #creator !high 20m" or "Call designer fri 2pm"'
-          className="flex-1 bg-transparent text-sm outline-none"
+          className="flex-1 bg-transparent text-sm leading-relaxed outline-none py-0.5"
           style={{ color: "var(--text-primary)" }}
         />
         <button
           type="submit"
           disabled={!text.trim()}
-          className="px-3.5 py-1.5 rounded-xl text-xs font-semibold text-white cursor-pointer disabled:opacity-40"
+          className="px-3.5 py-1.5 rounded-xl text-xs font-semibold text-white cursor-pointer disabled:opacity-40 shrink-0"
           style={{ backgroundColor: "var(--accent)" }}
         >
           Capture

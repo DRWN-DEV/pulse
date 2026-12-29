@@ -9,6 +9,7 @@ import {
 } from "../../lib/dates";
 import { api } from "../../lib/tauri";
 import { usePulse } from "../../store/PulseContext";
+import { AutoGrowTextarea } from "../common/AutoGrowTextarea";
 import { TaskRow } from "./TaskRow";
 
 const WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
@@ -418,20 +419,27 @@ export const MonthView: React.FC = () => {
             </div>
           </div>
 
-          <form onSubmit={handleAddForSelected} className="flex items-center gap-2 mb-3">
-            <input
+          <form onSubmit={handleAddForSelected} className="flex items-start gap-2 mb-3">
+            <AutoGrowTextarea
               value={newTaskTitle}
+              minRows={1}
+              maxHeight={120}
+              submitOnEnter
               onChange={(e) => setNewTaskTitle(e.target.value)}
+              onEnterSubmit={() => {
+                const form = document.activeElement?.closest("form");
+                form?.requestSubmit();
+              }}
               placeholder={`Add on ${selectedDay}... (e.g. "Wash car 3pm !high")`}
-              className="flex-1 px-3 py-1.5 rounded-xl border text-xs outline-none"
+              className="flex-1 px-3 py-2 rounded-xl border text-[13px] leading-snug outline-none focus:border-[var(--accent-border)]"
               style={{ backgroundColor: "var(--bg-canvas)", borderColor: "var(--border-subtle)" }}
             />
             <button
               type="submit"
-              className="p-2 rounded-xl text-white cursor-pointer"
+              className="p-2 rounded-xl text-white cursor-pointer shrink-0"
               style={{ backgroundColor: "var(--accent)" }}
             >
-              <Plus className="w-3.5 h-3.5" />
+              <Plus className="w-4 h-4" />
             </button>
           </form>
 

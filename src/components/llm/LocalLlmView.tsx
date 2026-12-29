@@ -40,6 +40,7 @@ import {
   extractActionCard,
   extractMcpUiResource,
 } from "../common/AiActionCard";
+import { AutoGrowTextarea } from "../common/AutoGrowTextarea";
 import { MarkdownRenderer } from "../common/MarkdownRenderer";
 import { SandboxedWidgetFrame } from "../common/SandboxedWidgetFrame";
 import type {
@@ -1415,26 +1416,34 @@ export const LocalLlmView: React.FC = () => {
                 e.preventDefault();
                 void handleSendPrompt();
               }}
-              className="flex items-center gap-2 shrink-0"
+              className="flex items-end gap-2 shrink-0"
             >
-              <input
+              <AutoGrowTextarea
                 value={input}
+                minRows={1}
+                maxHeight={180}
+                submitOnEnter
                 onChange={(e) => setInput(e.target.value)}
+                onEnterSubmit={() => {
+                  if (!streaming && input.trim()) {
+                    void handleSendPrompt();
+                  }
+                }}
                 placeholder={
                   settings.ai_provider !== "local"
-                    ? `Ask ${settings.ai_provider.toUpperCase()} (${settings.ai_model}) anything — full 48-tool Pulse OS & MCP control...`
+                    ? `Ask ${settings.ai_provider.toUpperCase()} (${settings.ai_model}) anything — Shift+Enter for new line...`
                     : isReady
-                      ? `Ask ${localLlmStatus?.active_model_name} anything — clear tasks, delete storyboard, schedule Jan 8, add social account...`
-                      : 'Switch to a Cloud API above, or load Ornith-1.5 9B / Qwen 3.5 in the Models tab...'
+                      ? `Ask ${localLlmStatus?.active_model_name} anything — Shift+Enter for new line...`
+                      : 'Switch to a Cloud API above, or load a local GGUF model in the Models tab...'
                 }
-                className="flex-1 rounded-2xl border px-4 py-3 text-sm outline-none focus:border-[var(--accent-border)]"
+                className="flex-1 rounded-2xl border px-4 py-3 text-sm leading-relaxed outline-none focus:border-[var(--accent-border)]"
                 style={{ backgroundColor: "var(--bg-surface)", borderColor: "var(--border-subtle)" }}
               />
               {streaming ? (
                 <button
                   type="button"
                   onClick={() => void api.stopAiStream()}
-                  className="flex items-center gap-1.5 px-4 py-3 rounded-2xl bg-rose-500 text-white text-xs font-semibold cursor-pointer"
+                  className="flex items-center gap-1.5 px-4 py-3 rounded-2xl bg-rose-500 text-white text-xs font-semibold cursor-pointer shrink-0"
                 >
                   <Square className="w-3.5 h-3.5" /> Stop
                 </button>
@@ -1442,7 +1451,7 @@ export const LocalLlmView: React.FC = () => {
                 <button
                   type="submit"
                   disabled={!input.trim()}
-                  className="flex items-center gap-1.5 px-5 py-3 rounded-2xl text-white text-xs font-semibold cursor-pointer disabled:opacity-40"
+                  className="flex items-center gap-1.5 px-5 py-3 rounded-2xl text-white text-xs font-semibold cursor-pointer disabled:opacity-40 shrink-0"
                   style={{ backgroundColor: "var(--accent)" }}
                 >
                   <Send className="w-3.5 h-3.5" /> Send

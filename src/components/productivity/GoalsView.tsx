@@ -84,9 +84,9 @@ export const GoalsView: React.FC = () => {
             <textarea
               value={description}
               onChange={(e) => setDescription(e.target.value)}
-              rows={2}
+              rows={4}
               placeholder="Key results & success criteria..."
-              className="md:col-span-2 rounded-xl border px-3 py-2 text-xs outline-none"
+              className="md:col-span-2 min-h-[100px] rounded-xl border px-3.5 py-2.5 text-[13px] leading-relaxed outline-none resize-y focus:border-[var(--accent-border)]"
               style={{ backgroundColor: "var(--bg-canvas)", borderColor: "var(--border-subtle)" }}
             />
             <select

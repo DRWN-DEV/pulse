@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 import { api } from "../../lib/tauri";
 import { usePulse } from "../../store/PulseContext";
+import { AutoGrowTextarea } from "../common/AutoGrowTextarea";
 import { SynapseMargin } from "../common/SynapseMargin";
 
 export const NotesView: React.FC<{ compact?: boolean }> = ({ compact }) => {
@@ -155,16 +156,22 @@ export const NotesView: React.FC<{ compact?: boolean }> = ({ compact }) => {
         {activeNote ? (
           <>
             <div
-              className="px-4 py-2.5 border-b flex flex-wrap items-center justify-between gap-2"
+              className="px-5 pt-4 pb-3 border-b space-y-2.5"
               style={{ borderColor: "var(--border-subtle)" }}
             >
-              <input
+              <AutoGrowTextarea
                 value={title}
+                minRows={1}
+                maxHeight={140}
+                submitOnEnter
                 onChange={(e) => setTitle(e.target.value)}
                 onBlur={() => void commitSave()}
-                className="flex-1 min-w-[160px] bg-transparent text-sm font-semibold outline-none"
+                onEnterSubmit={() => void commitSave()}
+                placeholder="Untitled draft..."
+                className="w-full bg-transparent text-lg font-semibold leading-snug outline-none"
+                style={{ color: "var(--text-primary)" }}
               />
-              <div className="flex items-center gap-1.5">
+              <div className="flex flex-wrap items-center gap-1.5">
                 <select
                   value={activeNote.social_account_id ?? ""}
                   onChange={async (e) => {
@@ -340,7 +347,7 @@ export const NotesView: React.FC<{ compact?: boolean }> = ({ compact }) => {
             </div>
 
             {preview ? (
-              <div className="flex-1 overflow-y-auto p-5 space-y-1 selectable">
+              <div className="flex-1 overflow-y-auto p-6 space-y-1.5 selectable">
                 {renderMarkdownPreview(content)}
               </div>
             ) : (
@@ -349,7 +356,7 @@ export const NotesView: React.FC<{ compact?: boolean }> = ({ compact }) => {
                 onChange={(e) => setContent(e.target.value)}
                 onBlur={() => void commitSave()}
                 placeholder="Write Markdown notes, TikTok scripts, X threads, or meeting summaries..."
-                className="flex-1 w-full bg-transparent p-5 text-xs font-mono leading-relaxed outline-none resize-none"
+                className="flex-1 w-full bg-transparent p-6 text-[13.5px] font-mono leading-relaxed outline-none resize-none"
                 style={{ color: "var(--text-primary)" }}
               />
             )}

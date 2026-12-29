@@ -15,6 +15,7 @@ import {
   extractActionCard,
   extractMcpUiResource,
 } from "../common/AiActionCard";
+import { AutoGrowTextarea } from "../common/AutoGrowTextarea";
 import { MarkdownRenderer } from "../common/MarkdownRenderer";
 import { SandboxedWidgetFrame } from "../common/SandboxedWidgetFrame";
 
@@ -171,7 +172,7 @@ export const AiCommandDrawer: React.FC = () => {
             initial="initial"
             animate="animate"
             exit="exit"
-            className="w-full max-w-md h-full border-l flex flex-col"
+            className="w-[min(600px,94vw)] h-full border-l flex flex-col"
             style={{
               backgroundColor: "var(--bg-elevated)",
               borderColor: "var(--border-strong)",
@@ -396,21 +397,29 @@ export const AiCommandDrawer: React.FC = () => {
             e.preventDefault();
             void sendMessage();
           }}
-          className="p-3 border-t flex items-center gap-2"
+          className="p-3.5 border-t flex items-end gap-2"
           style={{ borderColor: "var(--border-subtle)" }}
         >
-          <input
+          <AutoGrowTextarea
             value={input}
+            minRows={1}
+            maxHeight={160}
+            submitOnEnter
             onChange={(e) => setInput(e.target.value)}
-            placeholder="Ask Pulse AI or type /plan, /stats, /add..."
-            className="flex-1 rounded-xl border px-3 py-2 text-xs outline-none"
+            onEnterSubmit={() => {
+              if (!sending && input.trim()) {
+                void sendMessage();
+              }
+            }}
+            placeholder="Ask Pulse AI or type /plan, /stats, /add... (Shift+Enter for new line)"
+            className="flex-1 rounded-xl border px-3.5 py-2.5 text-[13px] leading-relaxed outline-none focus:border-[var(--accent-border)]"
             style={{ backgroundColor: "var(--bg-surface)", borderColor: "var(--border-subtle)" }}
           />
           {sending ? (
             <button
               type="button"
               onClick={() => void api.stopAiStream()}
-              className="p-2 rounded-xl bg-rose-500 text-white cursor-pointer"
+              className="p-2.5 rounded-xl bg-rose-500 text-white cursor-pointer shrink-0"
               title="Stop generation"
             >
               <Square className="w-4 h-4" />
@@ -419,7 +428,7 @@ export const AiCommandDrawer: React.FC = () => {
             <button
               type="submit"
               disabled={!input.trim()}
-              className="p-2 rounded-xl text-white cursor-pointer disabled:opacity-40"
+              className="p-2.5 rounded-xl text-white cursor-pointer disabled:opacity-40 shrink-0"
               style={{ backgroundColor: "var(--accent)" }}
             >
               <Send className="w-4 h-4" />

@@ -3,6 +3,14 @@
 All notable changes to **Pulse** will be documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.5] - 2026-12-29
+
+### Improved
+- **Spacious Multi-Line Editing Across Every Chamber (`AutoGrowTextarea`):** Eliminated cropped horizontal single-line inputs across Pulse so long task names, AI prompts, hooks, and notes wrap and auto-expand cleanly as you type:
+  - **Task Detail Drawer & Task Rows:** Widened `TaskDetailDrawer` (`448px` → `680px`), upgraded Task Title to an auto-growing multi-line editor, expanded Markdown Notes (`min-h-[220px]`), tag/subtask inputs, and allowed 2-line task title wrapping in lists.
+  - **Scratchpad & Caption Vault:** Gave Scratchpad Note Titles and Caption Vault Draft Titles their own full-width auto-growing header rows, upgraded Opening Hooks to multi-line editors, and enlarged Markdown/Caption body sizing and spacing.
+  - **Quick Capture, AI Studio, Co-Pilot, Goals, Automations & Split-View:** Upgraded Today, Inbox, Month Quick Capture bars and both AI chat composers (`LocalLlmView` & `AiCommandDrawer`) to multi-line auto-growing inputs (`Shift+Enter` for new lines), widened Co-Pilot Drawer (`448px` → `600px`), Automation Inspector (`330px` → `410px`), and Social Split-View (`385px` → `430px`).
+
 ## [1.0.4] - 2026-12-29
 
 ### Fixed

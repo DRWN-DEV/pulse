@@ -16,6 +16,7 @@ import {
 import { formatTimeHHMM, isOverdue, todayISO } from "../../lib/dates";
 import { springs } from "../../lib/motion";
 import { useFocusTimer, usePulse } from "../../store/PulseContext";
+import { AutoGrowTextarea } from "../common/AutoGrowTextarea";
 import { TaskRow } from "./TaskRow";
 
 const HOURS = Array.from({ length: 14 }, (_, i) => i + 8); // 08:00 -> 21:00
@@ -201,23 +202,29 @@ export const TodayView: React.FC = () => {
       {/* Natural Language Quick Capture Bar */}
       <form
         onSubmit={handleQuickSubmit}
-        className="flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl border transition-all focus-within:border-[var(--accent-border)]"
+        className="flex items-start gap-2.5 px-4 py-3 rounded-xl border transition-all focus-within:border-[var(--accent-border)]"
         style={{
           backgroundColor: "var(--bg-surface)",
           borderColor: "var(--border-subtle)",
         }}
       >
-        <Plus className="w-4 h-4 shrink-0" style={{ color: "var(--accent)" }} />
-        <input
+        <Plus className="w-4 h-4 shrink-0 mt-1" style={{ color: "var(--accent)" }} />
+        <AutoGrowTextarea
           value={quickInput}
+          minRows={1}
+          maxHeight={140}
+          submitOnEnter
           onChange={(e) => setQuickInput(e.target.value)}
+          onEnterSubmit={() => {
+            document.activeElement?.closest("form")?.requestSubmit();
+          }}
           placeholder='Quick capture for Today... try "Film YouTube hook 3pm 45m #content !high"'
-          className="flex-1 bg-transparent text-sm outline-none"
+          className="flex-1 bg-transparent text-sm leading-relaxed outline-none py-0.5"
           style={{ color: "var(--text-primary)" }}
         />
         <button
           type="submit"
-          className="px-3 py-1 rounded-lg text-xs font-medium text-white cursor-pointer transition-opacity disabled:opacity-40"
+          className="px-3.5 py-1.5 rounded-lg text-xs font-medium text-white cursor-pointer transition-opacity disabled:opacity-40 shrink-0"
           style={{ backgroundColor: "var(--accent)" }}
           disabled={!quickInput.trim()}
         >
