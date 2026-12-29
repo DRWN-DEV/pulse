@@ -1,0 +1,1734 @@
+import React, {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import {
+  addDaysISO,
+  formatShortDate,
+  formatTimeHHMM,
+  horizonForDateISO,
+  normalizeDateISO,
+  shiftTimeHHMM,
+  todayISO,
+} from "../lib/dates";
+import {
+  playCompletionChime,
+  playFocusDoneBell,
+  setFocusAmbience,
+} from "../lib/sound";
+import { api } from "../lib/tauri";
+import type {
+  AiUiActionEvent,
+  AnalyticsSummary,
+  AppSection,
+  AppSettings,
+  Automation,
+  AutomationEngineStatus,
+  AutomationRun,
+  BackupInfo,
+  BrainStatus,
+  BuiltInMcpStatus,
+  ClipboardItem,
+  ContentDraft,
+  CopilotUiEvent,
+  CreateSocialAccountInput,
+  CreateTaskInput,
+  Goal,
+  Habit,
+  LocalLlmModel,
+  LocalLlmStatus,
+  McpElicitationRequest,
+  McpLogEntry,
+  McpMacro,
+  McpPromptInfo,
+  McpResourceInfo,
+  McpServerConfig,
+  McpToolInfo,
+  Note,
+  SocialAccount,
+  SocialModalDraft,
+  Storyboard,
+  StoryboardCard,
+  StoryboardEdge,
+  SystemMetrics,
+  Tag,
+  Task,
+  UpdateSocialAccountInput,
+  UpdateTaskInput,
+  WorkspacePreset,
+} from "../types";
+
+export interface ToastItem {
+  id: string;
+  message: string;
+  tone?: "info" | "success" | "warning" | "error";
+  undoAction?: () => Promise<void> | void;
+  actionLabel?: string;
+}
+
+export interface FocusTimerState {
+  running: boolean;
+  mode: "pomodoro" | "flow" | "short_break" | "long_break";
+  totalSecs: number;
+  remainingSecs: number;
+  elapsedSecs: number;
+  taskId: string | null;
+  ambienceOn: boolean;
+}
+
+interface PulseContextValue {
+  // Navigation & Motion
+  section: AppSection;
+  setSection: (s: AppSection) => void;
+  comboCount: number;
+
+  activeSocialId: string | null;
+  selectSocialAccount: (id: string) => void;
+  splitViewMode: "none" | "tasks" | "notes" | "drafts";
+  setSplitViewMode: (m: "none" | "tasks" | "notes" | "drafts") => void;
+  sidebarCollapsed: boolean;
+  setSidebarCollapsed: (v: boolean) => void;
+  selectedTaskId: string | null;
+  setSelectedTaskId: (id: string | null) => void;
+  pinpointedTaskId: string | null;
+  pinpointTask: (
+    taskOrId: string | Task,
+    opts?: { view?: "auto" | "month" | "week" | "today" | "inbox"; openDrawer?: boolean }
+  ) => void;
+  selectedCalendarDate: string | null;
+  setSelectedCalendarDate: (iso: string | null) => void;
+  openCalendarOnDate: (iso?: string | null) => void;
+
+  // Storyboard & Studio State
+  storyboards: Storyboard[];
+  activeBoardId: string | null;
+  setActiveBoardId: (id: string | null) => void;
+  boardCards: StoryboardCard[];
+  boardEdges: StoryboardEdge[];
+  clipboardItems: ClipboardItem[];
+  workspacePresets: WorkspacePreset[];
+  activePresetId: string | null;
+  contentDrafts: ContentDraft[];
+  mcpMacros: McpMacro[];
+  backups: BackupInfo[];
+  applyPreset: (preset: WorkspacePreset) => Promise<void>;
+
+  // Modals & drawers
+  commandPaletteOpen: boolean;
+  setCommandPaletteOpen: (v: boolean) => void;
+  settingsOpen: boolean;
+  setSettingsOpen: (v: boolean) => void;
+  shortcutsOpen: boolean;
+  setShortcutsOpen: (v: boolean) => void;
+  addSocialOpen: boolean;
+  setAddSocialOpen: (v: boolean) => void;
+  socialModalDraft: SocialModalDraft | null;
+  openAddSocialModal: (preset?: {
+    platform?: string;
+    name?: string;
+    url?: string;
+    icon?: string;
+    color?: string;
+  }) => void;
+  openEditSocialModal: (account: SocialAccount) => void;
+  rolloverOpen: boolean;
+  setRolloverOpen: (v: boolean) => void;
+  remindersRadarOpen: boolean;
+  setRemindersRadarOpen: (v: boolean) => void;
+  triageDeckOpen: boolean;
+  setTriageDeckOpen: (v: boolean) => void;
+  aiDrawerOpen: boolean;
+  setAiDrawerOpen: (v: boolean) => void;
+
+  // Data
+  tasks: Task[];
+  tags: Tag[];
+  goals: Goal[];
+  habits: Habit[];
+  notes: Note[];
+  analytics: AnalyticsSummary | null;
+  socialAccounts: SocialAccount[];
+  focusShield: boolean;
+  mcpServers: McpServerConfig[];
+  mcpTools: McpToolInfo[];
+  mcpResources: McpResourceInfo[];
+  mcpPrompts: McpPromptInfo[];
+  mcpLogs: McpLogEntry[];
+  builtinMcp: BuiltInMcpStatus | null;
+  localLlmStatus: LocalLlmStatus | null;
+  localLlmModels: LocalLlmModel[];
+  automations: Automation[];
+  automationRuns: AutomationRun[];
+  automationStatus: AutomationEngineStatus | null;
+  selectedAutomationId: string | null;
+  setSelectedAutomationId: (id: string | null) => void;
+  highlightedNodeId: string | null;
+  setHighlightedNodeId: (id: string | null) => void;
+  pendingElicitation: McpElicitationRequest | null;
+  setPendingElicitation: (req: McpElicitationRequest | null) => void;
+  activeReviewRunId: string | null;
+  setActiveReviewRunId: (runId: string | null) => void;
+  brainStatus: BrainStatus | null;
+  refreshBrainStatus: () => Promise<void>;
+  pendingAiPrompt: string | null;
+  launchAiPrompt: (prompt: string) => void;
+  clearPendingAiPrompt: () => void;
+  settings: AppSettings;
+  toasts: ToastItem[];
+  loading: boolean;
+
+  // Focus Timer (live tick state isolated in FocusTimerContext so 1s ticks never re-render unrelated views)
+  activeFocusTaskId: string | null;
+  startFocusTimer: (opts?: { taskId?: string | null; mode?: FocusTimerState["mode"]; mins?: number }) => void;
+  pauseFocusTimer: () => void;
+  resetFocusTimer: (mode?: FocusTimerState["mode"], mins?: number) => void;
+  completeFocusNow: () => Promise<void>;
+  toggleAmbience: () => void;
+
+  // Actions
+  pushToast: (
+    message: string,
+    tone?: ToastItem["tone"],
+    undoAction?: () => Promise<void> | void,
+    actionLabel?: string
+  ) => void;
+  dismissToast: (id: string) => void;
+  snoozeTask: (task: Task, preset: "plus1h" | "today" | "tomorrow" | "next_week") => Promise<void>;
+  refreshAll: () => Promise<void>;
+  refreshProductivity: () => Promise<void>;
+  refreshSocial: () => Promise<void>;
+  refreshMcp: () => Promise<void>;
+  refreshLocalLlm: () => Promise<void>;
+  refreshAutomations: () => Promise<void>;
+  refreshStudio: (boardIdOverride?: string | null) => Promise<void>;
+  runAutomation: (
+    id: string,
+    payload?: Record<string, unknown>,
+    dryRun?: boolean
+  ) => Promise<AutomationRun | null>;
+
+  createTask: (input: CreateTaskInput) => Promise<Task | null>;
+  quickCapture: (text: string) => Promise<Task | null>;
+  updateTask: (input: UpdateTaskInput) => Promise<Task | null>;
+  toggleTaskDone: (task: Task) => Promise<void>;
+  deleteTask: (task: Task) => Promise<void>;
+  toggleFocusShield: (forced?: boolean) => Promise<void>;
+  createSocialAccount: (input: CreateSocialAccountInput) => Promise<SocialAccount | null>;
+  updateSocialAccount: (input: UpdateSocialAccountInput) => Promise<SocialAccount | null>;
+  deleteSocialAccount: (id: string) => Promise<void>;
+  sleepSocial: (id: string) => Promise<void>;
+  sleepAllSocial: () => Promise<void>;
+  updateSettings: (patch: Partial<Omit<AppSettings, "has_api_key">>) => Promise<void>;
+}
+
+const DEFAULT_SETTINGS: AppSettings = {
+  theme: "dark",
+  accent: "indigo",
+  motion_intensity: "hyper",
+  global_hotkey: "Ctrl+Shift+Space",
+  default_sleep_mins: 15,
+  focus_shield_auto: true,
+  focus_sound_enabled: true,
+  minimize_to_tray: true,
+  reminder_notifications: true,
+  auto_backup_hours: 6,
+  mcp_server_port: 41937,
+  mcp_server_enabled: true,
+  ai_provider: "gemini",
+  ai_model: "gemini-2.5-flash",
+  ai_endpoint: "",
+  has_api_key: false,
+};
+
+const PulseContext = createContext<PulseContextValue | null>(null);
+const TelemetryContext = createContext<SystemMetrics | null>(null);
+const FocusTimerContext = createContext<FocusTimerState | null>(null);
+
+const TelemetryProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const [metrics, setMetrics] = useState<SystemMetrics | null>(null);
+
+  useEffect(() => {
+    let alive = true;
+    const poll = async () => {
+      if (document.visibilityState !== "visible") return;
+      try {
+        const m = await api.getSystemMetrics();
+        if (alive) setMetrics(m);
+      } catch {
+        // ignore transient errors
+      }
+    };
+    void poll();
+    const interval = window.setInterval(() => void poll(), 5000);
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") void poll();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      alive = false;
+      window.clearInterval(interval);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, []);
+
+  return <TelemetryContext.Provider value={metrics}>{children}</TelemetryContext.Provider>;
+};
+
+export const PulseProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const [section, setSectionRaw] = useState<AppSection>("today");
+  const [comboCount, setComboCount] = useState(0);
+  const comboResetRef = useRef<number | null>(null);
+
+  const [activeSocialId, setActiveSocialId] = useState<string | null>(null);
+  const [splitViewMode, setSplitViewMode] = useState<"none" | "tasks" | "notes" | "drafts">("none");
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
+
+  const [storyboards, setStoryboards] = useState<Storyboard[]>([]);
+  const [activeBoardId, setActiveBoardId] = useState<string | null>(null);
+  const [boardCards, setBoardCards] = useState<StoryboardCard[]>([]);
+  const [boardEdges, setBoardEdges] = useState<StoryboardEdge[]>([]);
+  const [clipboardItems, setClipboardItems] = useState<ClipboardItem[]>([]);
+  const [workspacePresets, setWorkspacePresets] = useState<WorkspacePreset[]>([]);
+  const [activePresetId, setActivePresetId] = useState<string | null>(null);
+  const [contentDrafts, setContentDrafts] = useState<ContentDraft[]>([]);
+  const [mcpMacros, setMcpMacros] = useState<McpMacro[]>([]);
+  const [backups, setBackups] = useState<BackupInfo[]>([]);
+
+  const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [addSocialOpen, setAddSocialOpenState] = useState(false);
+  const [socialModalDraft, setSocialModalDraft] = useState<SocialModalDraft | null>(null);
+  const setAddSocialOpen = useCallback((v: boolean) => {
+    setAddSocialOpenState(v);
+    if (!v) setSocialModalDraft(null);
+  }, []);
+  const openAddSocialModal = useCallback(
+    (preset?: { platform?: string; name?: string; url?: string; icon?: string; color?: string }) => {
+      if (preset?.platform) {
+        setSocialModalDraft({
+          mode: "add_to_platform",
+          platform: preset.platform,
+          name: preset.name,
+          url: preset.url,
+          icon: preset.icon,
+          color: preset.color,
+        });
+      } else {
+        setSocialModalDraft({ mode: "create" });
+      }
+      setAddSocialOpenState(true);
+    },
+    []
+  );
+  const openEditSocialModal = useCallback((account: SocialAccount) => {
+    setSocialModalDraft({ mode: "edit", account });
+    setAddSocialOpenState(true);
+  }, []);
+  const [rolloverOpen, setRolloverOpen] = useState(false);
+  const [remindersRadarOpen, setRemindersRadarOpen] = useState(false);
+  const [triageDeckOpen, setTriageDeckOpen] = useState(false);
+  const [aiDrawerOpen, setAiDrawerOpen] = useState(false);
+  const [pinpointedTaskId, setPinpointedTaskId] = useState<string | null>(null);
+  const pinpointTimerRef = useRef<number | null>(null);
+
+  const [tasks, setTasks] = useState<Task[]>([]);
+  const [tags, setTags] = useState<Tag[]>([]);
+  const [goals, setGoals] = useState<Goal[]>([]);
+  const [habits, setHabits] = useState<Habit[]>([]);
+  const [notes, setNotes] = useState<Note[]>([]);
+  const [analytics, setAnalytics] = useState<AnalyticsSummary | null>(null);
+  const [socialAccounts, setSocialAccounts] = useState<SocialAccount[]>([]);
+  const [focusShield, setFocusShieldState] = useState(false);
+  const [mcpServers, setMcpServers] = useState<McpServerConfig[]>([]);
+  const [mcpTools, setMcpTools] = useState<McpToolInfo[]>([]);
+  const [mcpResources, setMcpResources] = useState<McpResourceInfo[]>([]);
+  const [mcpPrompts, setMcpPrompts] = useState<McpPromptInfo[]>([]);
+  const [mcpLogs, setMcpLogs] = useState<McpLogEntry[]>([]);
+  const [builtinMcp, setBuiltinMcp] = useState<BuiltInMcpStatus | null>(null);
+  const [localLlmStatus, setLocalLlmStatus] = useState<LocalLlmStatus | null>(null);
+  const [localLlmModels, setLocalLlmModels] = useState<LocalLlmModel[]>([]);
+  const [automations, setAutomations] = useState<Automation[]>([]);
+  const [automationRuns, setAutomationRuns] = useState<AutomationRun[]>([]);
+  const [automationStatus, setAutomationStatus] = useState<AutomationEngineStatus | null>(null);
+  const [selectedAutomationId, setSelectedAutomationId] = useState<string | null>(null);
+  const [selectedCalendarDate, setSelectedCalendarDate] = useState<string | null>(null);
+  const [highlightedNodeId, setHighlightedNodeId] = useState<string | null>(null);
+  const [pendingElicitation, setPendingElicitation] = useState<McpElicitationRequest | null>(null);
+  const [activeReviewRunId, setActiveReviewRunId] = useState<string | null>(null);
+  const [brainStatus, setBrainStatus] = useState<BrainStatus | null>(null);
+  const [pendingAiPrompt, setPendingAiPrompt] = useState<string | null>(null);
+  const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
+  const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const [loading, setLoading] = useState(true);
+
+  const [timer, setTimer] = useState<FocusTimerState>({
+    running: false,
+    mode: "pomodoro",
+    totalSecs: 25 * 60,
+    remainingSecs: 25 * 60,
+    elapsedSecs: 0,
+    taskId: null,
+    ambienceOn: false,
+  });
+
+  const settingsRef = useRef(settings);
+  settingsRef.current = settings;
+  const activeBoardRef = useRef(activeBoardId);
+  activeBoardRef.current = activeBoardId;
+  const tasksRef = useRef(tasks);
+  tasksRef.current = tasks;
+
+  const pushToast = useCallback(
+    (
+      message: string,
+      tone: ToastItem["tone"] = "info",
+      undoAction?: () => Promise<void> | void,
+      actionLabel?: string
+    ) => {
+      const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      setToasts((prev) => [...prev.slice(-3), { id, message, tone, undoAction, actionLabel }]);
+      window.setTimeout(() => {
+        setToasts((prev) => prev.filter((t) => t.id !== id));
+      }, undoAction ? 6000 : 3400);
+    },
+    []
+  );
+
+  const dismissToast = useCallback((id: string) => {
+    setToasts((prev) => prev.filter((t) => t.id !== id));
+  }, []);
+
+  const setSection = useCallback((next: AppSection) => {
+    setSectionRaw(next);
+    if (next !== "social") {
+      void api.hideAllSocial(true);
+    }
+  }, []);
+
+  const selectSocialAccount = useCallback((id: string) => {
+    setActiveSocialId(id);
+    setSectionRaw("social");
+  }, []);
+
+  const launchAiPrompt = useCallback((prompt: string) => {
+    const clean = prompt.trim();
+    if (!clean) return;
+    setPendingAiPrompt(clean);
+    setSectionRaw("local_ai");
+    void api.hideAllSocial(true);
+  }, []);
+
+  const clearPendingAiPrompt = useCallback(() => {
+    setPendingAiPrompt(null);
+  }, []);
+
+  const refreshProductivity = useCallback(async () => {
+    try {
+      const [t, tg, g, h, n, a] = await Promise.all([
+        api.listTasks(),
+        api.listTags(),
+        api.listGoals(),
+        api.listHabits(),
+        api.listNotes(),
+        api.getAnalytics(),
+      ]);
+      const sanitizedTasks = t.map((item) => {
+        const ns = normalizeDateISO(item.scheduled_date);
+        const nd = normalizeDateISO(item.due_date);
+        return {
+          ...item,
+          scheduled_date: ns ?? nd,
+          due_date: nd ?? ns,
+          time_block_start: item.time_block_start ? formatTimeHHMM(item.time_block_start) || item.time_block_start : null,
+          time_block_end: item.time_block_end ? formatTimeHHMM(item.time_block_end) || item.time_block_end : null,
+        };
+      });
+      setTasks(sanitizedTasks);
+      setTags(tg);
+      setGoals(g);
+      setHabits(h);
+      setNotes(n);
+      setAnalytics(a);
+    } catch (e) {
+      console.error("refreshProductivity failed", e);
+    }
+  }, []);
+
+  const refreshSocial = useCallback(async () => {
+    try {
+      const [accounts, shield] = await Promise.all([
+        api.listSocialAccounts(),
+        api.getFocusShield(),
+      ]);
+      setSocialAccounts(accounts);
+      setFocusShieldState(shield);
+    } catch (e) {
+      console.error("refreshSocial failed", e);
+    }
+  }, []);
+
+  const refreshMcp = useCallback(async () => {
+    try {
+      const [servers, tools, resources, prompts, logs, builtin, macros] = await Promise.all([
+        api.listMcpServers(),
+        api.listMcpTools(),
+        api.listMcpResources(),
+        api.listMcpPrompts(),
+        api.listMcpLogs(),
+        api.getBuiltinMcpStatus(),
+        api.listMcpMacros(),
+      ]);
+      setMcpServers(servers);
+      setMcpTools(tools);
+      setMcpResources(resources);
+      setMcpPrompts(prompts);
+      setMcpLogs(logs);
+      setBuiltinMcp(builtin);
+      setMcpMacros(macros);
+    } catch (e) {
+      console.error("refreshMcp failed", e);
+    }
+  }, []);
+
+  const refreshLocalLlm = useCallback(async () => {
+    try {
+      const [st, models] = await Promise.all([
+        api.getLocalLlmStatus(),
+        api.listLocalLlmModels(),
+      ]);
+      setLocalLlmStatus(st);
+      setLocalLlmModels(models);
+    } catch (e) {
+      console.error("refreshLocalLlm failed", e);
+    }
+  }, []);
+
+  const refreshAutomations = useCallback(async () => {
+    try {
+      const [list, runs, status] = await Promise.all([
+        api.listAutomations(),
+        api.listAutomationRuns(null, 60),
+        api.getAutomationEngineStatus(),
+      ]);
+      setAutomations(list);
+      setAutomationRuns(runs);
+      setAutomationStatus(status);
+    } catch (e) {
+      console.error("refreshAutomations failed", e);
+    }
+  }, []);
+
+  const refreshBrainStatus = useCallback(async () => {
+    try {
+      const st = await api.getBrainStatus();
+      setBrainStatus(st);
+    } catch {
+      // non-fatal during boot
+    }
+  }, []);
+
+  const refreshStudio = useCallback(async (boardIdOverride?: string | null) => {
+    try {
+      const [boards, clips, presets, drafts, bks] = await Promise.all([
+        api.listStoryboards(),
+        api.listClipboardItems(80),
+        api.listWorkspacePresets(),
+        api.listContentDrafts(),
+        api.listBackups(),
+      ]);
+      setStoryboards(boards);
+      setClipboardItems(clips);
+      setWorkspacePresets(presets);
+      setContentDrafts(drafts);
+      setBackups(bks);
+
+      const existingActive =
+        activeBoardRef.current && boards.some((b) => b.id === activeBoardRef.current)
+          ? activeBoardRef.current
+          : null;
+      const targetBoard =
+        boardIdOverride !== undefined
+          ? boardIdOverride
+          : existingActive ?? boards[0]?.id ?? null;
+
+      if (targetBoard) {
+        setActiveBoardId(targetBoard);
+        const [cards, edges] = await Promise.all([
+          api.listStoryboardCards(targetBoard),
+          api.listStoryboardEdges(targetBoard),
+        ]);
+        setBoardCards(cards);
+        setBoardEdges(edges);
+      } else {
+        setActiveBoardId(null);
+        setBoardCards([]);
+        setBoardEdges([]);
+      }
+    } catch (e) {
+      console.error("refreshStudio failed", e);
+    }
+  }, []);
+
+  // Reload cards & connectors whenever activeBoardId changes
+  useEffect(() => {
+    if (!activeBoardId) return;
+    void Promise.all([
+      api.listStoryboardCards(activeBoardId),
+      api.listStoryboardEdges(activeBoardId),
+    ])
+      .then(([cards, edges]) => {
+        setBoardCards(cards);
+        setBoardEdges(edges);
+      })
+      .catch(() => {});
+  }, [activeBoardId]);
+
+  const refreshAll = useCallback(async () => {
+    const failsafe = window.setTimeout(() => setLoading(false), 3500);
+    try {
+      const sRes = await api.getSettings().catch(() => null);
+      if (sRes) setSettings(sRes);
+      await Promise.allSettled([
+        refreshProductivity(),
+        refreshSocial(),
+        refreshMcp(),
+        refreshLocalLlm(),
+        refreshAutomations(),
+        refreshStudio(),
+      ]);
+    } catch (e) {
+      console.error("Initial load error", e);
+    } finally {
+      window.clearTimeout(failsafe);
+      setLoading(false);
+    }
+  }, [refreshAutomations, refreshLocalLlm, refreshMcp, refreshProductivity, refreshSocial, refreshStudio]);
+
+  useEffect(() => {
+    if (section !== "social") {
+      void api.hideAllSocial(true);
+    }
+  }, [section]);
+
+  useEffect(() => {
+    document.documentElement.setAttribute("data-theme", settings.theme);
+    document.documentElement.setAttribute("data-accent", settings.accent);
+    document.documentElement.setAttribute("data-motion", settings.motion_intensity || "hyper");
+  }, [settings.theme, settings.accent, settings.motion_intensity]);
+
+  const hasOverlay =
+    commandPaletteOpen ||
+    settingsOpen ||
+    shortcutsOpen ||
+    addSocialOpen ||
+    rolloverOpen ||
+    remindersRadarOpen ||
+    triageDeckOpen ||
+    aiDrawerOpen ||
+    activeReviewRunId !== null ||
+    selectedTaskId !== null;
+
+  useEffect(() => {
+    if (section === "social") {
+      void api.setSocialOverlayPaused(hasOverlay);
+    }
+  }, [section, hasOverlay]);
+
+  useEffect(() => {
+    void refreshAll();
+
+    const unlisteners: Promise<() => void>[] = [
+      api.onEvent("pulse://quick-capture", () => setCommandPaletteOpen(true)),
+      api.onEvent("pulse://toggle-focus-shield", async () => {
+        const cur = await api.getFocusShield();
+        const next = await api.setFocusShield(!cur);
+        setFocusShieldState(next);
+        pushToast(
+          next ? "Focus Shield engaged — social spaces locked & muted" : "Focus Shield disengaged",
+          next ? "warning" : "info"
+        );
+      }),
+      api.onEvent("pulse://sleep-all-social", async () => {
+        const count = await api.sleepAllSocial();
+        await refreshSocial();
+        pushToast(`Hibernated ${count} social webview(s) — RAM reclaimed`, "success");
+      }),
+      api.onEvent("pulse://social-state-changed", () => void refreshSocial()),
+      api.onEvent<{ account_id: string; url: string }>("pulse://social-url-changed", (ev) => {
+        setSocialAccounts((prev) =>
+          prev.map((a) => (a.id === ev.account_id ? { ...a, current_url: ev.url } : a))
+        );
+      }),
+      api.onEvent<McpLogEntry>("pulse://mcp-log", (entry) => {
+        setMcpLogs((prev) => [...prev.slice(-249), entry]);
+      }),
+      api.onEvent("pulse://mcp-status-changed", () => void refreshMcp()),
+      api.onEvent("pulse://llm-status-changed", () => void refreshLocalLlm()),
+      api.onEvent("pulse://automations-changed", () => void refreshAutomations()),
+      api.onEvent("pulse://automation-run-updated", () => void refreshAutomations()),
+      api.onEvent<{ title: string; body: string }>("pulse://automation-toast", (ev) => {
+        pushToast(`${ev.title}: ${ev.body}`, "success");
+      }),
+      api.onEvent<{ run_id?: string; automation_name: string; prompt: string }>(
+        "pulse://automation-approval-needed",
+        (ev) => {
+          pushToast(`Studio Review ready: ${ev.automation_name}`, "warning");
+          void refreshAutomations().then(() => {
+            if (ev.run_id) {
+              setActiveReviewRunId(ev.run_id);
+            }
+          });
+        }
+      ),
+      api.onEvent("pulse://clipboard-updated", () => {
+        void api.listClipboardItems(80).then(setClipboardItems).catch(() => {});
+      }),
+      api.onEvent("pulse://storyboard-updated", () => void refreshStudio()),
+      api.onEvent<{ domain?: string; source?: string }>("pulse://sync", (ev) => {
+        const dom = ev?.domain || "all";
+        scheduleLiveSync(dom);
+      }),
+      api.onEvent("pulse://action-ledger-updated", () => {
+        scheduleLiveSync("all");
+      }),
+      api.onEvent("pulse://external-data-mutated", () => {
+        scheduleLiveSync("all");
+      }),
+      api.onEvent<McpElicitationRequest>("pulse://mcp-elicitation-request", (req) => {
+        setPendingElicitation(req);
+      }),
+    ];
+
+    let syncTimer: number | null = null;
+    let pendingDomain: "productivity" | "all" = "productivity";
+    function scheduleLiveSync(domain: string) {
+      if (domain === "all" || domain === "studio" || domain === "automations") {
+        pendingDomain = "all";
+      }
+      if (syncTimer !== null) return;
+      syncTimer = window.setTimeout(() => {
+        syncTimer = null;
+        const mode = pendingDomain;
+        pendingDomain = "productivity";
+        void refreshProductivity();
+        void refreshBrainStatus();
+        if (mode === "all") {
+          void refreshStudio();
+          void refreshAutomations();
+          void refreshSocial();
+          void api.getBuiltinMcpStatus().then(setBuiltinMcp).catch(() => {});
+        }
+      }, 65);
+    }
+
+    const onWindowFocus = () => scheduleLiveSync("all");
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") scheduleLiveSync("all");
+    };
+    window.addEventListener("focus", onWindowFocus);
+    document.addEventListener("visibilitychange", onVisibility);
+
+    void refreshBrainStatus();
+
+    return () => {
+      if (syncTimer !== null) window.clearTimeout(syncTimer);
+      window.removeEventListener("focus", onWindowFocus);
+      document.removeEventListener("visibilitychange", onVisibility);
+      unlisteners.forEach((p) => p.then((fn) => fn()).catch(() => {}));
+    };
+  }, [pushToast, refreshAll, refreshAutomations, refreshBrainStatus, refreshLocalLlm, refreshMcp, refreshProductivity, refreshSocial, refreshStudio]);
+
+  const timerRef = useRef(timer);
+  timerRef.current = timer;
+
+  const logCompletedTimer = useCallback(
+    async (snapshot: FocusTimerState) => {
+      const mins = Math.max(1, Math.round(snapshot.elapsedSecs / 60));
+      setFocusAmbience(false);
+      playFocusDoneBell(settingsRef.current.focus_sound_enabled);
+      try {
+        await api.logFocusSession(snapshot.taskId, mins, snapshot.mode, true);
+        await refreshProductivity();
+        pushToast(`Deep work complete — logged ${mins}m`, "success");
+      } catch (e) {
+        pushToast(`Failed logging focus session: ${String(e)}`, "error");
+      }
+    },
+    [pushToast, refreshProductivity]
+  );
+
+  useEffect(() => {
+    if (!timer.running) return;
+    const id = window.setInterval(() => {
+      setTimer((prev) => {
+        if (!prev.running) return prev;
+        if (prev.mode === "flow") {
+          return { ...prev, elapsedSecs: prev.elapsedSecs + 1 };
+        }
+        if (prev.remainingSecs <= 1) {
+          const finished: FocusTimerState = {
+            ...prev,
+            running: false,
+            remainingSecs: 0,
+            elapsedSecs: prev.elapsedSecs + 1,
+            ambienceOn: false,
+          };
+          void logCompletedTimer(finished);
+          return finished;
+        }
+        return {
+          ...prev,
+          remainingSecs: prev.remainingSecs - 1,
+          elapsedSecs: prev.elapsedSecs + 1,
+        };
+      });
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [timer.running, logCompletedTimer]);
+
+  const toggleFocusShield = useCallback(
+    async (forced?: boolean) => {
+      const target = forced !== undefined ? forced : !focusShield;
+      const actual = await api.setFocusShield(target);
+      setFocusShieldState(actual);
+      pushToast(
+        actual
+          ? "Focus Shield ON — social tabs locked & audio muted"
+          : "Focus Shield OFF — social spaces unlocked",
+        actual ? "warning" : "info"
+      );
+    },
+    [focusShield, pushToast]
+  );
+
+  const applyPreset = useCallback(
+    async (preset: WorkspacePreset) => {
+      setActivePresetId(preset.id);
+      if (preset.storyboard_id) {
+        setActiveBoardId(preset.storyboard_id);
+      }
+      setSplitViewMode(preset.split_view_mode);
+      if (preset.target_section === "social" && preset.social_account_id) {
+        const shieldActual = await api.setFocusShield(preset.focus_shield);
+        setFocusShieldState(shieldActual);
+        setActiveSocialId(preset.social_account_id);
+        setSectionRaw("social");
+      } else {
+        // Switch away and hide/clear active social WebView BEFORE updating Focus Shield
+        // so `setFocusShield(false)` can never resurrect a hidden Social WebView over Storyboard!
+        setSectionRaw(preset.target_section);
+        await api.hideAllSocial(true);
+        const shieldActual = await api.setFocusShield(preset.focus_shield);
+        setFocusShieldState(shieldActual);
+      }
+      pushToast(`Switched to "${preset.name}" workspace preset`, "success");
+    },
+    [pushToast]
+  );
+
+  const startFocusTimer = useCallback(
+    (opts?: { taskId?: string | null; mode?: FocusTimerState["mode"]; mins?: number }) => {
+      setTimer((prev) => {
+        const mode = opts?.mode ?? prev.mode;
+        const defaultMins =
+          mode === "pomodoro" ? 25 : mode === "short_break" ? 5 : mode === "long_break" ? 15 : 45;
+        const mins = opts?.mins ?? (opts?.mode ? defaultMins : Math.ceil(prev.totalSecs / 60));
+        const resetClock = opts?.mode !== undefined || opts?.mins !== undefined || prev.remainingSecs <= 0;
+        return {
+          ...prev,
+          running: true,
+          mode,
+          taskId: opts?.taskId !== undefined ? opts.taskId : prev.taskId,
+          totalSecs: resetClock ? mins * 60 : prev.totalSecs,
+          remainingSecs: resetClock ? mins * 60 : prev.remainingSecs,
+          elapsedSecs: resetClock ? 0 : prev.elapsedSecs,
+        };
+      });
+      if (settingsRef.current.focus_shield_auto && (opts?.mode ?? timerRef.current.mode) !== "short_break") {
+        void toggleFocusShield(true);
+      }
+      void api.emitAutomationEvent("focus_timer_started", {
+        mode: opts?.mode ?? timerRef.current.mode,
+        mins: opts?.mins ?? Math.ceil(timerRef.current.totalSecs / 60),
+        task_id: opts?.taskId ?? timerRef.current.taskId,
+      });
+    },
+    [toggleFocusShield]
+  );
+
+  const pauseFocusTimer = useCallback(() => {
+    setTimer((prev) => ({ ...prev, running: false }));
+    setFocusAmbience(false);
+  }, []);
+
+  const resetFocusTimer = useCallback((mode?: FocusTimerState["mode"], mins?: number) => {
+    const m = mode ?? timerRef.current.mode;
+    const dur = mins ?? (m === "pomodoro" ? 25 : m === "short_break" ? 5 : m === "long_break" ? 15 : 45);
+    setFocusAmbience(false);
+    setTimer((prev) => ({
+      ...prev,
+      running: false,
+      mode: m,
+      totalSecs: dur * 60,
+      remainingSecs: dur * 60,
+      elapsedSecs: 0,
+      ambienceOn: false,
+    }));
+  }, []);
+
+  // Live AI Workspace Action Bus: executes timer, Focus Shield, Storyboard & Split-View commands from Local AI
+  useEffect(() => {
+    const unsub = api.onEvent<AiUiActionEvent>("pulse://ai-ui-action", (ev) => {
+      if (ev.type === "focus_control") {
+        if (ev.action === "pause") {
+          pauseFocusTimer();
+          pushToast("AI paused Focus Timer", "info");
+        } else if (ev.action === "reset") {
+          resetFocusTimer(ev.mode, ev.mins);
+          pushToast("AI reset Focus Timer", "info");
+        } else {
+          startFocusTimer({
+            taskId: ev.task_id ?? null,
+            mode: ev.mode ?? "pomodoro",
+            mins: ev.mins ?? 25,
+          });
+          pushToast(`AI started ${ev.mins ?? 25}m ${ev.mode ?? "pomodoro"} focus session`, "success");
+        }
+        if (ev.focus_shield !== undefined && ev.focus_shield !== null) {
+          void toggleFocusShield(ev.focus_shield);
+        }
+        if (ev.ambience !== undefined && ev.ambience !== null) {
+          setFocusAmbience(ev.ambience);
+          setTimer((prev) => ({ ...prev, ambienceOn: Boolean(ev.ambience) }));
+        }
+      } else if (ev.type === "open_storyboard" && ev.board_id) {
+        setActiveBoardId(ev.board_id);
+        void refreshStudio(ev.board_id);
+        pushToast("AI generated a connected Storyboard with Flow Arrows!", "success");
+      } else if (ev.type === "switch_workspace") {
+        void (async () => {
+          if (ev.board_id) setActiveBoardId(ev.board_id);
+          if (ev.split_view) setSplitViewMode(ev.split_view);
+          if (ev.section === "social" && ev.social_account_id) {
+            if (ev.focus_shield !== undefined && ev.focus_shield !== null) {
+              await toggleFocusShield(ev.focus_shield);
+            }
+            selectSocialAccount(ev.social_account_id);
+          } else {
+            if (ev.section) {
+              setSectionRaw(ev.section);
+              await api.hideAllSocial(true);
+            }
+            if (ev.focus_shield !== undefined && ev.focus_shield !== null) {
+              await toggleFocusShield(ev.focus_shield);
+            }
+          }
+          pushToast(`AI switched workspace → ${ev.section ?? "ready"}`, "info");
+        })();
+      }
+    });
+    return () => {
+      void unsub.then((fn) => fn());
+    };
+  }, [
+    pauseFocusTimer,
+    pushToast,
+    refreshStudio,
+    resetFocusTimer,
+    selectSocialAccount,
+    setSection,
+    startFocusTimer,
+    toggleFocusShield,
+  ]);
+
+  // Report live UI telemetry into Rust BrainManager (Layer 1 Manifesto awareness)
+  const activeBoardObj = storyboards.find((b) => b.id === activeBoardId) ?? null;
+  const activeSocialObj = socialAccounts.find((a) => a.id === activeSocialId) ?? null;
+  const activeFocusTaskObj = tasks.find((t) => t.id === timer.taskId) ?? null;
+  useEffect(() => {
+    void api
+      .reportUiContext({
+        active_section: section,
+        active_storyboard_id: activeBoardObj?.id ?? null,
+        active_storyboard_name: activeBoardObj?.name ?? null,
+        active_social_id: activeSocialObj?.id ?? null,
+        active_social_name: activeSocialObj?.name ?? null,
+        active_automation_id: selectedAutomationId,
+        focus_timer_running: timer.running,
+        focus_timer_mode: timer.mode,
+        focus_timer_remaining_secs: timer.remainingSecs,
+        focus_task_title: activeFocusTaskObj?.title ?? null,
+      })
+      .catch(() => {});
+  }, [
+    section,
+    activeBoardObj?.id,
+    activeBoardObj?.name,
+    activeSocialObj?.id,
+    activeSocialObj?.name,
+    selectedAutomationId,
+    timer.running,
+    timer.mode,
+    activeFocusTaskObj?.title,
+  ]);
+
+  // Listen for `pulse:copilot_ui` live UI commands from Local AI & external MCP hosts (`drive_ui`)
+  useEffect(() => {
+    const unsub = api.onEvent<CopilotUiEvent>("pulse:copilot_ui", (ev) => {
+      const p = ev.payload ?? {};
+      switch (ev.command) {
+        case "navigate": {
+          const target = String(p.section ?? p.tab ?? "") as AppSection;
+          const navDate =
+            typeof p.date === "string"
+              ? p.date
+              : typeof p.selected_date === "string"
+                ? p.selected_date
+                : null;
+          if (navDate) {
+            setSelectedCalendarDate(navDate.slice(0, 10));
+          }
+          if (target) {
+            if (target !== "social") {
+              void api.hideAllSocial(true);
+            }
+            setSectionRaw(target);
+          }
+          break;
+        }
+        case "open_automation": {
+          const autoId = String(p.automation_id ?? p.id ?? "");
+          if (autoId) setSelectedAutomationId(autoId);
+          void api.hideAllSocial(true);
+          setSectionRaw("automations");
+          void refreshAutomations();
+          break;
+        }
+        case "highlight_node": {
+          const autoId = String(p.automation_id ?? "");
+          const nodeId = String(p.node_id ?? "");
+          if (autoId) setSelectedAutomationId(autoId);
+          if (nodeId) {
+            setHighlightedNodeId(nodeId);
+            window.setTimeout(() => {
+              setHighlightedNodeId((cur) => (cur === nodeId ? null : cur));
+            }, 6000);
+          }
+          void api.hideAllSocial(true);
+          setSectionRaw("automations");
+          break;
+        }
+        case "open_storyboard": {
+          const boardId = String(p.board_id ?? p.storyboard_id ?? "");
+          if (boardId) {
+            setActiveBoardId(boardId);
+            void refreshStudio(boardId);
+          }
+          void api.hideAllSocial(true);
+          setSectionRaw("storyboard");
+          break;
+        }
+        case "open_social_split": {
+          const split = String(p.split_view ?? "drafts") as "none" | "tasks" | "notes" | "drafts";
+          setSplitViewMode(split);
+          const accId = String(p.social_account_id ?? "");
+          if (accId) {
+            selectSocialAccount(accId);
+          } else if (socialAccounts[0]) {
+            selectSocialAccount(socialAccounts[0].id);
+          }
+          break;
+        }
+        case "pinpoint_task": {
+          const tid = String(p.task_id ?? p.id ?? "");
+          if (tid) {
+            const view = (typeof p.view === "string" ? p.view : "auto") as
+              | "auto"
+              | "month"
+              | "week"
+              | "today"
+              | "inbox";
+            const found = tasksRef.current.find((t) => t.id === tid);
+            const effDate = found?.scheduled_date || found?.due_date || null;
+            if (effDate) setSelectedCalendarDate(effDate.slice(0, 10));
+            const targetSec: AppSection =
+              view !== "auto"
+                ? view
+                : effDate
+                  ? "month"
+                  : found?.horizon === "inbox"
+                    ? "inbox"
+                    : found?.horizon === "week"
+                      ? "week"
+                      : "today";
+            void api.hideAllSocial(true);
+            setSectionRaw(targetSec);
+            setPinpointedTaskId(tid);
+            if (pinpointTimerRef.current) window.clearTimeout(pinpointTimerRef.current);
+            pinpointTimerRef.current = window.setTimeout(() => {
+              setPinpointedTaskId((cur) => (cur === tid ? null : cur));
+            }, 3800);
+            const tryScroll = (attemptsLeft: number) => {
+              const el = document.querySelector(`[data-task-id="${CSS.escape(tid)}"]`);
+              if (el) {
+                el.scrollIntoView({ behavior: "smooth", block: "center" });
+              } else if (attemptsLeft > 0) {
+                window.setTimeout(() => tryScroll(attemptsLeft - 1), 110);
+              }
+            };
+            window.setTimeout(() => tryScroll(5), 90);
+          }
+          break;
+        }
+        case "toggle_focus_shield": {
+          const forced = typeof p.active === "boolean" ? p.active : undefined;
+          void toggleFocusShield(forced);
+          break;
+        }
+      }
+    });
+    return () => {
+      void unsub.then((fn) => fn());
+    };
+  }, [refreshAutomations, refreshStudio, selectSocialAccount, socialAccounts, toggleFocusShield]);
+
+  const openCalendarOnDate = useCallback(
+    (iso?: string | null) => {
+      if (iso && /^\d{4}-\d{2}-\d{2}/.test(iso)) {
+        setSelectedCalendarDate(iso.slice(0, 10));
+      }
+      setSection("month");
+    },
+    [setSection]
+  );
+
+  const pinpointTask = useCallback(
+    (
+      taskOrId: string | Task,
+      opts?: { view?: "auto" | "month" | "week" | "today" | "inbox"; openDrawer?: boolean }
+    ) => {
+      const task =
+        typeof taskOrId === "string"
+          ? tasksRef.current.find((t) => t.id === taskOrId) ?? null
+          : taskOrId;
+      const tid = typeof taskOrId === "string" ? taskOrId : taskOrId.id;
+      const effDate = task?.scheduled_date || task?.due_date || null;
+      const requested = opts?.view ?? "auto";
+
+      let targetSec: AppSection;
+      if (requested !== "auto") {
+        targetSec = requested;
+      } else if (effDate) {
+        targetSec = "month";
+      } else if (task?.horizon === "inbox" || task?.status === "inbox") {
+        targetSec = "inbox";
+      } else if (task?.horizon === "week") {
+        targetSec = "week";
+      } else if (task?.horizon === "backlog") {
+        targetSec = "filters";
+      } else {
+        targetSec = "today";
+      }
+
+      if (effDate) {
+        setSelectedCalendarDate(effDate.slice(0, 10));
+      }
+      setSection(targetSec);
+      if (opts?.openDrawer) {
+        setSelectedTaskId(tid);
+      }
+      setPinpointedTaskId(tid);
+      if (pinpointTimerRef.current) window.clearTimeout(pinpointTimerRef.current);
+      pinpointTimerRef.current = window.setTimeout(() => {
+        setPinpointedTaskId((cur) => (cur === tid ? null : cur));
+      }, 3800);
+
+      const tryScroll = (attemptsLeft: number) => {
+        const el = document.querySelector(`[data-task-id="${CSS.escape(tid)}"]`);
+        if (el) {
+          el.scrollIntoView({ behavior: "smooth", block: "center" });
+        } else if (attemptsLeft > 0) {
+          window.setTimeout(() => tryScroll(attemptsLeft - 1), 110);
+        }
+      };
+      window.setTimeout(() => tryScroll(5), 90);
+    },
+    [setSection]
+  );
+
+  const completeFocusNow = useCallback(async () => {
+    const snap = timerRef.current;
+    setTimer((prev) => ({ ...prev, running: false, ambienceOn: false }));
+    if (snap.elapsedSecs >= 30) {
+      await logCompletedTimer(snap);
+    } else {
+      setFocusAmbience(false);
+      pushToast("Focus session under 30s — not logged", "info");
+    }
+    resetFocusTimer(snap.mode);
+  }, [logCompletedTimer, pushToast, resetFocusTimer]);
+
+  const toggleAmbience = useCallback(() => {
+    setTimer((prev) => {
+      const next = !prev.ambienceOn;
+      setFocusAmbience(next);
+      return { ...prev, ambienceOn: next };
+    });
+  }, []);
+
+  const createTask = useCallback(
+    async (input: CreateTaskInput) => {
+      try {
+        const created = await api.createTask(input);
+        await refreshProductivity();
+        pushToast(`Added "${created.title}"`, "success");
+        return created;
+      } catch (e) {
+        pushToast(`Failed creating task: ${String(e)}`, "error");
+        return null;
+      }
+    },
+    [pushToast, refreshProductivity]
+  );
+
+  const quickCapture = useCallback(
+    async (text: string) => {
+      if (!text.trim()) return null;
+      try {
+        const created = await api.quickCaptureCreate(text.trim());
+        await refreshProductivity();
+        const eff = created.scheduled_date || created.due_date;
+        const hhmm = formatTimeHHMM(created.time_block_start);
+        const dest = eff
+          ? `${formatShortDate(eff)}${hhmm ? ` · ${hhmm}` : ""}`
+          : created.horizon;
+        pushToast(
+          `Captured "${created.title}" → ${dest}`,
+          "success",
+          () => pinpointTask(created, { view: eff ? "month" : "auto" }),
+          "Pinpoint"
+        );
+        return created;
+      } catch (e) {
+        pushToast(`Capture failed: ${String(e)}`, "error");
+        return null;
+      }
+    },
+    [pinpointTask, pushToast, refreshProductivity]
+  );
+
+  const updateTask = useCallback(
+    async (input: UpdateTaskInput) => {
+      try {
+        const updated = await api.updateTask(input);
+        setTasks((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
+        void refreshProductivity();
+        return updated;
+      } catch (e) {
+        pushToast(`Update failed: ${String(e)}`, "error");
+        return null;
+      }
+    },
+    [pushToast, refreshProductivity]
+  );
+
+  const snoozeTask = useCallback(
+    async (task: Task, preset: "plus1h" | "today" | "tomorrow" | "next_week") => {
+      const prev = {
+        horizon: task.horizon,
+        scheduled_date: task.scheduled_date,
+        due_date: task.due_date,
+        time_block_start: task.time_block_start,
+        time_block_end: task.time_block_end,
+        status: task.status,
+      };
+      const today = todayISO();
+      let nextDate = task.scheduled_date || task.due_date || today;
+      let nextStart = task.time_block_start;
+      let nextEnd = task.time_block_end;
+      let label = "";
+
+      if (preset === "plus1h") {
+        nextDate = task.scheduled_date || task.due_date || today;
+        if (nextDate < today) nextDate = today;
+        const dur = task.effort_mins || 30;
+        nextStart = shiftTimeHHMM(task.time_block_start, 60);
+        nextEnd = shiftTimeHHMM(nextStart, dur);
+        label = `${formatShortDate(nextDate)} · ${nextStart}`;
+      } else if (preset === "today") {
+        nextDate = today;
+        label = "Today";
+      } else if (preset === "tomorrow") {
+        nextDate = addDaysISO(new Date(), 1);
+        label = `Tomorrow (${nextDate})`;
+      } else {
+        nextDate = addDaysISO(new Date(), 7);
+        label = `Next week (${formatShortDate(nextDate)})`;
+      }
+
+      const nextHorizon = horizonForDateISO(nextDate);
+      const updated = await updateTask({
+        id: task.id,
+        horizon: nextHorizon,
+        status: task.status === "inbox" ? "todo" : task.status,
+        scheduled_date: nextDate,
+        due_date: nextDate,
+        time_block_start: nextStart,
+        time_block_end: nextEnd,
+      });
+      if (updated) {
+        pushToast(
+          `Moved "${task.title}" → ${label}`,
+          "info",
+          async () => {
+            await updateTask({
+              id: task.id,
+              horizon: prev.horizon,
+              status: prev.status,
+              scheduled_date: prev.scheduled_date,
+              due_date: prev.due_date,
+              time_block_start: prev.time_block_start,
+              time_block_end: prev.time_block_end,
+            });
+          },
+          "Undo"
+        );
+      }
+    },
+    [pushToast, updateTask]
+  );
+
+  const toggleTaskDone = useCallback(
+    async (task: Task) => {
+      const prevStatus = task.status;
+      const nextStatus = task.status === "done" ? "todo" : "done";
+      setTasks((prev) =>
+        prev.map((t) => (t.id === task.id ? { ...t, status: nextStatus } : t))
+      );
+      if (nextStatus === "done") {
+        let nextCombo = 1;
+        setComboCount((c) => {
+          nextCombo = c + 1;
+          return nextCombo;
+        });
+        if (comboResetRef.current) window.clearTimeout(comboResetRef.current);
+        comboResetRef.current = window.setTimeout(() => setComboCount(0), 60_000);
+        playCompletionChime(settingsRef.current.focus_sound_enabled, nextCombo);
+      }
+      try {
+        await api.updateTask({ id: task.id, status: nextStatus });
+        await refreshProductivity();
+        if (nextStatus === "done") {
+          pushToast(
+            task.recurrence_rule
+              ? `Completed "${task.title}" (next ${task.recurrence_rule} scheduled)`
+              : `Completed "${task.title}"`,
+            "success",
+            async () => {
+              await api.updateTask({ id: task.id, status: prevStatus });
+              await refreshProductivity();
+            }
+          );
+        }
+      } catch (e) {
+        await refreshProductivity();
+        pushToast(`Failed updating task: ${String(e)}`, "error");
+      }
+    },
+    [pushToast, refreshProductivity]
+  );
+
+  const deleteTask = useCallback(
+    async (task: Task) => {
+      setTasks((prev) => prev.filter((t) => t.id !== task.id));
+      if (selectedTaskId === task.id) setSelectedTaskId(null);
+      try {
+        await api.deleteTask(task.id);
+        await refreshProductivity();
+        pushToast(`Deleted "${task.title}"`, "info", async () => {
+          await api.createTask({
+            title: task.title,
+            notes_md: task.notes_md,
+            status: task.status,
+            horizon: task.horizon,
+            priority: task.priority,
+            due_date: task.due_date,
+            scheduled_date: task.scheduled_date,
+            time_block_start: task.time_block_start,
+            time_block_end: task.time_block_end,
+            effort_mins: task.effort_mins,
+            recurrence_rule: task.recurrence_rule,
+            goal_id: task.goal_id,
+            social_account_id: task.social_account_id,
+            tag_names: task.tags.map((t) => t.name),
+          });
+          await refreshProductivity();
+        });
+      } catch (e) {
+        await refreshProductivity();
+        pushToast(`Delete failed: ${String(e)}`, "error");
+      }
+    },
+    [pushToast, refreshProductivity, selectedTaskId]
+  );
+
+  const createSocialAccount = useCallback(
+    async (input: CreateSocialAccountInput) => {
+      try {
+        const created = await api.createSocialAccount(input);
+        await refreshSocial();
+        pushToast(`Added "${created.name}" with isolated session profile`, "success");
+        return created;
+      } catch (e) {
+        pushToast(`Failed adding social app: ${String(e)}`, "error");
+        return null;
+      }
+    },
+    [pushToast, refreshSocial]
+  );
+
+  const updateSocialAccount = useCallback(
+    async (input: UpdateSocialAccountInput) => {
+      try {
+        const updated = await api.updateSocialAccount(input);
+        await refreshSocial();
+        pushToast(`Updated "${updated.name}" profile`, "success");
+        return updated;
+      } catch (e) {
+        pushToast(`Failed updating social account: ${String(e)}`, "error");
+        return null;
+      }
+    },
+    [pushToast, refreshSocial]
+  );
+
+  const deleteSocialAccount = useCallback(
+    async (id: string) => {
+      try {
+        const target = socialAccounts.find((a) => a.id === id);
+        const sibling = target
+          ? socialAccounts.find(
+              (a) => a.id !== id && a.platform.toLowerCase() === target.platform.toLowerCase()
+            )
+          : null;
+        await api.deleteSocialAccount(id);
+        if (activeSocialId === id) {
+          if (sibling) {
+            setActiveSocialId(sibling.id);
+          } else {
+            setActiveSocialId(null);
+            setSection("today");
+          }
+        }
+        await refreshSocial();
+        pushToast("Removed social account and cleaned its isolated profile", "info");
+      } catch (e) {
+        pushToast(`Failed removing workspace: ${String(e)}`, "error");
+      }
+    },
+    [activeSocialId, pushToast, refreshSocial, setSection, socialAccounts]
+  );
+
+  const sleepSocial = useCallback(
+    async (id: string) => {
+      await api.sleepSocialAccount(id);
+      await refreshSocial();
+      pushToast("WebView hibernated — RAM released (session preserved on disk)", "success");
+    },
+    [pushToast, refreshSocial]
+  );
+
+  const sleepAllSocial = useCallback(async () => {
+    const count = await api.sleepAllSocial();
+    await refreshSocial();
+    pushToast(`Hibernated ${count} social webview(s)`, "success");
+  }, [pushToast, refreshSocial]);
+
+  const runAutomation = useCallback(
+    async (id: string, payload?: Record<string, unknown>, dryRun = false) => {
+      try {
+        const res = await api.runAutomation(id, payload, dryRun);
+        await refreshAutomations();
+        if (!dryRun) {
+          void refreshProductivity();
+          void refreshStudio();
+        }
+        if (res.status === "waiting_approval") {
+          pushToast("Workflow paused at Approval Gate — review in Automations", "warning");
+        } else if (res.status === "failed") {
+          pushToast(`Automation failed: ${res.error_message ?? "Unknown error"}`, "error");
+        } else if (dryRun) {
+          pushToast(`Dry-run complete (${res.steps_log.length} steps, ${res.duration_ms}ms)`, "info");
+        } else {
+          pushToast(`Automation succeeded (${res.duration_ms}ms)`, "success");
+        }
+        return res;
+      } catch (e) {
+        pushToast(`Automation error: ${String(e)}`, "error");
+        return null;
+      }
+    },
+    [pushToast, refreshAutomations, refreshProductivity, refreshStudio]
+  );
+
+  const updateSettings = useCallback(
+    async (patch: Partial<Omit<AppSettings, "has_api_key">>) => {
+      try {
+        const next = await api.updateSettings(patch);
+        setSettings(next);
+        if (patch.mcp_server_enabled !== undefined || patch.mcp_server_port !== undefined) {
+          void api.getBuiltinMcpStatus().then(setBuiltinMcp).catch(() => {});
+        }
+      } catch (e) {
+        pushToast(`Settings error: ${String(e)}`, "error");
+      }
+    },
+    [pushToast]
+  );
+
+  const activeFocusTaskId = timer.running ? timer.taskId : null;
+
+  const value = useMemo<PulseContextValue>(
+    () => ({
+      section,
+      setSection,
+      comboCount,
+      activeSocialId,
+      selectSocialAccount,
+      splitViewMode,
+      setSplitViewMode,
+      sidebarCollapsed,
+      setSidebarCollapsed,
+      selectedTaskId,
+      setSelectedTaskId,
+      pinpointedTaskId,
+      pinpointTask,
+      selectedCalendarDate,
+      setSelectedCalendarDate,
+      openCalendarOnDate,
+      storyboards,
+      activeBoardId,
+      setActiveBoardId,
+      boardCards,
+      boardEdges,
+      clipboardItems,
+      workspacePresets,
+      activePresetId,
+      contentDrafts,
+      mcpMacros,
+      backups,
+      applyPreset,
+      commandPaletteOpen,
+      setCommandPaletteOpen,
+      settingsOpen,
+      setSettingsOpen,
+      shortcutsOpen,
+      setShortcutsOpen,
+      addSocialOpen,
+      setAddSocialOpen,
+      socialModalDraft,
+      openAddSocialModal,
+      openEditSocialModal,
+      rolloverOpen,
+      setRolloverOpen,
+      remindersRadarOpen,
+      setRemindersRadarOpen,
+      triageDeckOpen,
+      setTriageDeckOpen,
+      aiDrawerOpen,
+      setAiDrawerOpen,
+      tasks,
+      tags,
+      goals,
+      habits,
+      notes,
+      analytics,
+      socialAccounts,
+      focusShield,
+      mcpServers,
+      mcpTools,
+      mcpResources,
+      mcpPrompts,
+      mcpLogs,
+      builtinMcp,
+      localLlmStatus,
+      localLlmModels,
+      automations,
+      automationRuns,
+      automationStatus,
+      selectedAutomationId,
+      setSelectedAutomationId,
+      highlightedNodeId,
+      setHighlightedNodeId,
+      pendingElicitation,
+      setPendingElicitation,
+      activeReviewRunId,
+      setActiveReviewRunId,
+      brainStatus,
+      refreshBrainStatus,
+      pendingAiPrompt,
+      launchAiPrompt,
+      clearPendingAiPrompt,
+      settings,
+      toasts,
+      loading,
+      activeFocusTaskId,
+      startFocusTimer,
+      pauseFocusTimer,
+      resetFocusTimer,
+      completeFocusNow,
+      toggleAmbience,
+      pushToast,
+      dismissToast,
+      snoozeTask,
+      refreshAll,
+      refreshProductivity,
+      refreshSocial,
+      refreshMcp,
+      refreshLocalLlm,
+      refreshAutomations,
+      refreshStudio,
+      runAutomation,
+      createTask,
+      quickCapture,
+      updateTask,
+      toggleTaskDone,
+      deleteTask,
+      toggleFocusShield,
+      createSocialAccount,
+      updateSocialAccount,
+      deleteSocialAccount,
+      sleepSocial,
+      sleepAllSocial,
+      updateSettings,
+    }),
+    [
+      section,
+      setSection,
+      comboCount,
+      activeSocialId,
+      selectSocialAccount,
+      splitViewMode,
+      sidebarCollapsed,
+      selectedTaskId,
+      pinpointedTaskId,
+      pinpointTask,
+      selectedCalendarDate,
+      openCalendarOnDate,
+      storyboards,
+      activeBoardId,
+      boardCards,
+      boardEdges,
+      clipboardItems,
+      workspacePresets,
+      activePresetId,
+      contentDrafts,
+      mcpMacros,
+      backups,
+      applyPreset,
+      commandPaletteOpen,
+      settingsOpen,
+      shortcutsOpen,
+      addSocialOpen,
+      setAddSocialOpen,
+      socialModalDraft,
+      openAddSocialModal,
+      openEditSocialModal,
+      rolloverOpen,
+      remindersRadarOpen,
+      triageDeckOpen,
+      aiDrawerOpen,
+      tasks,
+      tags,
+      goals,
+      habits,
+      notes,
+      analytics,
+      socialAccounts,
+      focusShield,
+      mcpServers,
+      mcpTools,
+      mcpResources,
+      mcpPrompts,
+      mcpLogs,
+      builtinMcp,
+      localLlmStatus,
+      localLlmModels,
+      automations,
+      automationRuns,
+      automationStatus,
+      selectedAutomationId,
+      highlightedNodeId,
+      pendingElicitation,
+      activeReviewRunId,
+      brainStatus,
+      refreshBrainStatus,
+      pendingAiPrompt,
+      launchAiPrompt,
+      clearPendingAiPrompt,
+      settings,
+      toasts,
+      loading,
+      activeFocusTaskId,
+      startFocusTimer,
+      pauseFocusTimer,
+      resetFocusTimer,
+      completeFocusNow,
+      toggleAmbience,
+      pushToast,
+      dismissToast,
+      snoozeTask,
+      refreshAll,
+      refreshProductivity,
+      refreshSocial,
+      refreshMcp,
+      refreshLocalLlm,
+      refreshAutomations,
+      refreshStudio,
+      runAutomation,
+      createTask,
+      quickCapture,
+      updateTask,
+      toggleTaskDone,
+      deleteTask,
+      toggleFocusShield,
+      createSocialAccount,
+      updateSocialAccount,
+      deleteSocialAccount,
+      sleepSocial,
+      sleepAllSocial,
+      updateSettings,
+    ]
+  );
+
+  return (
+    <PulseContext.Provider value={value}>
+      <FocusTimerContext.Provider value={timer}>
+        <TelemetryProvider>{children}</TelemetryProvider>
+      </FocusTimerContext.Provider>
+    </PulseContext.Provider>
+  );
+};
+
+export function usePulse() {
+  const ctx = useContext(PulseContext);
+  if (!ctx) throw new Error("usePulse must be used within PulseProvider");
+  return ctx;
+}
+
+export function useTelemetry(): SystemMetrics | null {
+  return useContext(TelemetryContext);
+}
+
+export function useFocusTimer(): FocusTimerState {
+  const ctx = useContext(FocusTimerContext);
+  if (!ctx) throw new Error("useFocusTimer must be used within PulseProvider");
+  return ctx;
+}

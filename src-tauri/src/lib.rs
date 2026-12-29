@@ -1,0 +1,370 @@
+pub mod automations;
+pub mod brain;
+pub mod commands;
+pub mod db;
+pub mod llm;
+pub mod mcp;
+pub mod models;
+pub mod nlp;
+pub mod social;
+pub mod system;
+pub mod vault;
+pub mod video;
+pub mod windows;
+
+use automations::AutomationManager;
+use brain::BrainManager;
+use commands::AppState;
+use db::Database;
+use llm::LocalLlmManager;
+use mcp::McpManager;
+use social::SocialManager;
+use std::path::PathBuf;
+use std::sync::Arc;
+use system::{setup_tray, sync_all_global_hotkeys, TelemetryState};
+use tauri::webview::WebviewBuilder;
+use tauri::window::WindowBuilder;
+use tauri::{LogicalPosition, LogicalSize, Manager, WebviewUrl};
+use vault::{spawn_background_automations, spawn_clipboard_watcher, AssetVault};
+
+pub fn default_db_path_headless() -> PathBuf {
+    #[cfg(windows)]
+    let base = std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."));
+    #[cfg(not(windows))]
+    let base = std::env::var_os("HOME")
+        .map(|h| PathBuf::from(h).join(".local/share"))
+        .unwrap_or_else(|| PathBuf::from("."));
+    base.join("com.pulse.command").join("pulse.db")
+}
+
+pub fn run_headless_mcp_stdio() {
+    let db_path = default_db_path_headless();
+    let db = match Database::open(&db_path) {
+        Ok(d) => d,
+        Err(e) => {
+            eprintln!("Pulse MCP stdio DB open error: {e}");
+            std::process::exit(1);
+        }
+    };
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("Failed building Tokio runtime");
+    if let Err(e) = rt.block_on(mcp::server::run_stdio_server(db)) {
+        eprintln!("Pulse MCP stdio server error: {e}");
+        std::process::exit(1);
+    }
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+        .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_opener::init())
+        .setup(|app| {
+            let data_dir = app
+                .path()
+                .app_local_data_dir()
+                .expect("Failed resolving app_local_data_dir");
+            let db_path = data_dir.join("pulse.db");
+            let db = Database::open(&db_path).expect("Failed initializing SQLite WAL database");
+            let asset_vault =
+                AssetVault::init(&data_dir).expect("Failed initializing Rust Asset Vault");
+
+            let social = SocialManager::new();
+            let mcp_mgr = McpManager::new();
+            let llm_mgr =
+                LocalLlmManager::init(&data_dir).expect("Failed initializing Local LLM Engine");
+            let automations_mgr = AutomationManager::new(
+                db.clone(),
+                social.clone(),
+                mcp_mgr.clone(),
+                llm_mgr.clone(),
+                asset_vault.clone(),
+            );
+            let telemetry = Arc::new(TelemetryState::new());
+            let brain_mgr = BrainManager::new(
+                db.clone(),
+                social.clone(),
+                mcp_mgr.clone(),
+                llm_mgr.clone(),
+                automations_mgr.clone(),
+                telemetry.clone(),
+            );
+
+            let init_w = 1480.0;
+            let init_h = 920.0;
+            let window = WindowBuilder::new(app, "main")
+                .title("Pulse — Social & Productivity Command OS")
+                .inner_size(init_w, init_h)
+                .min_inner_size(1024.0, 660.0)
+                .decorations(false)
+                .center()
+                .build()?;
+
+            let _main_wv = window.add_child(
+                WebviewBuilder::new("main", WebviewUrl::App("index.html".into())).auto_resize(),
+                LogicalPosition::new(0.0, 0.0),
+                LogicalSize::new(init_w, init_h),
+            )?;
+
+            let handle = app.handle().clone();
+            let _ = setup_tray(&handle);
+
+            let settings = db.get_app_settings(false).ok();
+            let hotkey = settings
+                .as_ref()
+                .map(|s| s.global_hotkey.clone())
+                .unwrap_or_else(|| "Ctrl+Shift+Space".to_string());
+            sync_all_global_hotkeys(&handle, &hotkey, &db, &automations_mgr);
+
+            // Background Rust Daemons: Social RAM Hibernation, Native Clipboard History Watcher,
+            // Auto-Backups + Scheduled Task OS Reminders, and Native Automations Engine!
+            social.spawn_hibernation_reaper(handle.clone(), db.clone());
+            spawn_clipboard_watcher(
+                handle.clone(),
+                db.clone(),
+                asset_vault.clone(),
+                automations_mgr.clone(),
+            );
+            spawn_background_automations(handle.clone(), db.clone(), asset_vault.clone());
+
+            // Start Built-in Pulse MCP + Webhook + Range Media Streaming HTTP Server, Automations & Cognitive Brain
+            let mcp_boot = mcp_mgr.clone();
+            let auto_boot = automations_mgr.clone();
+            let brain_boot = brain_mgr.clone();
+            let db_boot = db.clone();
+            let handle_boot = handle.clone();
+            let mcp_enabled = settings.as_ref().map(|s| s.mcp_server_enabled).unwrap_or(true);
+            let mcp_port = settings.as_ref().map(|s| s.mcp_server_port).unwrap_or(41937);
+
+            tauri::async_runtime::spawn(async move {
+                mcp_boot.attach_app(handle_boot.clone()).await;
+                mcp_boot.attach_automations(auto_boot.clone()).await;
+                mcp_boot.attach_brain(brain_boot.clone()).await;
+                auto_boot.attach_and_start(handle_boot).await;
+                brain_boot.spawn_event_collector();
+                let brain_indexer = brain_boot.clone();
+                tauri::async_runtime::spawn(async move {
+                    let _ = brain_indexer.reindex_all_memories().await;
+                });
+                if mcp_enabled {
+                    let _ = mcp_boot.start_builtin_http_server(db_boot, mcp_port).await;
+                }
+            });
+
+            app.manage(AppState {
+                db,
+                social,
+                mcp: mcp_mgr,
+                llm: llm_mgr,
+                automations: automations_mgr,
+                brain: brain_mgr,
+                telemetry,
+                vault: asset_vault,
+            });
+
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            // Productivity
+            commands::list_tasks,
+            commands::create_task,
+            commands::quick_capture_parse,
+            commands::quick_capture_create,
+            commands::update_task,
+            commands::delete_task,
+            commands::add_subtask,
+            commands::toggle_subtask,
+            commands::delete_subtask,
+            commands::list_tags,
+            commands::rollover_tasks,
+            commands::log_focus_session,
+            // Goals, Habits, Notes, Search, Analytics
+            commands::list_goals,
+            commands::create_goal,
+            commands::update_goal,
+            commands::delete_goal,
+            commands::list_habits,
+            commands::create_habit,
+            commands::toggle_habit_date,
+            commands::delete_habit,
+            commands::list_notes,
+            commands::create_note,
+            commands::update_note,
+            commands::delete_note,
+            commands::global_search,
+            commands::get_analytics,
+            // Social Hub + Upgrades
+            commands::list_social_accounts,
+            commands::create_social_account,
+            commands::update_social_account,
+            commands::delete_social_account,
+            commands::activate_social,
+            commands::sync_social_bounds,
+            commands::hide_all_social,
+            commands::set_social_overlay_paused,
+            commands::social_nav_action,
+            commands::set_social_muted,
+            commands::set_social_sleep_mins,
+            commands::sleep_social_account,
+            commands::sleep_all_social,
+            commands::clear_social_session,
+            commands::set_focus_shield,
+            commands::get_focus_shield,
+            commands::set_social_feed_blocker,
+            commands::set_social_zoom,
+            commands::set_social_ua_mode,
+            commands::capture_social_frame,
+            // Storyboards, Asset Vault & PureRef Pop-Outs
+            commands::list_storyboards,
+            commands::create_storyboard,
+            commands::delete_storyboard,
+            commands::list_storyboard_cards,
+            commands::get_storyboard_card,
+            commands::create_storyboard_card,
+            commands::update_storyboard_card,
+            commands::delete_storyboard_card,
+            commands::reorder_storyboard_sequence,
+            commands::list_storyboard_edges,
+            commands::create_storyboard_edge,
+            commands::update_storyboard_edge,
+            commands::delete_storyboard_edge,
+            commands::auto_connect_storyboard_sequence,
+            commands::sync_storyboard_to_tasks,
+            commands::ingest_asset_bytes,
+            commands::ingest_asset_path,
+            commands::get_video_engine_status,
+            commands::analyze_video_asset,
+            commands::list_video_analyses,
+            commands::get_video_analysis,
+            commands::spawn_video_beats_to_board,
+            commands::run_storyboard_pipeline,
+            commands::trigger_video_automation,
+            commands::ingest_clipboard_image_to_board,
+            commands::list_assets,
+            // Clipboard, Presets, Drafts, MCP Macros
+            commands::list_clipboard_items,
+            commands::toggle_clipboard_pin,
+            commands::delete_clipboard_item,
+            commands::clear_unpinned_clipboard,
+            commands::copy_text_to_clipboard,
+            commands::list_workspace_presets,
+            commands::upsert_workspace_preset,
+            commands::delete_workspace_preset,
+            commands::list_content_drafts,
+            commands::upsert_content_draft,
+            commands::delete_content_draft,
+            commands::list_mcp_macros,
+            commands::upsert_mcp_macro,
+            commands::delete_mcp_macro,
+            commands::run_mcp_macro,
+            // MCP Engine & AI
+            commands::list_mcp_servers,
+            commands::upsert_mcp_server,
+            commands::delete_mcp_server,
+            commands::import_mcp_json,
+            commands::connect_mcp_server,
+            commands::disconnect_mcp_server,
+            commands::list_mcp_tools,
+            commands::list_mcp_resources,
+            commands::list_mcp_prompts,
+            commands::call_mcp_tool,
+            commands::read_mcp_resource,
+            commands::get_mcp_prompt,
+            commands::list_mcp_logs,
+            commands::clear_mcp_logs,
+            commands::get_builtin_mcp_status,
+            commands::toggle_builtin_mcp_server,
+            commands::ai_chat,
+            commands::ai_chat_stream,
+            commands::stop_ai_stream,
+            // Local GPU LLM Engine (8GB VRAM Optimized)
+            commands::get_local_llm_status,
+            commands::get_ai_pc_telemetry,
+            commands::restart_local_llm_model,
+            commands::list_local_llm_models,
+            commands::update_local_llm_config,
+            commands::install_local_llm_engine,
+            commands::download_local_llm_model,
+            commands::download_hf_gguf,
+            commands::cancel_local_llm_download,
+            commands::delete_local_llm_model,
+            commands::import_local_gguf_file,
+            commands::start_local_llm_model,
+            commands::boost_local_llm_vram,
+            commands::stop_local_llm_model,
+            commands::search_hf_gguf_models,
+            commands::list_hf_repo_ggufs,
+            commands::list_ai_sessions,
+            commands::save_ai_session,
+            commands::delete_ai_session,
+            commands::get_live_ai_context_preview,
+            // Native Rust Automations Engine
+            commands::list_automations,
+            commands::upsert_automation,
+            commands::set_automation_enabled,
+            commands::set_automation_strict_local,
+            commands::set_gpu_idle_unload_mins,
+            commands::delete_automation,
+            commands::run_automation,
+            commands::list_automation_runs,
+            commands::clear_automation_runs,
+            commands::resolve_automation_approval,
+            commands::get_automation_engine_status,
+            commands::emit_automation_event,
+            // Pulse OS Cognitive Brain, Semantic Memory & Co-Pilot
+            commands::report_ui_context,
+            commands::get_brain_status,
+            commands::get_brain_manifesto,
+            commands::get_spatial_world_map,
+            commands::list_action_ledger,
+            commands::clear_action_ledger,
+            commands::list_recent_events,
+            commands::search_semantic_memory,
+            commands::reindex_semantic_memory,
+            commands::copilot_build_automation,
+            commands::apply_automation_spec,
+            commands::resolve_mcp_elicitation,
+            // Floating Windows, Backups, Vault Secrets & System
+            commands::toggle_quick_capture_bar,
+            commands::hide_quick_capture_bar,
+            commands::open_popout_card,
+            commands::set_popout_opacity,
+            commands::set_popout_click_through,
+            commands::restore_all_popouts_clickable,
+            commands::set_popout_always_on_top,
+            commands::close_named_window,
+            commands::start_dragging_named_window,
+            commands::create_backup_now,
+            commands::list_backups,
+            commands::export_workspace_zip,
+            commands::export_workspace_markdown,
+            commands::save_named_secret,
+            commands::list_named_secrets,
+            commands::get_named_secret,
+            commands::emit_main_refresh,
+            commands::get_settings,
+            commands::update_settings,
+            commands::save_api_key,
+            commands::get_configured_ai_providers,
+            commands::test_ai_provider_connection,
+            commands::get_system_metrics,
+            commands::window_minimize,
+            commands::window_toggle_maximize,
+            commands::window_close,
+            commands::window_start_dragging,
+        ])
+        .build(tauri::generate_context!())
+        .expect("error while building Pulse")
+        .run(|app_handle, event| {
+            if let tauri::RunEvent::Exit = event {
+                if let Some(state) = app_handle.try_state::<AppState>() {
+                    state.llm.stop_server();
+                }
+            }
+        });
+}

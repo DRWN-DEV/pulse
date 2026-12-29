@@ -1,0 +1,1 @@
+# Bundled runtime media binaries (ffmpeg.exe / ffprobe.exe) are staged here at installer build time via scripts/stage-ffmpeg.ps1

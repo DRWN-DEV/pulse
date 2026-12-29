@@ -1,0 +1,1124 @@
+import React, { useEffect, useMemo, useState } from "react";
+import { AnimatePresence, motion } from "motion/react";
+import {
+  BarChart3,
+  Bot,
+  Brain,
+  Calendar,
+  CalendarDays,
+  ChevronDown,
+  ChevronRight,
+  Clapperboard,
+  ClipboardList,
+  Compass,
+  Cpu,
+  FilePenLine,
+  FileText,
+  Filter,
+  Globe,
+  Inbox,
+  Keyboard,
+  Layers,
+  Moon,
+  MoonStar,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Pencil,
+  Plus,
+  RotateCcw,
+  Settings,
+  Shield,
+  Sparkles,
+  Sun,
+  Target,
+  VolumeX,
+  Workflow,
+  Zap,
+} from "lucide-react";
+import { CHAMBERS, chamberForSection, getChamberMeta, type PulseChamber } from "../../lib/chambers";
+import { addDaysISO, isOverdue, normalizeDateISO, todayISO } from "../../lib/dates";
+import { springs } from "../../lib/motion";
+import { usePulse } from "../../store/PulseContext";
+import type { AppSection, SocialAccount } from "../../types";
+
+const PLATFORM_BADGES: Record<string, string> = {
+  tiktok: "TT",
+  x: "X",
+  instagram: "IG",
+  youtube: "YT",
+  facebook: "FB",
+  telegram: "TG",
+  threads: "@",
+  linkedin: "in",
+  reddit: "RD",
+  discord: "DC",
+};
+
+const PLATFORM_NAMES: Record<string, string> = {
+  tiktok: "TikTok",
+  x: "X / Twitter",
+  instagram: "Instagram",
+  youtube: "YouTube",
+  facebook: "Facebook",
+  telegram: "Telegram",
+  threads: "Threads",
+  linkedin: "LinkedIn",
+  reddit: "Reddit",
+  discord: "Discord",
+};
+
+const CHAMBER_ICONS: Record<PulseChamber, React.ReactNode> = {
+  plan: <Compass className="w-[18px] h-[18px]" />,
+  studio: <Clapperboard className="w-[18px] h-[18px]" />,
+  social: <Globe className="w-[18px] h-[18px]" />,
+  neural: <Brain className="w-[18px] h-[18px]" />,
+};
+
+interface NavEntry {
+  id: AppSection;
+  label: string;
+  icon: React.ReactNode;
+  badge?: number | string;
+  badgeTone?: "default" | "danger" | "emerald" | "amber";
+  kbd?: string;
+}
+
+export const LeftRail: React.FC = () => {
+  const {
+    section,
+    setSection,
+    activeSocialId,
+    selectSocialAccount,
+    activeBoardId,
+    setActiveBoardId,
+    sidebarCollapsed,
+    setSidebarCollapsed,
+    tasks,
+    goals,
+    socialAccounts,
+    mcpServers,
+    builtinMcp,
+    localLlmStatus,
+    automations,
+    automationStatus,
+    focusShield,
+    clipboardItems,
+    storyboards,
+    contentDrafts,
+    settings,
+    updateSettings,
+    openAddSocialModal,
+    openEditSocialModal,
+    setSettingsOpen,
+    setShortcutsOpen,
+    setTriageDeckOpen,
+    setRolloverOpen,
+    setAiDrawerOpen,
+    sleepSocial,
+    sleepAllSocial,
+  } = usePulse();
+
+  const [expandedPlatforms, setExpandedPlatforms] = useState<Record<string, boolean>>({});
+  const [lastSectionPerChamber, setLastSectionPerChamber] = useState<Record<PulseChamber, AppSection>>({
+    plan: "today",
+    studio: "storyboard",
+    social: "social",
+    neural: "local_ai",
+  });
+
+  const activeChamber = chamberForSection(section);
+  const chamberMeta = getChamberMeta(activeChamber);
+
+  useEffect(() => {
+    setLastSectionPerChamber((prev) =>
+      prev[activeChamber] === section ? prev : { ...prev, [activeChamber]: section }
+    );
+  }, [activeChamber, section]);
+
+  // Group social accounts by platform while preserving sort order
+  const socialGroups = useMemo(() => {
+    const map = new Map<string, SocialAccount[]>();
+    for (const acc of socialAccounts) {
+      const key = (acc.platform || "custom").toLowerCase();
+      const bucket = map.get(key) ?? [];
+      bucket.push(acc);
+      map.set(key, bucket);
+    }
+    return Array.from(map.entries()).map(([platformKey, accounts]) => ({
+      platformKey,
+      displayName:
+        PLATFORM_NAMES[platformKey] ??
+        (accounts[0]?.name || platformKey.charAt(0).toUpperCase() + platformKey.slice(1)),
+      accounts,
+    }));
+  }, [socialAccounts]);
+
+  // Auto-expand active multi-account platform group
+  useEffect(() => {
+    if (section !== "social" || !activeSocialId) return;
+    const active = socialAccounts.find((a) => a.id === activeSocialId);
+    if (!active) return;
+    const key = (active.platform || "custom").toLowerCase();
+    const siblings = socialAccounts.filter((a) => (a.platform || "custom").toLowerCase() === key);
+    if (siblings.length > 1) {
+      setExpandedPlatforms((prev) => (prev[key] ? prev : { ...prev, [key]: true }));
+    }
+  }, [section, activeSocialId, socialAccounts]);
+
+  const today = todayISO();
+  const weekDates = useMemo(
+    () => new Set(Array.from({ length: 7 }, (_, i) => addDaysISO(new Date(), i))),
+    [today]
+  );
+  const currentMonthPrefix = today.slice(0, 7);
+
+  const openTasks = tasks.filter((t) => t.status !== "done" && t.status !== "archived");
+  const inboxCount = openTasks.filter((t) => t.horizon === "inbox" || t.status === "inbox").length;
+  const todayCount = openTasks.filter((t) => {
+    const eff = normalizeDateISO(t.scheduled_date || t.due_date);
+    return t.horizon === "today" || eff === today;
+  }).length;
+  const weekCount = openTasks.filter((t) => {
+    const eff = normalizeDateISO(t.scheduled_date || t.due_date);
+    return t.horizon === "week" || (eff ? weekDates.has(eff) : false) || (!eff && t.horizon === "today");
+  }).length;
+  const monthCount = openTasks.filter((t) => {
+    const eff = normalizeDateISO(t.scheduled_date || t.due_date);
+    return Boolean(eff && eff.startsWith(currentMonthPrefix));
+  }).length;
+  const goalsCount = goals.length;
+  const overdueCount = tasks.filter((t) => isOverdue(t.due_date, t.status)).length;
+  const warmSocialAccounts = socialAccounts.filter((a) => a.runtime_state !== "sleeping");
+  const connectedMcpCount = mcpServers.filter((s) => s.status === "connected").length;
+  const enabledAutomationsCount =
+    automationStatus?.enabled_automations ?? automations.filter((a) => a.enabled).length;
+  const waitingApprovalsCount = automationStatus?.waiting_approvals ?? 0;
+  const runningAutomationsCount = automationStatus?.active_runs ?? 0;
+
+  const planHorizons: NavEntry[] = [
+    { id: "inbox", label: "Inbox", icon: <Inbox className="w-4 h-4" />, badge: inboxCount || undefined, kbd: "1" },
+    { id: "today", label: "Today", icon: <Sun className="w-4 h-4" />, badge: todayCount || undefined, kbd: "2" },
+    { id: "week", label: "This Week", icon: <CalendarDays className="w-4 h-4" />, badge: weekCount || undefined, kbd: "3" },
+    { id: "month", label: "This Month", icon: <Calendar className="w-4 h-4" />, badge: monthCount || undefined, kbd: "4" },
+  ];
+
+  const planStrategy: NavEntry[] = [
+    { id: "goals", label: "Goals & OKRs", icon: <Target className="w-4 h-4" />, badge: goalsCount || undefined, kbd: "5" },
+    {
+      id: "filters",
+      label: "Smart Filters",
+      icon: <Filter className="w-4 h-4" />,
+      badge: overdueCount > 0 ? overdueCount : undefined,
+      badgeTone: "danger",
+    },
+    { id: "notes", label: "Scratchpad", icon: <FileText className="w-4 h-4" /> },
+    { id: "analytics", label: "Analytics", icon: <BarChart3 className="w-4 h-4" /> },
+  ];
+
+  const studioEntries: NavEntry[] = [
+    { id: "storyboard", label: "Storyboard", icon: <Layers className="w-4 h-4" />, badge: storyboards.length || undefined, kbd: "6" },
+    { id: "drafts", label: "Caption Vault", icon: <FilePenLine className="w-4 h-4" />, badge: contentDrafts.length || undefined, kbd: "7" },
+    { id: "clipboard", label: "Clipboard", icon: <ClipboardList className="w-4 h-4" />, badge: clipboardItems.length || undefined, kbd: "8" },
+  ];
+
+  const neuralEntries: NavEntry[] = [
+    {
+      id: "local_ai",
+      label: "Local AI Studio",
+      icon: <Brain className="w-4 h-4" />,
+      badge: localLlmStatus?.state === "ready" ? "LIVE" : "AI",
+      badgeTone: localLlmStatus?.state === "ready" ? "emerald" : "default",
+      kbd: "L",
+    },
+    {
+      id: "automations",
+      label: "Automations",
+      icon: <Workflow className="w-4 h-4" />,
+      badge:
+        waitingApprovalsCount > 0
+          ? `${waitingApprovalsCount}!`
+          : runningAutomationsCount > 0
+            ? `${runningAutomationsCount}▶`
+            : enabledAutomationsCount,
+      badgeTone:
+        waitingApprovalsCount > 0
+          ? "amber"
+          : enabledAutomationsCount > 0
+            ? "emerald"
+            : "default",
+      kbd: "W",
+    },
+    {
+      id: "mcp",
+      label: "MCP Hub",
+      icon: <Cpu className="w-4 h-4" />,
+      badge: connectedMcpCount + (builtinMcp?.running ? 1 : 0),
+      badgeTone: builtinMcp?.running ? "emerald" : "default",
+      kbd: "M",
+    },
+  ];
+
+  const handleSelectChamber = (chamber: PulseChamber) => {
+    if (chamber === activeChamber) {
+      setSidebarCollapsed(!sidebarCollapsed);
+      return;
+    }
+    if (sidebarCollapsed) {
+      setSidebarCollapsed(false);
+    }
+    if (chamber === "social") {
+      const targetId = activeSocialId ?? socialAccounts[0]?.id;
+      if (targetId) {
+        selectSocialAccount(targetId);
+      } else {
+        setSection("social");
+      }
+      return;
+    }
+    const targetSection = lastSectionPerChamber[chamber] ?? getChamberMeta(chamber).defaultSection;
+    setSection(targetSection);
+  };
+
+  const renderSocialBadge = (acc: SocialAccount, size: "sm" | "md" = "md") => {
+    const abbr = PLATFORM_BADGES[acc.platform.toLowerCase()];
+    const dim = size === "sm" ? "w-5 h-5 text-[9.5px]" : "w-6 h-6 text-[10px]";
+    if (abbr) {
+      return (
+        <span
+          className={`${dim} rounded-lg flex items-center justify-center font-bold shrink-0 text-white`}
+          style={{
+            backgroundColor: acc.color,
+            color: acc.color.toUpperCase() === "#E4E4E7" ? "#09090B" : "#FFFFFF",
+          }}
+        >
+          {abbr}
+        </span>
+      );
+    }
+    return (
+      <span
+        className={`${dim} rounded-lg flex items-center justify-center shrink-0 text-white`}
+        style={{ backgroundColor: acc.color || "var(--accent)" }}
+      >
+        <Globe className="w-3 h-3" />
+      </span>
+    );
+  };
+
+  const renderNavRow = (item: NavEntry) => {
+    const active = section === item.id;
+    const badgeBg =
+      item.badgeTone === "danger"
+        ? "rgba(244,63,94,0.18)"
+        : item.badgeTone === "amber"
+          ? "rgba(245,158,11,0.18)"
+          : item.badgeTone === "emerald"
+            ? "rgba(16,185,129,0.16)"
+            : active
+              ? "var(--accent)"
+              : "var(--bg-active)";
+    const badgeColor =
+      item.badgeTone === "danger"
+        ? "#FB7185"
+        : item.badgeTone === "amber"
+          ? "#FBBF24"
+          : item.badgeTone === "emerald"
+            ? "#34D399"
+            : active
+              ? "#FFFFFF"
+              : "var(--text-secondary)";
+
+    return (
+      <motion.button
+        key={item.id}
+        type="button"
+        whileTap={{ scale: 0.985 }}
+        onClick={() => setSection(item.id)}
+        className="relative w-full flex items-center gap-3 px-3 py-2 rounded-xl text-[13px] font-medium cursor-pointer transition-colors hover:text-[var(--text-primary)]"
+        style={{ color: active ? "var(--text-primary)" : "var(--text-secondary)" }}
+        title={item.kbd ? `${item.label} (Press ${item.kbd})` : item.label}
+      >
+        {active && (
+          <motion.span
+            layoutId="pulse-drawer-active"
+            transition={springs.pill}
+            className="absolute inset-0 rounded-xl pointer-events-none"
+            style={{
+              backgroundColor: "var(--accent-soft)",
+              boxShadow: "inset 2px 0 0 var(--accent)",
+            }}
+          />
+        )}
+        <span
+          className="relative z-10 shrink-0"
+          style={{ color: active ? "var(--accent-hover)" : "var(--text-muted)" }}
+        >
+          {item.icon}
+        </span>
+        <span className="relative z-10 truncate flex-1 text-left">{item.label}</span>
+        {item.badge !== undefined && (
+          <span
+            className="relative z-10 text-[10.5px] font-mono px-1.5 py-0.5 rounded-full shrink-0"
+            style={{ backgroundColor: badgeBg, color: badgeColor }}
+          >
+            {item.badge}
+          </span>
+        )}
+      </motion.button>
+    );
+  };
+
+  return (
+    <aside
+      className="shrink-0 flex select-none relative z-10"
+      style={{ backgroundColor: "var(--bg-shell)" }}
+      aria-label="Primary workspace navigation"
+    >
+      {/* TIER 1: 60px Spatial Mode Dock (The Four Chambers) */}
+      <div className="w-[60px] shrink-0 flex flex-col items-center py-2.5 gap-2">
+        <nav className="flex flex-col items-center gap-1.5 w-full px-1.5" aria-label="Workspace chambers">
+          {CHAMBERS.map((ch) => {
+            const isActive = activeChamber === ch.id;
+            const alertDot =
+              ch.id === "plan" && overdueCount > 0
+                ? "#F43F5E"
+                : ch.id === "social" && warmSocialAccounts.length > 0
+                  ? "#10B981"
+                  : ch.id === "neural" && waitingApprovalsCount > 0
+                    ? "#F59E0B"
+                    : ch.id === "neural" && localLlmStatus?.state === "ready"
+                      ? "#10B981"
+                      : null;
+
+            return (
+              <motion.button
+                key={ch.id}
+                type="button"
+                whileTap={{ scale: 0.95 }}
+                onClick={() => handleSelectChamber(ch.id)}
+                className="relative w-12 py-2 rounded-xl flex flex-col items-center justify-center gap-1 cursor-pointer transition-colors hover:text-[var(--text-primary)]"
+                style={{
+                  color: isActive ? "var(--text-primary)" : "var(--text-muted)",
+                }}
+                title={`${ch.label} — ${ch.tagline}${isActive ? " (click to fold/expand sidebar)" : ""}`}
+                aria-current={isActive ? "page" : undefined}
+              >
+                {isActive && (
+                  <motion.span
+                    layoutId="pulse-chamber-active"
+                    transition={springs.pill}
+                    className="absolute inset-0 rounded-xl pointer-events-none"
+                    style={{
+                      backgroundColor: "var(--bg-surface)",
+                      boxShadow: `inset 2px 0 0 ${ch.accent}, 0 0 0 1px var(--border-subtle)`,
+                    }}
+                  />
+                )}
+                <span
+                  className="relative z-10"
+                  style={{ color: isActive ? ch.accent : undefined }}
+                >
+                  {CHAMBER_ICONS[ch.id]}
+                  {alertDot && (
+                    <span
+                      className="absolute -top-0.5 -right-1 w-2 h-2 rounded-full ring-2"
+                      style={{
+                        backgroundColor: alertDot,
+                        ["--tw-ring-color" as string]: "var(--bg-shell)",
+                      }}
+                    />
+                  )}
+                </span>
+                <span className="relative z-10 text-[9.5px] font-medium tracking-tight leading-none">
+                  {ch.label}
+                </span>
+              </motion.button>
+            );
+          })}
+        </nav>
+
+        {/* Live Warm Social Quick-Jump Avatars (only shown when active/warm outside Social chamber) */}
+        {activeChamber !== "social" && warmSocialAccounts.length > 0 && (
+          <>
+            <div className="w-6 h-px my-0.5" style={{ backgroundColor: "var(--border-subtle)" }} />
+            <div className="flex flex-col items-center gap-1.5">
+              {warmSocialAccounts.slice(0, 3).map((acc) => (
+                <button
+                  key={acc.id}
+                  type="button"
+                  onClick={() => selectSocialAccount(acc.id)}
+                  className="relative p-1 rounded-xl hover:bg-white/10 transition-colors cursor-pointer"
+                  title={`Jump to warm ${acc.name}${acc.account_label ? ` (${acc.account_label})` : ""}`}
+                >
+                  {renderSocialBadge(acc, "sm")}
+                  <span
+                    className="absolute bottom-0.5 right-0.5 w-2 h-2 rounded-full ring-2"
+                    style={{
+                      backgroundColor: acc.runtime_state === "active" ? "#10B981" : "#F59E0B",
+                      ["--tw-ring-color" as string]: "var(--bg-shell)",
+                    }}
+                  />
+                </button>
+              ))}
+            </div>
+          </>
+        )}
+
+        {/* Bottom Anchored Utility Controls */}
+        <div className="mt-auto flex flex-col items-center gap-1.5 pb-1">
+          <button
+            type="button"
+            onClick={() => setSidebarCollapsed(!sidebarCollapsed)}
+            className="w-9 h-9 rounded-xl flex items-center justify-center hover:bg-white/5 cursor-pointer transition-colors"
+            style={{ color: "var(--text-muted)" }}
+            title={sidebarCollapsed ? "Expand context panel (Ctrl+\\)" : "Fold into Zen Stage (Ctrl+\\)"}
+            aria-label={sidebarCollapsed ? "Expand context panel" : "Collapse context panel"}
+          >
+            {sidebarCollapsed ? (
+              <PanelLeftOpen className="w-4 h-4" />
+            ) : (
+              <PanelLeftClose className="w-4 h-4" />
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() =>
+              void updateSettings({ theme: settings.theme === "dark" ? "light" : "dark" })
+            }
+            className="w-9 h-9 rounded-xl flex items-center justify-center hover:bg-white/5 cursor-pointer transition-colors"
+            style={{ color: "var(--text-muted)" }}
+            title="Switch Dark / Light theme"
+            aria-label="Toggle Dark or Light theme"
+          >
+            {settings.theme === "dark" ? (
+              <Sun className="w-4 h-4" />
+            ) : (
+              <Moon className="w-4 h-4" />
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setShortcutsOpen(true)}
+            className="w-9 h-9 rounded-xl flex items-center justify-center hover:bg-white/5 cursor-pointer transition-colors"
+            style={{ color: "var(--text-muted)" }}
+            title="Keyboard shortcuts (?)"
+            aria-label="Keyboard shortcuts"
+          >
+            <Keyboard className="w-4 h-4" />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setSettingsOpen(true)}
+            className="w-9 h-9 rounded-xl flex items-center justify-center hover:bg-white/5 cursor-pointer transition-colors"
+            style={{ color: "var(--text-muted)" }}
+            title="Pulse Settings"
+            aria-label="Pulse Settings"
+          >
+            <Settings className="w-4 h-4" />
+          </button>
+        </div>
+      </div>
+
+      {/* TIER 2: Collapsible 228px Contextual Chamber Drawer (Zero 27-Item Soup!) */}
+      <AnimatePresence initial={false}>
+        {!sidebarCollapsed && (
+          <motion.div
+            key="chamber-drawer"
+            initial={{ width: 0, opacity: 0 }}
+            animate={{ width: 228, opacity: 1 }}
+            exit={{ width: 0, opacity: 0 }}
+            transition={springs.panel}
+            className="overflow-hidden shrink-0"
+          >
+            <div className="w-[228px] h-full flex flex-col px-2.5 pt-2 pb-2">
+              {/* Chamber Identity Header */}
+              <div className="px-2.5 pt-1 pb-3.5 flex items-start justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2">
+                    <span
+                      className="w-2 h-2 rounded-full shrink-0"
+                      style={{ backgroundColor: chamberMeta.accent }}
+                    />
+                    <h2 className="text-[13.5px] font-semibold tracking-tight truncate">
+                      {chamberMeta.label}
+                    </h2>
+                  </div>
+                  <p className="text-[11px] mt-0.5 truncate" style={{ color: "var(--text-muted)" }}>
+                    {chamberMeta.tagline}
+                  </p>
+                </div>
+              </div>
+
+              {/* Active Chamber Navigation Content */}
+              <div className="flex-1 overflow-y-auto overflow-x-hidden space-y-5 pr-0.5">
+                {activeChamber === "plan" && (
+                  <>
+                    <div className="space-y-1">
+                      <div
+                        className="px-3 pb-1 text-[10px] font-semibold uppercase tracking-wider"
+                        style={{ color: "var(--text-muted)" }}
+                      >
+                        Horizons
+                      </div>
+                      <nav className="space-y-0.5">{planHorizons.map(renderNavRow)}</nav>
+                    </div>
+
+                    <div className="space-y-1">
+                      <div
+                        className="px-3 pb-1 text-[10px] font-semibold uppercase tracking-wider"
+                        style={{ color: "var(--text-muted)" }}
+                      >
+                        Strategy &amp; Notes
+                      </div>
+                      <nav className="space-y-0.5">{planStrategy.map(renderNavRow)}</nav>
+                    </div>
+
+                    <div
+                      className="rounded-2xl border p-2.5 space-y-1.5"
+                      style={{
+                        backgroundColor: "var(--bg-surface)",
+                        borderColor: "var(--border-subtle)",
+                      }}
+                    >
+                      <div
+                        className="px-1 text-[10px] font-semibold uppercase tracking-wider flex items-center gap-1.5"
+                        style={{ color: "var(--text-muted)" }}
+                      >
+                        <Sparkles className="w-3 h-3 text-amber-400" />
+                        Daily Rituals
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setTriageDeckOpen(true)}
+                        className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-xl text-[12px] font-medium hover:bg-white/5 cursor-pointer transition-colors"
+                        style={{ color: "var(--text-secondary)" }}
+                      >
+                        <span className="flex items-center gap-2">
+                          <Zap className="w-3.5 h-3.5 text-cyan-400" />
+                          60s Triage Deck
+                        </span>
+                        <kbd className="font-mono text-[10px] opacity-55">T</kbd>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setRolloverOpen(true)}
+                        className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-xl text-[12px] font-medium hover:bg-white/5 cursor-pointer transition-colors"
+                        style={{ color: "var(--text-secondary)" }}
+                      >
+                        <span className="flex items-center gap-2">
+                          <RotateCcw className="w-3.5 h-3.5 text-indigo-400" />
+                          Daily Rollover
+                        </span>
+                      </button>
+                    </div>
+                  </>
+                )}
+
+                {activeChamber === "studio" && (
+                  <>
+                    <div className="space-y-1">
+                      <div
+                        className="px-3 pb-1 text-[10px] font-semibold uppercase tracking-wider"
+                        style={{ color: "var(--text-muted)" }}
+                      >
+                        Creative Suite
+                      </div>
+                      <nav className="space-y-0.5">{studioEntries.map(renderNavRow)}</nav>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <div
+                        className="px-3 text-[10px] font-semibold uppercase tracking-wider"
+                        style={{ color: "var(--text-muted)" }}
+                      >
+                        Storyboards ({storyboards.length})
+                      </div>
+                      {storyboards.length === 0 ? (
+                        <div
+                          className="mx-2 rounded-xl border border-dashed p-3 text-[11px]"
+                          style={{ borderColor: "var(--border-subtle)", color: "var(--text-muted)" }}
+                        >
+                          No storyboards yet. Open Storyboard to direct your first sequence.
+                        </div>
+                      ) : (
+                        <div className="space-y-1">
+                          {storyboards.slice(0, 6).map((b) => {
+                            const isCurrent = section === "storyboard" && activeBoardId === b.id;
+                            return (
+                              <button
+                                key={b.id}
+                                type="button"
+                                onClick={() => {
+                                  setActiveBoardId(b.id);
+                                  setSection("storyboard");
+                                }}
+                                className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl text-[12px] cursor-pointer transition-colors hover:bg-white/5"
+                                style={{
+                                  backgroundColor: isCurrent ? "var(--bg-surface)" : "transparent",
+                                  color: isCurrent ? "var(--text-primary)" : "var(--text-secondary)",
+                                  border: isCurrent
+                                    ? "1px solid var(--border-subtle)"
+                                    : "1px solid transparent",
+                                }}
+                              >
+                                <span className="truncate font-medium">{b.name}</span>
+                                <span className="font-mono text-[10px] opacity-60 shrink-0">
+                                  {b.aspect_ratio}
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  </>
+                )}
+
+                {activeChamber === "social" && (
+                  <div className="space-y-3">
+                    {focusShield && (
+                      <div
+                        className="mx-1 rounded-xl border px-3 py-2 flex items-center gap-2 text-[11px]"
+                        style={{
+                          backgroundColor: "rgba(244,63,94,0.12)",
+                          borderColor: "rgba(244,63,94,0.35)",
+                          color: "#FB7185",
+                        }}
+                      >
+                        <Shield className="w-3.5 h-3.5 shrink-0" />
+                        <span>Focus Shield active — feeds locked</span>
+                      </div>
+                    )}
+
+                    <div className="px-2 flex items-center justify-between">
+                      <span
+                        className="text-[10px] font-semibold uppercase tracking-wider"
+                        style={{ color: "var(--text-muted)" }}
+                      >
+                        Accounts ({socialAccounts.length})
+                      </span>
+                      <div className="flex items-center gap-1">
+                        {warmSocialAccounts.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => void sleepAllSocial()}
+                            className="p-1 rounded-lg hover:bg-white/10 cursor-pointer transition-colors"
+                            style={{ color: "var(--text-muted)" }}
+                            title={`Hibernate all ${warmSocialAccounts.length} live webview(s)`}
+                          >
+                            <MoonStar className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => openAddSocialModal()}
+                          className="p-1 rounded-lg hover:bg-white/10 cursor-pointer transition-colors"
+                          style={{ color: "var(--accent-hover)" }}
+                          title="Add Social Account or Web App"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="space-y-1">
+                      {socialGroups.map((group) => {
+                        const primary = group.accounts[0];
+                        if (group.accounts.length === 1) {
+                          const acc = primary;
+                          const isSelected = section === "social" && activeSocialId === acc.id;
+                          const statusDot =
+                            acc.runtime_state === "active"
+                              ? "#10B981"
+                              : acc.runtime_state === "background"
+                                ? "#F59E0B"
+                                : "rgba(148,163,184,0.35)";
+
+                          return (
+                            <div key={acc.id} className="group relative flex items-center">
+                              <motion.button
+                                type="button"
+                                whileTap={{ scale: 0.985 }}
+                                onClick={() => selectSocialAccount(acc.id)}
+                                className="relative w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-[12.5px] font-medium cursor-pointer transition-colors hover:text-[var(--text-primary)] pr-12"
+                                style={{
+                                  color: isSelected ? "var(--text-primary)" : "var(--text-secondary)",
+                                  opacity: focusShield ? 0.55 : 1,
+                                }}
+                                title={`${acc.name}${acc.account_label ? ` (${acc.account_label})` : ""} · ${acc.runtime_state}`}
+                              >
+                                {isSelected && (
+                                  <motion.span
+                                    layoutId="pulse-drawer-active"
+                                    transition={springs.pill}
+                                    className="absolute inset-0 rounded-xl pointer-events-none"
+                                    style={{
+                                      backgroundColor: "var(--bg-surface)",
+                                      boxShadow: `inset 2px 0 0 ${acc.color === "#E4E4E7" ? "var(--accent)" : acc.color}, 0 0 0 1px var(--border-subtle)`,
+                                    }}
+                                  />
+                                )}
+                                <div className="relative z-10 shrink-0">
+                                  {renderSocialBadge(acc)}
+                                  <span
+                                    className="absolute -bottom-0.5 -right-0.5 w-2 h-2 rounded-full ring-2"
+                                    style={{
+                                      backgroundColor: statusDot,
+                                      ["--tw-ring-color" as string]: "var(--bg-shell)",
+                                    }}
+                                  />
+                                </div>
+                                <div className="relative z-10 min-w-0 flex-1 text-left">
+                                  <div className="truncate leading-tight">{acc.name}</div>
+                                  {acc.account_label && (
+                                    <div
+                                      className="text-[10px] font-mono truncate"
+                                      style={{ color: "var(--text-muted)" }}
+                                    >
+                                      {acc.account_label}
+                                    </div>
+                                  )}
+                                </div>
+                                {acc.muted && (
+                                  <VolumeX className="relative z-10 w-3 h-3 shrink-0 opacity-50" />
+                                )}
+                              </motion.button>
+
+                              <div className="opacity-0 group-hover:opacity-100 absolute right-1.5 z-20 flex items-center gap-0.5 transition-opacity">
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    openAddSocialModal({
+                                      platform: acc.platform,
+                                      name: group.displayName,
+                                      url: acc.url,
+                                      icon: acc.icon,
+                                      color: acc.color,
+                                    });
+                                  }}
+                                  className="p-1 rounded-lg hover:bg-white/15 cursor-pointer"
+                                  style={{ color: "var(--text-muted)" }}
+                                  title={`Add another ${group.displayName} account`}
+                                >
+                                  <Plus className="w-3 h-3" />
+                                </button>
+                                {acc.runtime_state !== "sleeping" && (
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      void sleepSocial(acc.id);
+                                    }}
+                                    className="p-1 rounded-lg hover:bg-white/15 cursor-pointer"
+                                    style={{ color: "var(--text-muted)" }}
+                                    title="Hibernate WebView to free RAM"
+                                  >
+                                    <MoonStar className="w-3 h-3" />
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        }
+
+                        // Collapsible Multi-Account Platform Group
+                        const groupHasSelected =
+                          section === "social" && group.accounts.some((a) => a.id === activeSocialId);
+                        const isExpanded = expandedPlatforms[group.platformKey] ?? true;
+                        const anyActive = group.accounts.some((a) => a.runtime_state === "active");
+                        const anyWarm = group.accounts.some((a) => a.runtime_state === "background");
+                        const groupDot = anyActive
+                          ? "#10B981"
+                          : anyWarm
+                            ? "#F59E0B"
+                            : "rgba(148,163,184,0.35)";
+
+                        return (
+                          <div key={group.platformKey} className="space-y-1">
+                            <div className="group relative flex items-center">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setExpandedPlatforms((prev) => ({
+                                    ...prev,
+                                    [group.platformKey]: !(prev[group.platformKey] ?? true),
+                                  }))
+                                }
+                                className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-[12.5px] font-semibold cursor-pointer transition-colors hover:bg-white/5 pr-12"
+                                style={{
+                                  color: groupHasSelected
+                                    ? "var(--text-primary)"
+                                    : "var(--text-secondary)",
+                                  opacity: focusShield ? 0.55 : 1,
+                                }}
+                              >
+                                <div className="relative shrink-0">
+                                  {renderSocialBadge(primary)}
+                                  <span
+                                    className="absolute -bottom-0.5 -right-0.5 w-2 h-2 rounded-full ring-2"
+                                    style={{
+                                      backgroundColor: groupDot,
+                                      ["--tw-ring-color" as string]: "var(--bg-shell)",
+                                    }}
+                                  />
+                                </div>
+                                <span className="truncate flex-1 text-left">{group.displayName}</span>
+                                <span
+                                  className="text-[10px] font-mono px-1.5 py-0.5 rounded-full shrink-0"
+                                  style={{
+                                    backgroundColor: groupHasSelected
+                                      ? "var(--accent-soft)"
+                                      : "var(--bg-active)",
+                                    color: groupHasSelected
+                                      ? "var(--accent-hover)"
+                                      : "var(--text-muted)",
+                                  }}
+                                >
+                                  {group.accounts.length}
+                                </span>
+                              </button>
+
+                              <div className="absolute right-1.5 z-20 flex items-center gap-0.5">
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    openAddSocialModal({
+                                      platform: primary.platform,
+                                      name: group.displayName,
+                                      url: primary.url,
+                                      icon: primary.icon,
+                                      color: primary.color,
+                                    });
+                                  }}
+                                  className="opacity-0 group-hover:opacity-100 p-1 rounded-lg hover:bg-white/15 cursor-pointer transition-opacity"
+                                  style={{ color: "var(--text-muted)" }}
+                                  title={`Add another ${group.displayName} account`}
+                                >
+                                  <Plus className="w-3 h-3" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setExpandedPlatforms((prev) => ({
+                                      ...prev,
+                                      [group.platformKey]: !(prev[group.platformKey] ?? true),
+                                    }))
+                                  }
+                                  className="p-0.5 rounded hover:bg-white/10 cursor-pointer"
+                                  style={{ color: "var(--text-muted)" }}
+                                  aria-label={isExpanded ? "Collapse accounts" : "Expand accounts"}
+                                >
+                                  {isExpanded ? (
+                                    <ChevronDown className="w-3.5 h-3.5" />
+                                  ) : (
+                                    <ChevronRight className="w-3.5 h-3.5" />
+                                  )}
+                                </button>
+                              </div>
+                            </div>
+
+                            <AnimatePresence initial={false}>
+                              {isExpanded && (
+                                <motion.div
+                                  initial={{ height: 0, opacity: 0 }}
+                                  animate={{ height: "auto", opacity: 1 }}
+                                  exit={{ height: 0, opacity: 0 }}
+                                  transition={{ duration: 0.16 }}
+                                  className="overflow-hidden pl-4 ml-3 border-l space-y-0.5"
+                                  style={{ borderColor: "var(--border-subtle)" }}
+                                >
+                                  {group.accounts.map((acc, idx) => {
+                                    const isSelected =
+                                      section === "social" && activeSocialId === acc.id;
+                                    const statusDot =
+                                      acc.runtime_state === "active"
+                                        ? "#10B981"
+                                        : acc.runtime_state === "background"
+                                          ? "#F59E0B"
+                                          : "rgba(148,163,184,0.35)";
+                                    const subLabel =
+                                      acc.account_label || (idx === 0 ? "Main" : `#${idx + 1}`);
+
+                                    return (
+                                      <div key={acc.id} className="group/sub relative flex items-center">
+                                        <motion.button
+                                          type="button"
+                                          whileTap={{ scale: 0.985 }}
+                                          onClick={() => selectSocialAccount(acc.id)}
+                                          className="relative w-full flex items-center gap-2 px-2.5 py-1.5 rounded-xl text-[12px] font-medium cursor-pointer transition-colors hover:text-[var(--text-primary)] pr-10"
+                                          style={{
+                                            color: isSelected
+                                              ? "var(--text-primary)"
+                                              : "var(--text-secondary)",
+                                            opacity: focusShield ? 0.55 : 1,
+                                          }}
+                                          title={`${acc.name} (${subLabel}) · ${acc.runtime_state}`}
+                                        >
+                                          {isSelected && (
+                                            <motion.span
+                                              layoutId="pulse-drawer-active"
+                                              transition={springs.pill}
+                                              className="absolute inset-0 rounded-xl pointer-events-none"
+                                              style={{
+                                                backgroundColor: "var(--bg-surface)",
+                                                boxShadow: `inset 2px 0 0 ${acc.color === "#E4E4E7" ? "var(--accent)" : acc.color}`,
+                                              }}
+                                            />
+                                          )}
+                                          <span
+                                            className="relative z-10 w-2 h-2 rounded-full shrink-0 ring-2"
+                                            style={{
+                                              backgroundColor: acc.color,
+                                              ["--tw-ring-color" as string]: statusDot,
+                                            }}
+                                          />
+                                          <span className="relative z-10 truncate flex-1 text-left">
+                                            {acc.name}
+                                          </span>
+                                          <span
+                                            className="relative z-10 text-[9.5px] font-mono px-1 rounded truncate max-w-[60px]"
+                                            style={{
+                                              backgroundColor: "var(--bg-canvas)",
+                                              color: "var(--text-muted)",
+                                            }}
+                                          >
+                                            {subLabel}
+                                          </span>
+                                        </motion.button>
+
+                                        <div className="opacity-0 group-hover/sub:opacity-100 absolute right-1 z-20 flex items-center gap-0.5 transition-opacity">
+                                          <button
+                                            type="button"
+                                            onClick={(e) => {
+                                              e.stopPropagation();
+                                              openEditSocialModal(acc);
+                                            }}
+                                            className="p-0.5 rounded hover:bg-white/15 cursor-pointer"
+                                            style={{ color: "var(--text-muted)" }}
+                                            title={`Edit ${acc.name}`}
+                                          >
+                                            <Pencil className="w-2.5 h-2.5" />
+                                          </button>
+                                          {acc.runtime_state !== "sleeping" && (
+                                            <button
+                                              type="button"
+                                              onClick={(e) => {
+                                                e.stopPropagation();
+                                                void sleepSocial(acc.id);
+                                              }}
+                                              className="p-0.5 rounded hover:bg-white/15 cursor-pointer"
+                                              style={{ color: "var(--text-muted)" }}
+                                              title="Hibernate WebView"
+                                            >
+                                              <MoonStar className="w-2.5 h-2.5" />
+                                            </button>
+                                          )}
+                                        </div>
+                                      </div>
+                                    );
+                                  })}
+                                </motion.div>
+                              )}
+                            </AnimatePresence>
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => openAddSocialModal()}
+                      className="w-full flex items-center justify-center gap-1.5 py-2 rounded-xl border border-dashed text-[11.5px] font-medium cursor-pointer hover:bg-white/5 transition-colors"
+                      style={{
+                        borderColor: "var(--border-strong)",
+                        color: "var(--accent-hover)",
+                      }}
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      Add Account / App
+                    </button>
+                  </div>
+                )}
+
+                {activeChamber === "neural" && (
+                  <>
+                    <div className="space-y-1">
+                      <div
+                        className="px-3 pb-1 text-[10px] font-semibold uppercase tracking-wider"
+                        style={{ color: "var(--text-muted)" }}
+                      >
+                        Intelligence Stack
+                      </div>
+                      <nav className="space-y-0.5">{neuralEntries.map(renderNavRow)}</nav>
+                    </div>
+
+                    <div
+                      className="rounded-2xl border p-3 space-y-2.5 text-[11.5px]"
+                      style={{
+                        backgroundColor: "var(--bg-surface)",
+                        borderColor: "var(--border-subtle)",
+                      }}
+                    >
+                      <div className="flex items-center justify-between">
+                        <span
+                          className="text-[10px] font-semibold uppercase tracking-wider"
+                          style={{ color: "var(--text-muted)" }}
+                        >
+                          Runtime Status
+                        </span>
+                        <span
+                          className="w-2 h-2 rounded-full"
+                          style={{
+                            backgroundColor:
+                              localLlmStatus?.state === "ready" ? "#10B981" : "#64748B",
+                          }}
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <span style={{ color: "var(--text-muted)" }}>GPU Model</span>
+                          <span className="font-mono text-[10.5px] truncate max-w-[110px]">
+                            {localLlmStatus?.active_model_name ?? "Standby"}
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between gap-2">
+                          <span style={{ color: "var(--text-muted)" }}>MCP Server</span>
+                          <span className="font-mono text-[10.5px] text-emerald-400">
+                            {builtinMcp?.running ? `:${builtinMcp.port}` : "Off"}
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between gap-2">
+                          <span style={{ color: "var(--text-muted)" }}>Active Flows</span>
+                          <span className="font-mono text-[10.5px]">
+                            {enabledAutomationsCount}/{automations.length}
+                          </span>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setAiDrawerOpen(true)}
+                        className="w-full flex items-center justify-center gap-1.5 py-1.5 rounded-xl border text-[11px] font-medium cursor-pointer hover:bg-white/5 transition-colors"
+                        style={{
+                          borderColor: "var(--border-subtle)",
+                          color: "var(--accent-hover)",
+                        }}
+                      >
+                        <Bot className="w-3.5 h-3.5" />
+                        Open Co-Pilot Drawer
+                      </button>
+                    </div>
+                  </>
+                )}
+              </div>
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </aside>
+  );
+};

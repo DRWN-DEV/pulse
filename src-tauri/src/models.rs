@@ -1,0 +1,1227 @@
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::HashMap;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Tag {
+    pub id: String,
+    pub name: String,
+    pub color: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Subtask {
+    pub id: String,
+    pub task_id: String,
+    pub title: String,
+    pub is_done: bool,
+    pub sort_order: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Task {
+    pub id: String,
+    pub title: String,
+    pub notes_md: String,
+    pub status: String,
+    pub horizon: String,
+    pub priority: i64,
+    pub due_date: Option<String>,
+    pub scheduled_date: Option<String>,
+    pub time_block_start: Option<String>,
+    pub time_block_end: Option<String>,
+    pub effort_mins: Option<i64>,
+    pub actual_mins: i64,
+    pub recurrence_rule: Option<String>,
+    pub goal_id: Option<String>,
+    pub social_account_id: Option<String>,
+    pub sort_order: i64,
+    pub completed_at: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+    pub subtasks: Vec<Subtask>,
+    pub tags: Vec<Tag>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct CreateTaskInput {
+    pub title: String,
+    pub notes_md: Option<String>,
+    pub status: Option<String>,
+    pub horizon: Option<String>,
+    pub priority: Option<i64>,
+    pub due_date: Option<String>,
+    pub scheduled_date: Option<String>,
+    pub time_block_start: Option<String>,
+    pub time_block_end: Option<String>,
+    pub effort_mins: Option<i64>,
+    pub recurrence_rule: Option<String>,
+    pub goal_id: Option<String>,
+    pub social_account_id: Option<String>,
+    pub tag_names: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct UpdateTaskInput {
+    pub id: String,
+    pub title: Option<String>,
+    pub notes_md: Option<String>,
+    pub status: Option<String>,
+    pub horizon: Option<String>,
+    pub priority: Option<i64>,
+    pub due_date: Option<Option<String>>,
+    pub scheduled_date: Option<Option<String>>,
+    pub time_block_start: Option<Option<String>>,
+    pub time_block_end: Option<Option<String>>,
+    pub effort_mins: Option<Option<i64>>,
+    pub actual_mins: Option<i64>,
+    pub recurrence_rule: Option<Option<String>>,
+    pub goal_id: Option<Option<String>>,
+    pub social_account_id: Option<Option<String>>,
+    pub sort_order: Option<i64>,
+    pub tag_names: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ParsedQuickCapture {
+    pub title: String,
+    pub priority: i64,
+    pub due_date: Option<String>,
+    pub scheduled_date: Option<String>,
+    pub time_block_start: Option<String>,
+    pub time_block_end: Option<String>,
+    pub effort_mins: Option<i64>,
+    pub recurrence_rule: Option<String>,
+    pub horizon: String,
+    pub tags: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Goal {
+    pub id: String,
+    pub title: String,
+    pub description: String,
+    pub horizon: String,
+    pub period_label: String,
+    pub color: String,
+    pub target_value: f64,
+    pub current_value: f64,
+    pub unit: String,
+    pub status: String,
+    pub linked_task_count: i64,
+    pub completed_task_count: i64,
+    pub progress_pct: f64,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct CreateGoalInput {
+    pub title: String,
+    pub description: Option<String>,
+    pub horizon: String,
+    pub period_label: String,
+    pub color: Option<String>,
+    pub target_value: Option<f64>,
+    pub current_value: Option<f64>,
+    pub unit: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct UpdateGoalInput {
+    pub id: String,
+    pub title: Option<String>,
+    pub description: Option<String>,
+    pub horizon: Option<String>,
+    pub period_label: Option<String>,
+    pub color: Option<String>,
+    pub target_value: Option<f64>,
+    pub current_value: Option<f64>,
+    pub unit: Option<String>,
+    pub status: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Habit {
+    pub id: String,
+    pub title: String,
+    pub icon: String,
+    pub color: String,
+    pub frequency: String,
+    pub target_per_week: i64,
+    pub current_streak: i64,
+    pub best_streak: i64,
+    pub completed_today: bool,
+    pub recent_dates: Vec<String>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct CreateHabitInput {
+    pub title: String,
+    pub icon: Option<String>,
+    pub color: Option<String>,
+    pub frequency: Option<String>,
+    pub target_per_week: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Note {
+    pub id: String,
+    pub title: String,
+    pub content_md: String,
+    pub task_id: Option<String>,
+    pub social_account_id: Option<String>,
+    pub pinned: bool,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct CreateNoteInput {
+    pub title: String,
+    pub content_md: Option<String>,
+    pub task_id: Option<String>,
+    pub social_account_id: Option<String>,
+    pub pinned: Option<bool>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct UpdateNoteInput {
+    pub id: String,
+    pub title: Option<String>,
+    pub content_md: Option<String>,
+    pub task_id: Option<Option<String>>,
+    pub social_account_id: Option<Option<String>>,
+    pub pinned: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FocusSession {
+    pub id: String,
+    pub task_id: Option<String>,
+    pub started_at: String,
+    pub ended_at: Option<String>,
+    pub duration_mins: i64,
+    pub mode: String,
+    pub completed: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HorizonStat {
+    pub horizon: String,
+    pub total: i64,
+    pub completed: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DailyVelocityPoint {
+    pub date: String,
+    pub completed: i64,
+    pub focus_mins: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TagBreakdownPoint {
+    pub tag: String,
+    pub color: String,
+    pub count: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HeatmapPoint {
+    pub date: String,
+    pub count: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AnalyticsSummary {
+    pub completed_today: i64,
+    pub completed_this_week: i64,
+    pub completed_this_month: i64,
+    pub overdue_count: i64,
+    pub focus_mins_today: i64,
+    pub focus_mins_week: i64,
+    pub completion_by_horizon: Vec<HorizonStat>,
+    pub daily_velocity: Vec<DailyVelocityPoint>,
+    pub tag_breakdown: Vec<TagBreakdownPoint>,
+    pub habit_heatmap: Vec<HeatmapPoint>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SocialAccount {
+    pub id: String,
+    pub name: String,
+    pub platform: String,
+    pub account_label: String,
+    pub url: String,
+    pub current_url: String,
+    pub icon: String,
+    pub color: String,
+    pub profile_dir_key: String,
+    pub is_pinned: bool,
+    pub auto_sleep_mins: i64,
+    pub muted: bool,
+    pub feed_blocker: bool,
+    pub zoom_level: f64,
+    pub user_agent_mode: String, // "desktop" | "mobile"
+    pub sort_order: i64,
+    pub runtime_state: String,
+    pub last_active_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct CreateSocialAccountInput {
+    pub name: String,
+    pub platform: String,
+    pub account_label: Option<String>,
+    pub url: String,
+    pub icon: String,
+    pub color: String,
+    pub auto_sleep_mins: Option<i64>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct UpdateSocialAccountInput {
+    pub id: String,
+    pub name: Option<String>,
+    pub account_label: Option<String>,
+    pub url: Option<String>,
+    pub color: Option<String>,
+    pub auto_sleep_mins: Option<i64>,
+    pub is_pinned: Option<bool>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct SocialBounds {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct McpServerConfig {
+    pub id: String,
+    pub name: String,
+    pub transport: String,
+    pub command: Option<String>,
+    pub args: Vec<String>,
+    pub env: HashMap<String, String>,
+    pub url: Option<String>,
+    pub headers: HashMap<String, String>,
+    pub enabled: bool,
+    pub auto_restart: bool,
+    pub preset_key: Option<String>,
+    pub status: String,
+    pub last_error: Option<String>,
+    pub tool_count: usize,
+    pub resource_count: usize,
+    pub prompt_count: usize,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct UpsertMcpServerInput {
+    pub id: Option<String>,
+    pub name: String,
+    pub transport: String,
+    pub command: Option<String>,
+    pub args: Option<Vec<String>>,
+    pub env: Option<HashMap<String, String>>,
+    pub url: Option<String>,
+    pub headers: Option<HashMap<String, String>>,
+    pub enabled: Option<bool>,
+    pub auto_restart: Option<bool>,
+    pub preset_key: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct McpToolInfo {
+    pub server_id: String,
+    pub server_name: String,
+    pub name: String,
+    pub description: Option<String>,
+    pub input_schema: serde_json::Value,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct McpResourceInfo {
+    pub server_id: String,
+    pub server_name: String,
+    pub uri: String,
+    pub name: String,
+    pub description: Option<String>,
+    pub mime_type: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct McpPromptArgument {
+    pub name: String,
+    pub description: Option<String>,
+    pub required: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct McpPromptInfo {
+    pub server_id: String,
+    pub server_name: String,
+    pub name: String,
+    pub description: Option<String>,
+    pub arguments: Vec<McpPromptArgument>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct McpLogEntry {
+    pub id: String,
+    pub timestamp: String,
+    pub server_id: String,
+    pub server_name: String,
+    pub direction: String,
+    pub method: String,
+    pub payload: serde_json::Value,
+    pub duration_ms: Option<u64>,
+    pub is_error: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BuiltInMcpStatus {
+    pub running: bool,
+    pub port: u16,
+    pub http_endpoint: String,
+    pub executable_path: String,
+    pub exposed_tools: usize,
+    pub requests_served: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SystemMetrics {
+    pub app_ram_mb: f64,
+    pub webview_ram_mb: f64,
+    pub total_ram_mb: f64,
+    pub cpu_percent: f32,
+    pub active_webviews: usize,
+    pub sleeping_webviews: usize,
+    pub connected_mcp_servers: usize,
+    pub uptime_secs: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AppSettings {
+    pub theme: String,
+    pub accent: String,
+    pub motion_intensity: String, // "hyper" | "snappy" | "reduced"
+    pub global_hotkey: String,
+    pub default_sleep_mins: i64,
+    pub focus_shield_auto: bool,
+    pub focus_sound_enabled: bool,
+    pub minimize_to_tray: bool,
+    pub reminder_notifications: bool,
+    pub auto_backup_hours: i64,
+    pub mcp_server_port: u16,
+    pub mcp_server_enabled: bool,
+    pub ai_provider: String,
+    pub ai_model: String,
+    pub ai_endpoint: String,
+    pub has_api_key: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct UpdateSettingsInput {
+    pub theme: Option<String>,
+    pub accent: Option<String>,
+    pub motion_intensity: Option<String>,
+    pub global_hotkey: Option<String>,
+    pub default_sleep_mins: Option<i64>,
+    pub focus_shield_auto: Option<bool>,
+    pub focus_sound_enabled: Option<bool>,
+    pub minimize_to_tray: Option<bool>,
+    pub reminder_notifications: Option<bool>,
+    pub auto_backup_hours: Option<i64>,
+    pub mcp_server_port: Option<u16>,
+    pub mcp_server_enabled: Option<bool>,
+    pub ai_provider: Option<String>,
+    pub ai_model: Option<String>,
+    pub ai_endpoint: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GlobalSearchResult {
+    pub tasks: Vec<Task>,
+    pub notes: Vec<Note>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AiToolCallTrace {
+    pub server_name: String,
+    pub tool_name: String,
+    pub arguments: serde_json::Value,
+    pub result: serde_json::Value,
+    pub is_error: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AiChatMessage {
+    pub role: String,
+    pub content: String,
+    pub tool_calls: Option<Vec<AiToolCallTrace>>,
+    pub timestamp: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct AiChatRequest {
+    pub messages: Vec<AiChatMessage>,
+    pub enable_mcp_tools: bool,
+    #[serde(default)]
+    pub fast_mode: Option<bool>,
+    #[serde(default)]
+    pub request_id: Option<String>,
+    #[serde(default)]
+    pub provider_override: Option<String>,
+    #[serde(default)]
+    pub model_override: Option<String>,
+}
+
+// ============================================================
+// STORYBOARD, ASSET VAULT, CLIPBOARD, PRESETS, DRAFTS, MACROS
+// ============================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AssetRecord {
+    pub hash: String,
+    pub file_name: String,
+    pub mime_type: String,
+    pub media_kind: String, // "image" | "video" | "audio" | "file"
+    pub size_bytes: i64,
+    pub width: Option<i64>,
+    pub height: Option<i64>,
+    pub duration_secs: Option<f64>,
+    pub file_path: String,
+    pub thumb_path: Option<String>,
+    pub media_url: String,
+    pub thumb_url: Option<String>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Storyboard {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub aspect_ratio: String, // "9:16" | "16:9" | "1:1"
+    pub card_count: i64,
+    pub total_duration_secs: f64,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StoryboardCard {
+    pub id: String,
+    pub board_id: String,
+    pub card_type: String, // "image" | "video" | "audio" | "palette" | "web" | "script" | "note"
+    pub title: String,
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+    pub z_index: i64,
+    pub asset_hash: Option<String>,
+    pub media_url: Option<String>,
+    pub thumb_url: Option<String>,
+    pub data_json: serde_json::Value,
+    pub annotations_json: serde_json::Value,
+    pub duration_secs: f64,
+    pub seq_order: i64,
+    pub linked_task_id: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct CreateStoryboardCardInput {
+    pub board_id: String,
+    pub card_type: String,
+    pub title: String,
+    pub x: Option<f64>,
+    pub y: Option<f64>,
+    pub width: Option<f64>,
+    pub height: Option<f64>,
+    pub asset_hash: Option<String>,
+    pub data_json: Option<serde_json::Value>,
+    pub annotations_json: Option<serde_json::Value>,
+    pub duration_secs: Option<f64>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct UpdateStoryboardCardInput {
+    pub id: String,
+    pub title: Option<String>,
+    pub x: Option<f64>,
+    pub y: Option<f64>,
+    pub width: Option<f64>,
+    pub height: Option<f64>,
+    pub z_index: Option<i64>,
+    pub data_json: Option<serde_json::Value>,
+    pub annotations_json: Option<serde_json::Value>,
+    pub duration_secs: Option<f64>,
+    pub seq_order: Option<i64>,
+    pub linked_task_id: Option<Option<String>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StoryboardEdge {
+    pub id: String,
+    pub board_id: String,
+    pub from_card_id: String,
+    pub to_card_id: String,
+    pub from_anchor: String, // "top" | "right" | "bottom" | "left" | "auto"
+    pub to_anchor: String,   // "top" | "right" | "bottom" | "left" | "auto"
+    pub label: String,
+    pub color: String,
+    pub style: String, // "animated" | "solid" | "dashed"
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct CreateStoryboardEdgeInput {
+    pub board_id: String,
+    pub from_card_id: String,
+    pub to_card_id: String,
+    pub from_anchor: Option<String>,
+    pub to_anchor: Option<String>,
+    pub label: Option<String>,
+    pub color: Option<String>,
+    pub style: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct UpdateStoryboardEdgeInput {
+    pub id: String,
+    pub from_card_id: Option<String>,
+    pub to_card_id: Option<String>,
+    pub from_anchor: Option<String>,
+    pub to_anchor: Option<String>,
+    pub label: Option<String>,
+    pub color: Option<String>,
+    pub style: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ClipboardItem {
+    pub id: String,
+    pub kind: String, // "text" | "link" | "hex" | "image"
+    pub content: String,
+    pub asset_hash: Option<String>,
+    pub media_url: Option<String>,
+    pub thumb_url: Option<String>,
+    pub pinned: bool,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkspacePreset {
+    pub id: String,
+    pub name: String,
+    pub icon: String,
+    pub color: String,
+    pub description: String,
+    pub target_section: String,
+    pub social_account_id: Option<String>,
+    pub split_view_mode: String, // "none" | "tasks" | "notes" | "drafts"
+    pub storyboard_id: Option<String>,
+    pub focus_shield: bool,
+    pub task_filter: Option<String>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct UpsertWorkspacePresetInput {
+    pub id: Option<String>,
+    pub name: String,
+    pub icon: Option<String>,
+    pub color: Option<String>,
+    pub description: Option<String>,
+    pub target_section: String,
+    pub social_account_id: Option<String>,
+    pub split_view_mode: Option<String>,
+    pub storyboard_id: Option<String>,
+    pub focus_shield: Option<bool>,
+    pub task_filter: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ContentDraft {
+    pub id: String,
+    pub title: String,
+    pub platform: String,
+    pub social_account_id: Option<String>,
+    pub hook: String,
+    pub caption: String,
+    pub hashtags: Vec<String>,
+    pub checklist: Vec<DraftChecklistItem>,
+    pub status: String, // "idea" | "drafting" | "ready" | "posted"
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DraftChecklistItem {
+    pub id: String,
+    pub label: String,
+    pub done: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct UpsertContentDraftInput {
+    pub id: Option<String>,
+    pub title: String,
+    pub platform: Option<String>,
+    pub social_account_id: Option<String>,
+    pub hook: Option<String>,
+    pub caption: Option<String>,
+    pub hashtags: Option<Vec<String>>,
+    pub checklist: Option<Vec<DraftChecklistItem>>,
+    pub status: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct McpMacroStep {
+    pub server_id: String, // "pulse-builtin" or external server id
+    pub tool_name: String,
+    pub arguments: serde_json::Value,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct McpMacro {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub hotkey: Option<String>,
+    pub schedule_hhmm: Option<String>,
+    pub steps: Vec<McpMacroStep>,
+    pub last_run_at: Option<String>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct UpsertMcpMacroInput {
+    pub id: Option<String>,
+    pub name: String,
+    pub description: Option<String>,
+    pub hotkey: Option<String>,
+    pub schedule_hhmm: Option<String>,
+    pub steps: Vec<McpMacroStep>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct McpMacroRunResult {
+    pub macro_id: String,
+    pub macro_name: String,
+    pub outputs: Vec<AiToolCallTrace>,
+    pub ran_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BackupInfo {
+    pub file_name: String,
+    pub file_path: String,
+    pub size_bytes: u64,
+    pub created_at: String,
+}
+
+// ============================================================
+// LOCAL GPU LLM ENGINE (8GB VRAM OPTIMIZED)
+// ============================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GpuHardwareInfo {
+    pub gpu_name: String,
+    pub vendor: String, // "nvidia" | "amd" | "cpu"
+    pub vram_total_mb: u64,
+    pub vram_used_mb: u64,
+    pub vram_free_mb: u64,
+    pub temperature_c: Option<u32>,
+    pub gpu_util_pct: Option<u32>,
+    pub cuda_version: Option<String>,
+    pub cpu_threads: u32,
+    pub recommended_backend: String, // "cuda13" | "cuda12" | "vulkan"
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LocalLlmConfig {
+    pub backend: String,        // "cuda13" | "cuda12" | "vulkan"
+    pub ctx_size: u32,          // 4096 | 8192 | 16384 | 32768
+    pub gpu_layers: i32,        // -1 = smart auto for 8GB VRAM, 0..99 explicit
+    pub kv_cache_quant: String, // "q8_0" | "q4_0" | "f16"
+    pub flash_attn: bool,
+    pub threads: u32,
+    pub temperature: f32,
+    pub max_tokens: u32,
+    pub fast_mode: bool,        // true = direct instant output (no slow <think> block)
+    pub inject_live_tasks: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct UpdateLocalLlmConfigInput {
+    pub backend: Option<String>,
+    pub ctx_size: Option<u32>,
+    pub gpu_layers: Option<i32>,
+    pub kv_cache_quant: Option<String>,
+    pub flash_attn: Option<bool>,
+    pub threads: Option<u32>,
+    pub temperature: Option<f32>,
+    pub max_tokens: Option<u32>,
+    pub fast_mode: Option<bool>,
+    pub inject_live_tasks: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LocalLlmModel {
+    pub id: String,
+    pub name: String,
+    pub repo_id: String,
+    pub file_name: String,
+    pub download_url: String,
+    pub quant: String,
+    pub params_label: String,
+    pub size_bytes: u64,
+    pub vram_est_gb: f64,
+    pub description: String,
+    pub is_default: bool,
+    pub supports_thinking: bool,
+    pub downloaded: bool,
+    pub local_path: Option<String>,
+    pub partial_bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LocalLlmDownloadProgress {
+    pub id: String,
+    pub name: String,
+    pub downloaded_bytes: u64,
+    pub total_bytes: u64,
+    pub percent: f64,
+    pub speed_mbps: f64,
+    pub eta_secs: u64,
+    pub status: String, // "downloading" | "extracting" | "done" | "cancelled" | "error"
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LocalLlmStatus {
+    pub state: String, // "stopped" | "starting" | "ready" | "error"
+    pub engine_installed: bool,
+    pub installed_backends: Vec<String>,
+    pub active_model_id: Option<String>,
+    pub active_model_name: Option<String>,
+    pub active_backend: Option<String>,
+    pub port: u16,
+    pub endpoint: String,
+    pub ctx_size: u32,
+    pub gpu_layers_used: i32,
+    pub uptime_secs: u64,
+    pub last_error: Option<String>,
+    pub hardware: GpuHardwareInfo,
+    pub config: LocalLlmConfig,
+    pub active_downloads: Vec<LocalLlmDownloadProgress>,
+    #[serde(default)]
+    pub vision_enabled: bool,
+    #[serde(default)]
+    pub vision_projector: Option<String>,
+}
+
+/// Real-time combined PC Hardware + GPU + Local AI Neural Engine telemetry snapshot
+/// powering Pulse's Live AI & PC Mini-Dashboard Cockpit.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AiPcTelemetrySnapshot {
+    // PC System Hardware
+    pub sys_cpu_pct: f32,
+    pub sys_ram_used_gb: f64,
+    pub sys_ram_total_gb: f64,
+    pub sys_ram_pct: f32,
+    pub pulse_ram_mb: f64,
+    pub webview_ram_mb: f64,
+    pub llama_ram_mb: f64,
+    pub llama_cpu_pct: f32,
+    pub llama_pid: Option<u32>,
+    // NVIDIA / GPU Live Hardware
+    pub gpu_name: String,
+    pub vendor: String,
+    pub gpu_util_pct: u32,
+    pub gpu_mem_ctrl_pct: u32,
+    pub vram_used_mb: u64,
+    pub vram_free_mb: u64,
+    pub vram_total_mb: u64,
+    pub temperature_c: Option<u32>,
+    pub power_draw_w: Option<f32>,
+    pub power_limit_w: Option<f32>,
+    pub gpu_clock_mhz: Option<u32>,
+    pub cuda_version: Option<String>,
+    // Local AI Neural Engine Live Pipeline
+    pub engine_state: String,
+    pub active_model_name: Option<String>,
+    pub active_backend: Option<String>,
+    pub gpu_layers_used: i32,
+    pub phase: String, // "idle" | "assembling_context" | "prefilling_kv" | "generating" | "running_tool" | "enforcing_action" | "recovering"
+    pub phase_detail: String,
+    pub active_tool: Option<String>,
+    pub round: u8,
+    pub max_rounds: u8,
+    pub tok_per_sec: f64,
+    pub peak_tok_per_sec: f64,
+    pub ttft_ms: u64,
+    pub generated_tokens: u64,
+    pub prompt_tokens: usize,
+    pub ctx_size: usize,
+    pub elapsed_ms: u64,
+    pub last_chunk_age_ms: u64,
+    pub stall_warning: bool,
+    pub stalls_recovered: u32,
+    pub tools_executed: u32,
+    pub slot_processing: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HfModelSearchHit {
+    pub repo_id: String,
+    pub downloads: u64,
+    pub likes: u64,
+    pub tags: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HfRepoGgufFile {
+    pub repo_id: String,
+    pub file_name: String,
+    pub quant: String,
+    pub size_bytes: u64,
+    pub vram_fit: String, // "ideal_8gb" | "tight_8gb" | "hybrid_offload" | "unknown"
+    pub download_url: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AiChatSession {
+    pub id: String,
+    pub title: String,
+    pub messages: Vec<AiChatMessage>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+// ============================================================
+// NATIVE RUST AUTOMATIONS ENGINE (WORKFLOWS, TRIGGERS & RUNS)
+// ============================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AutomationNode {
+    pub id: String,
+    pub node_type: String,
+    pub label: String,
+    #[serde(default)]
+    pub x: f64,
+    #[serde(default)]
+    pub y: f64,
+    #[serde(default)]
+    pub config: Value,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AutomationEdge {
+    pub id: String,
+    pub from: String,
+    pub to: String,
+    #[serde(default)]
+    pub condition_branch: Option<String>, // None | "true" | "false"
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Automation {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub icon: String,
+    pub color: String,
+    pub enabled: bool,
+    #[serde(default)]
+    pub strict_local: bool,
+    pub builder_mode: String, // "linear" | "graph"
+    pub trigger: Value,
+    pub nodes: Vec<AutomationNode>,
+    pub edges: Vec<AutomationEdge>,
+    pub scoped_mcp_tools: Vec<String>,
+    pub created_at: String,
+    pub updated_at: String,
+    pub last_run_at: Option<String>,
+    pub run_count: i64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct UpsertAutomationInput {
+    pub id: Option<String>,
+    pub name: String,
+    pub description: Option<String>,
+    pub icon: Option<String>,
+    pub color: Option<String>,
+    pub enabled: Option<bool>,
+    pub strict_local: Option<bool>,
+    pub builder_mode: Option<String>,
+    pub trigger: Value,
+    pub nodes: Vec<AutomationNode>,
+    pub edges: Vec<AutomationEdge>,
+    pub scoped_mcp_tools: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AutomationStepLog {
+    pub node_id: String,
+    pub node_type: String,
+    pub label: String,
+    #[serde(default = "default_step_lane")]
+    pub lane: String, // "native_local" | "local_gpu" | "external_cloud"
+    pub status: String, // "success" | "failed" | "skipped" | "waiting_approval" | "dry_run"
+    pub duration_ms: i64,
+    pub resolved_input: Value,
+    pub output: Value,
+    pub error: Option<String>,
+}
+
+fn default_step_lane() -> String {
+    "native_local".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AutomationRun {
+    pub id: String,
+    pub automation_id: String,
+    pub status: String, // "running" | "waiting_approval" | "success" | "failed" | "dry_run"
+    pub trigger_payload: Value,
+    pub steps_log: Vec<AutomationStepLog>,
+    pub duration_ms: i64,
+    pub error_message: Option<String>,
+    pub started_at: String,
+    pub finished_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AutomationEngineStatus {
+    pub total_automations: usize,
+    pub enabled_automations: usize,
+    pub active_runs: usize,
+    pub waiting_approvals: usize,
+    pub watched_folders: usize,
+    pub webhook_base_url: String,
+    pub native_lane_active: usize,
+    pub gpu_lane_busy: bool,
+    pub gpu_lane_queued: usize,
+    pub external_lane_active: usize,
+    pub gpu_vram_free_mb: u64,
+    pub gpu_vram_total_mb: u64,
+    pub gpu_idle_unload_mins: u32,
+}
+
+// ============================================================
+// PHASE 1: COGNITIVE CORE (3-LAYER BRAIN, SEMANTIC MEMORY & MCP PARITY)
+// ============================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TimelineEvent {
+    pub id: String,
+    pub timestamp: String,
+    pub time_hhmm: String,
+    pub event_type: String,
+    pub summary: String,
+    pub payload: Value,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SemanticMemoryHit {
+    pub id: String,
+    pub kind: String, // "note" | "clipboard" | "draft" | "storyboard_card" | "automation" | "mcp_tool" | "task"
+    pub ref_id: String,
+    pub title: String,
+    pub snippet: String,
+    pub score: f64,
+    pub metadata: Value,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UiContextSnapshot {
+    pub active_section: String,
+    pub active_storyboard_id: Option<String>,
+    pub active_storyboard_name: Option<String>,
+    pub active_automation_id: Option<String>,
+    pub active_social_id: Option<String>,
+    pub focus_timer_running: bool,
+    pub focus_timer_mode: Option<String>,
+    pub focus_timer_remaining_secs: i64,
+    pub focus_task_title: Option<String>,
+}
+
+impl Default for UiContextSnapshot {
+    fn default() -> Self {
+        Self {
+            active_section: "today".to_string(),
+            active_storyboard_id: None,
+            active_storyboard_name: None,
+            active_automation_id: None,
+            active_social_id: None,
+            focus_timer_running: false,
+            focus_timer_mode: None,
+            focus_timer_remaining_secs: 0,
+            focus_task_title: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct McpElicitationRequest {
+    pub request_id: String,
+    pub server_id: String,
+    pub server_name: String,
+    pub mode: String, // "form" | "url"
+    pub message: String,
+    pub requested_schema: Option<Value>,
+    pub url: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BrainStatus {
+    pub vec_extension_active: bool,
+    pub indexed_memories: usize,
+    pub recent_events_count: usize,
+    pub manifesto_est_tokens: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ActionLedgerEntry {
+    pub id: String,
+    pub actor: String,         // "local_ai" | "mcp_server" | "automation" | "user"
+    pub tool_name: String,
+    pub module: String,        // "tasks" | "storyboard" | "drafts" | "notes" | "goals" | "automations" | "clipboard" | "workspace"
+    pub action: String,        // "create" | "update" | "delete" | "run" | "navigate"
+    pub entity_id: Option<String>,
+    pub entity_title: String,
+    pub location_hint: String, // e.g. "Storyboard > Pulse 2.0 Launch Reel > Card #2"
+    pub summary: String,
+    pub created_at: String,
+}
+
+// ============================================================
+// STUDIO VIDEO INTELLIGENCE & MULTI-PLATFORM SOCIAL SYNTHESIS
+// ============================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VideoKeyframe {
+    pub timestamp_secs: f64,
+    pub label: String,
+    pub asset_hash: String,
+    pub media_url: String,
+    pub thumb_url: Option<String>,
+    pub scene_score: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VideoAudioTelemetry {
+    pub has_audio: bool,
+    pub mean_volume_db: Option<f64>,
+    pub max_volume_db: Option<f64>,
+    pub hook_energy: String, // "punchy" | "balanced" | "soft" | "silent"
+    pub silence_gaps: Vec<f64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VideoStoryboardBeat {
+    pub beat_index: usize,
+    pub timecode: String,
+    pub duration_secs: f64,
+    pub title: String,
+    pub shot_type: String,
+    pub camera_move: String,
+    pub visual_direction: String,
+    pub dialogue_vo: String,
+    pub keyframe_hash: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SocialPostVariant {
+    pub platform: String, // "tiktok" | "instagram" | "youtube" | "x" | "linkedin" | "threads"
+    #[serde(default = "default_true_bool")]
+    pub enabled: bool,
+    pub hook: String,
+    pub caption: String,
+    #[serde(default)]
+    pub hashtags: Vec<String>,
+    #[serde(default)]
+    pub cta: String,
+    #[serde(default)]
+    pub best_time: String,
+    #[serde(default)]
+    pub tone_note: String,
+}
+
+fn default_true_bool() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TranscriptSegment {
+    pub start_secs: f64,
+    pub end_secs: f64,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VideoEngineStatus {
+    pub ffmpeg_available: bool,
+    pub whisper_installed: bool,
+    pub whisper_model_installed: bool,
+    pub vision_model_ready: bool,
+    pub vision_model_name: Option<String>,
+    pub available_vision_models: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VideoAnalysisResult {
+    pub id: String,
+    pub asset_hash: String,
+    pub board_id: Option<String>,
+    pub card_id: Option<String>,
+    pub file_name: String,
+    pub file_path: String,
+    pub duration_secs: f64,
+    pub width: i64,
+    pub height: i64,
+    pub aspect_ratio: String,
+    pub fps: f64,
+    pub video_codec: String,
+    pub audio_codec: Option<String>,
+    pub bitrate_kbps: i64,
+    pub audio: VideoAudioTelemetry,
+    pub palette_hex: Vec<String>,
+    pub keyframes: Vec<VideoKeyframe>,
+    pub ai_summary: String,
+    pub creative_angle: String,
+    pub hook_score: i64,
+    pub pacing_verdict: String,
+    pub viral_hooks: Vec<String>,
+    pub recommended_cuts: Vec<String>,
+    pub storyboard_beats: Vec<VideoStoryboardBeat>,
+    pub platform_posts: Vec<SocialPostVariant>,
+    pub vision_mode: String,
+    #[serde(default)]
+    pub transcript: String,
+    #[serde(default)]
+    pub transcript_segments: Vec<TranscriptSegment>,
+    #[serde(default)]
+    pub visual_description: String,
+    #[serde(default)]
+    pub genre_vibe: String,
+    #[serde(default)]
+    pub contact_sheet_url: Option<String>,
+    #[serde(default)]
+    pub scene_cut_timestamps: Vec<f64>,
+    #[serde(default)]
+    pub needs_vision_rerun: bool,
+    pub created_at: String,
+}

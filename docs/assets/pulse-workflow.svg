@@ -1,0 +1,114 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 430" width="1600" height="430" role="img" aria-label="Pulse System Architecture &amp; Real-Time Workflow Loop">
+  <defs>
+    <linearGradient id="wbg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#070910"/>
+      <stop offset="100%" stop-color="#0C1020"/>
+    </linearGradient>
+    <marker id="arrowCyan" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#22D3EE"/>
+    </marker>
+    <marker id="arrowIndigo" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#818CF8"/>
+    </marker>
+    <marker id="arrowEmerald" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#34D399"/>
+    </marker>
+  </defs>
+
+  <rect width="1600" height="430" rx="22" fill="url(#wbg)" stroke="#FFFFFF" stroke-opacity="0.10" stroke-width="1.5"/>
+
+  <text x="48" y="48" fill="#E2E8F0" font-family="'Inter', -apple-system, 'Segoe UI', sans-serif" font-size="18" font-weight="700">
+    PULSE REAL-TIME ARCHITECTURE — ONE RUST CORE, FOUR CHAMBERS, ZERO SYNC DRIFT
+  </text>
+  <text x="48" y="70" fill="#64748B" font-family="'JetBrains Mono', Consolas, monospace" font-size="12">
+    UI Actions · Local GPU AI · Cloud APIs (Gemini / Claude / GPT) · External MCP Agents (Cursor / Claude Desktop / Antigravity)
+  </text>
+
+  <!-- Column 1: Triggers & Interfaces -->
+  <g transform="translate(48, 102)" font-family="'Inter', 'Segoe UI', sans-serif">
+    <rect width="330" height="284" rx="16" fill="#0F1426" stroke="#818CF8" stroke-opacity="0.4" stroke-width="1.2"/>
+    <text x="20" y="32" fill="#A5B4FC" font-family="'JetBrains Mono', monospace" font-size="12" font-weight="700">1. FOUR CHAMBERS UI &amp; INPUTS</text>
+
+    <rect x="18" y="48" width="294" height="46" rx="10" fill="#161C34" stroke="#FFFFFF" stroke-opacity="0.08"/>
+    <text x="32" y="68" fill="#F8FAFC" font-size="13" font-weight="600">Plan Chamber</text>
+    <text x="32" y="84" fill="#94A3B8" font-size="11">Inbox · Today · Week · Month · OKRs · Focus</text>
+
+    <rect x="18" y="104" width="294" height="46" rx="10" fill="#161C34" stroke="#FFFFFF" stroke-opacity="0.08"/>
+    <text x="32" y="124" fill="#F8FAFC" font-size="13" font-weight="600">Studio Chamber</text>
+    <text x="32" y="140" fill="#94A3B8" font-size="11">Storyboards · Video AI · Captions · Clipboard</text>
+
+    <rect x="18" y="160" width="294" height="46" rx="10" fill="#161C34" stroke="#FFFFFF" stroke-opacity="0.08"/>
+    <text x="32" y="180" fill="#F8FAFC" font-size="13" font-weight="600">Social Chamber</text>
+    <text x="32" y="196" fill="#94A3B8" font-size="11">Isolated Multi-Account WebView2 · Split-View</text>
+
+    <rect x="18" y="216" width="294" height="50" rx="10" fill="#161C34" stroke="#FFFFFF" stroke-opacity="0.08"/>
+    <text x="32" y="236" fill="#F8FAFC" font-size="13" font-weight="600">OS Triggers &amp; Global Hotkeys</text>
+    <text x="32" y="253" fill="#94A3B8" font-size="11">Ctrl+Shift+Space · Folder Watch · Clipboard · Cron</text>
+  </g>
+
+  <!-- Arrow 1 -> 2 -->
+  <line x1="382" y1="244" x2="444" y2="244" stroke="#818CF8" stroke-width="2.5" marker-end="url(#arrowIndigo)" marker-start="url(#arrowIndigo)"/>
+
+  <!-- Column 2: Rust Cognitive Core -->
+  <g transform="translate(450, 102)" font-family="'Inter', 'Segoe UI', sans-serif">
+    <rect width="360" height="284" rx="16" fill="#0D1726" stroke="#22D3EE" stroke-opacity="0.45" stroke-width="1.5"/>
+    <text x="20" y="32" fill="#22D3EE" font-family="'JetBrains Mono', monospace" font-size="12" font-weight="700">2. RUST COGNITIVE CORE (~40MB)</text>
+
+    <rect x="18" y="48" width="324" height="54" rx="10" fill="#122136" stroke="#22D3EE" stroke-opacity="0.25"/>
+    <text x="32" y="70" fill="#F8FAFC" font-size="13.5" font-weight="700">SQLite WAL + FTS5 + sqlite-vec</text>
+    <text x="32" y="88" fill="#94A3B8" font-size="11">Sub-5ms CRUD, full-text search &amp; semantic recall</text>
+
+    <rect x="18" y="112" width="324" height="54" rx="10" fill="#122136" stroke="#22D3EE" stroke-opacity="0.25"/>
+    <text x="32" y="134" fill="#F8FAFC" font-size="13.5" font-weight="700">3-Layer Pulse OS Brain</text>
+    <text x="32" y="152" fill="#94A3B8" font-size="11">Spatial World Map · Action Ledger · Event Bus</text>
+
+    <rect x="18" y="176" width="324" height="90" rx="10" fill="#122136" stroke="#22D3EE" stroke-opacity="0.25"/>
+    <text x="32" y="198" fill="#F8FAFC" font-size="13.5" font-weight="700">48-Tool Unified Command Gateway</text>
+    <text x="32" y="218" fill="#94A3B8" font-size="11">• Tasks, Bulk Ops, Calendar, OKRs, Focus Timer</text>
+    <text x="32" y="236" fill="#94A3B8" font-size="11">• Storyboards, Video AI, Captions, Social Accounts</text>
+    <text x="32" y="254" fill="#94A3B8" font-size="11">• Live UI Driving (drive_ui) &amp; Real-Time Sync</text>
+  </g>
+
+  <!-- Arrow 2 -> 3 -->
+  <line x1="814" y1="184" x2="876" y2="184" stroke="#22D3EE" stroke-width="2.5" marker-end="url(#arrowCyan)" marker-start="url(#arrowCyan)"/>
+  <line x1="814" y1="304" x2="876" y2="304" stroke="#34D399" stroke-width="2.5" marker-end="url(#arrowEmerald)" marker-start="url(#arrowEmerald)"/>
+
+  <!-- Column 3: AI & 3-Lane Automations -->
+  <g transform="translate(882, 102)" font-family="'Inter', 'Segoe UI', sans-serif">
+    <rect width="330" height="134" rx="16" fill="#0F1B1D" stroke="#34D399" stroke-opacity="0.4" stroke-width="1.2"/>
+    <text x="20" y="30" fill="#34D399" font-family="'JetBrains Mono', monospace" font-size="12" font-weight="700">3A. AI COMMAND ENGINES</text>
+    <text x="20" y="56" fill="#F8FAFC" font-size="13" font-weight="600">Local GGUF (4B → 70B+)</text>
+    <text x="20" y="74" fill="#94A3B8" font-size="11">CUDA 13/12 · PrismML Ternary · Vulkan · CPU</text>
+    <text x="20" y="99" fill="#F8FAFC" font-size="13" font-weight="600">9 Cloud &amp; Local APIs (OS Keychain)</text>
+    <text x="20" y="117" fill="#94A3B8" font-size="11">Gemini · Claude · GPT · OpenRouter · Ollama</text>
+
+    <rect y="150" width="330" height="134" rx="16" fill="#171226" stroke="#C084FC" stroke-opacity="0.4" stroke-width="1.2"/>
+    <text x="20" y="180" fill="#C084FC" font-family="'JetBrains Mono', monospace" font-size="12" font-weight="700">3B. 3-LANE AUTOMATIONS</text>
+    <text x="20" y="206" fill="#34D399" font-family="'JetBrains Mono', monospace" font-size="11.5" font-weight="700">LANE 1 · LOCAL (Parallel, &lt;10ms)</text>
+    <text x="20" y="228" fill="#22D3EE" font-family="'JetBrains Mono', monospace" font-size="11.5" font-weight="700">LANE 2 · LOCAL AI (VRAM-Safe Queue)</text>
+    <text x="20" y="250" fill="#38BDF8" font-family="'JetBrains Mono', monospace" font-size="11.5" font-weight="700">LANE 3 · CLOUD / MCP (Async Retry Pool)</text>
+    <text x="20" y="272" fill="#94A3B8" font-size="11">+ Human-in-the-Loop Studio Taste Review</text>
+  </g>
+
+  <!-- Arrow 3 -> 4 -->
+  <line x1="1216" y1="244" x2="1272" y2="244" stroke="#34D399" stroke-width="2.5" marker-end="url(#arrowEmerald)" marker-start="url(#arrowEmerald)"/>
+
+  <!-- Column 4: Bidirectional MCP Ecosystem -->
+  <g transform="translate(1278, 102)" font-family="'Inter', 'Segoe UI', sans-serif">
+    <rect width="274" height="284" rx="16" fill="#111526" stroke="#6366F1" stroke-opacity="0.4" stroke-width="1.2"/>
+    <text x="18" y="32" fill="#818CF8" font-family="'JetBrains Mono', monospace" font-size="12" font-weight="700">4. BIDIRECTIONAL MCP</text>
+
+    <rect x="16" y="50" width="242" height="102" rx="10" fill="#161D36" stroke="#FFFFFF" stroke-opacity="0.08"/>
+    <text x="28" y="72" fill="#F8FAFC" font-size="13" font-weight="600">Built-In MCP Server</text>
+    <text x="28" y="92" fill="#22D3EE" font-family="'JetBrains Mono', monospace" font-size="10.5">127.0.0.1:41937/mcp</text>
+    <text x="28" y="110" fill="#22D3EE" font-family="'JetBrains Mono', monospace" font-size="10.5">pulse.exe --mcp-stdio</text>
+    <text x="28" y="134" fill="#94A3B8" font-size="11">Control Pulse from Claude,</text>
+    <text x="28" y="147" fill="#94A3B8" font-size="11">Antigravity, Cursor &amp; Codex</text>
+
+    <rect x="16" y="166" width="242" height="100" rx="10" fill="#161D36" stroke="#FFFFFF" stroke-opacity="0.08"/>
+    <text x="28" y="188" fill="#F8FAFC" font-size="13" font-weight="600">Native MCP Client Hub</text>
+    <text x="28" y="208" fill="#94A3B8" font-size="11">Connect external stdio &amp;</text>
+    <text x="28" y="224" fill="#94A3B8" font-size="11">Streamable HTTP servers</text>
+    <text x="28" y="246" fill="#34D399" font-family="'JetBrains Mono', monospace" font-size="10.5">GitHub · Filesystem · Fetch</text>
+  </g>
+</svg>

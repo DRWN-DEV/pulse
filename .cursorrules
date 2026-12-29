@@ -1,0 +1,9 @@
+# Cursor Rules for Pulse (Tauri v2 + Rust + React 19 + TypeScript)
+# Master engineering guide: see AGENTS.md and ARCHITECTURE.md in the repo root.
+
+- Always consult AGENTS.md before editing Rust (`src-tauri/src/`) or React (`src/`) files.
+- Keep TypeScript (`src/types/index.ts`, `src/lib/tauri.ts`) strictly in sync with Rust Serde models (`src-tauri/src/models.rs`) and commands (`src-tauri/src/commands/mod.rs`).
+- Never replace native WebView2 social spaces (`src-tauri/src/social/mod.rs`) with `<iframe>` elements.
+- Every data mutation must emit `pulse://external-data-mutated` so UI, Local AI, Cloud AI, and MCP stay synced in real time.
+- Maintain hardware-agnostic GPU/CPU support (4GB laptops to 48GB+ workstations and pure CPU); never hardcode specific GPU names or VRAM limits.
+- Verify changes with `npm run typecheck`, `npm run build`, `cargo clippy --all-targets -- -D warnings`, and `cargo test --lib`.

@@ -1,0 +1,1112 @@
+export type Horizon = "inbox" | "today" | "week" | "month" | "backlog";
+export type TaskStatus = "inbox" | "todo" | "in_progress" | "done" | "archived";
+export type ThemeMode = "dark" | "light";
+export type AccentTheme = "indigo" | "emerald" | "amber" | "rose" | "cyan";
+
+export type AppSection =
+  | "inbox"
+  | "today"
+  | "week"
+  | "month"
+  | "goals"
+  | "filters"
+  | "notes"
+  | "analytics"
+  | "storyboard"
+  | "clipboard"
+  | "drafts"
+  | "local_ai"
+  | "automations"
+  | "mcp"
+  | "social";
+
+export interface Tag {
+  id: string;
+  name: string;
+  color: string;
+}
+
+export interface Subtask {
+  id: string;
+  task_id: string;
+  title: string;
+  is_done: boolean;
+  sort_order: number;
+}
+
+export interface Task {
+  id: string;
+  title: string;
+  notes_md: string;
+  status: TaskStatus;
+  horizon: Horizon;
+  priority: number; // 0 = none, 1 = low, 2 = medium, 3 = high
+  due_date: string | null; // YYYY-MM-DD
+  scheduled_date: string | null; // YYYY-MM-DD
+  time_block_start: string | null; // HH:MM
+  time_block_end: string | null; // HH:MM
+  effort_mins: number | null;
+  actual_mins: number;
+  recurrence_rule: string | null; // daily | weekdays | weekly | monthly | null
+  goal_id: string | null;
+  social_account_id: string | null;
+  sort_order: number;
+  completed_at: string | null;
+  created_at: string;
+  updated_at: string;
+  subtasks: Subtask[];
+  tags: Tag[];
+}
+
+export interface CreateTaskInput {
+  title: string;
+  notes_md?: string;
+  status?: TaskStatus;
+  horizon?: Horizon;
+  priority?: number;
+  due_date?: string | null;
+  scheduled_date?: string | null;
+  time_block_start?: string | null;
+  time_block_end?: string | null;
+  effort_mins?: number | null;
+  recurrence_rule?: string | null;
+  goal_id?: string | null;
+  social_account_id?: string | null;
+  tag_names?: string[];
+}
+
+export interface UpdateTaskInput {
+  id: string;
+  title?: string;
+  notes_md?: string;
+  status?: TaskStatus;
+  horizon?: Horizon;
+  priority?: number;
+  due_date?: string | null;
+  scheduled_date?: string | null;
+  time_block_start?: string | null;
+  time_block_end?: string | null;
+  effort_mins?: number | null;
+  actual_mins?: number;
+  recurrence_rule?: string | null;
+  goal_id?: string | null;
+  social_account_id?: string | null;
+  sort_order?: number;
+  tag_names?: string[];
+}
+
+export interface ParsedQuickCapture {
+  title: string;
+  priority: number;
+  due_date: string | null;
+  scheduled_date: string | null;
+  time_block_start: string | null;
+  time_block_end: string | null;
+  effort_mins: number | null;
+  recurrence_rule: string | null;
+  horizon: Horizon;
+  tags: string[];
+}
+
+export interface Goal {
+  id: string;
+  title: string;
+  description: string;
+  horizon: "quarterly" | "yearly";
+  period_label: string;
+  color: string;
+  target_value: number;
+  current_value: number;
+  unit: string;
+  status: "active" | "completed" | "paused";
+  linked_task_count: number;
+  completed_task_count: number;
+  progress_pct: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface Habit {
+  id: string;
+  title: string;
+  icon: string;
+  color: string;
+  frequency: "daily" | "weekly";
+  target_per_week: number;
+  current_streak: number;
+  best_streak: number;
+  completed_today: boolean;
+  recent_dates: string[]; // YYYY-MM-DD completed in last 112 days
+  created_at: string;
+}
+
+export interface Note {
+  id: string;
+  title: string;
+  content_md: string;
+  task_id: string | null;
+  social_account_id: string | null;
+  pinned: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface FocusSession {
+  id: string;
+  task_id: string | null;
+  started_at: string;
+  ended_at: string | null;
+  duration_mins: number;
+  mode: "pomodoro" | "flow" | "short_break" | "long_break";
+  completed: boolean;
+}
+
+export interface AnalyticsSummary {
+  completed_today: number;
+  completed_this_week: number;
+  completed_this_month: number;
+  overdue_count: number;
+  focus_mins_today: number;
+  focus_mins_week: number;
+  completion_by_horizon: { horizon: string; total: number; completed: number }[];
+  daily_velocity: { date: string; completed: number; focus_mins: number }[];
+  tag_breakdown: { tag: string; color: string; count: number }[];
+  habit_heatmap: { date: string; count: number }[];
+}
+
+export interface SocialAccount {
+  id: string;
+  name: string;
+  platform: string;
+  account_label: string;
+  url: string;
+  current_url: string;
+  icon: string;
+  color: string;
+  profile_dir_key: string;
+  is_pinned: boolean;
+  auto_sleep_mins: number;
+  muted: boolean;
+  feed_blocker: boolean;
+  zoom_level: number;
+  user_agent_mode: "desktop" | "mobile";
+  sort_order: number;
+  runtime_state: "sleeping" | "active" | "background";
+  last_active_at: string | null;
+}
+
+export interface CreateSocialAccountInput {
+  name: string;
+  platform: string;
+  account_label?: string;
+  url: string;
+  icon: string;
+  color: string;
+  auto_sleep_mins?: number;
+}
+
+export interface UpdateSocialAccountInput {
+  id: string;
+  name?: string;
+  account_label?: string;
+  url?: string;
+  color?: string;
+  auto_sleep_mins?: number;
+  is_pinned?: boolean;
+}
+
+export interface SocialModalDraft {
+  mode: "create" | "add_to_platform" | "edit";
+  platform?: string;
+  name?: string;
+  url?: string;
+  icon?: string;
+  color?: string;
+  account?: SocialAccount;
+}
+
+export interface McpServerConfig {
+  id: string;
+  name: string;
+  transport: "stdio" | "http";
+  command: string | null;
+  args: string[];
+  env: Record<string, string>;
+  url: string | null;
+  headers: Record<string, string>;
+  enabled: boolean;
+  auto_restart: boolean;
+  preset_key: string | null;
+  status: "disconnected" | "connecting" | "connected" | "error";
+  last_error: string | null;
+  tool_count: number;
+  resource_count: number;
+  prompt_count: number;
+}
+
+export interface McpToolInfo {
+  server_id: string;
+  server_name: string;
+  name: string;
+  description: string | null;
+  input_schema: Record<string, unknown>;
+}
+
+export interface McpResourceInfo {
+  server_id: string;
+  server_name: string;
+  uri: string;
+  name: string;
+  description: string | null;
+  mime_type: string | null;
+}
+
+export interface McpPromptInfo {
+  server_id: string;
+  server_name: string;
+  name: string;
+  description: string | null;
+  arguments: { name: string; description?: string; required?: boolean }[];
+}
+
+export interface McpLogEntry {
+  id: string;
+  timestamp: string;
+  server_id: string;
+  server_name: string;
+  direction: "outbound" | "inbound" | "system";
+  method: string;
+  payload: unknown;
+  duration_ms: number | null;
+  is_error: boolean;
+}
+
+export interface BuiltInMcpStatus {
+  running: boolean;
+  port: number;
+  http_endpoint: string;
+  executable_path: string;
+  exposed_tools: number;
+  requests_served: number;
+}
+
+export interface SystemMetrics {
+  app_ram_mb: number;
+  webview_ram_mb: number;
+  total_ram_mb: number;
+  cpu_percent: number;
+  active_webviews: number;
+  sleeping_webviews: number;
+  connected_mcp_servers: number;
+  uptime_secs: number;
+}
+
+export interface AppSettings {
+  theme: ThemeMode;
+  accent: AccentTheme;
+  motion_intensity: "hyper" | "snappy" | "reduced";
+  global_hotkey: string;
+  default_sleep_mins: number;
+  focus_shield_auto: boolean;
+  focus_sound_enabled: boolean;
+  minimize_to_tray: boolean;
+  reminder_notifications: boolean;
+  auto_backup_hours: number;
+  mcp_server_port: number;
+  mcp_server_enabled: boolean;
+  ai_provider:
+    | "local"
+    | "gemini"
+    | "openai"
+    | "anthropic"
+    | "openrouter"
+    | "deepseek"
+    | "groq"
+    | "ollama"
+    | "custom";
+  ai_model: string;
+  ai_endpoint: string;
+  has_api_key: boolean;
+}
+
+export interface GlobalSearchResult {
+  tasks: Task[];
+  notes: Note[];
+}
+
+export interface AiToolCallTrace {
+  server_name: string;
+  tool_name: string;
+  arguments: unknown;
+  result: unknown;
+  is_error?: boolean;
+}
+
+export interface AiChatMessage {
+  role: "user" | "assistant" | "tool";
+  content: string;
+  tool_calls?: AiToolCallTrace[];
+  timestamp: string;
+}
+
+export interface AssetRecord {
+  hash: string;
+  file_name: string;
+  mime_type: string;
+  media_kind: "image" | "video" | "audio" | "file";
+  size_bytes: number;
+  width: number | null;
+  height: number | null;
+  duration_secs: number | null;
+  file_path: string;
+  thumb_path: string | null;
+  media_url: string;
+  thumb_url: string | null;
+  created_at: string;
+}
+
+export interface Storyboard {
+  id: string;
+  name: string;
+  description: string;
+  aspect_ratio: "9:16" | "16:9" | "1:1";
+  card_count: number;
+  total_duration_secs: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface DrawStroke {
+  id: string;
+  tool: "pen" | "arrow" | "rect" | "text";
+  color: string;
+  width: number;
+  points: { x: number; y: number }[];
+  text?: string;
+}
+
+export interface StoryboardCard {
+  id: string;
+  board_id: string;
+  card_type: "image" | "video" | "audio" | "palette" | "web" | "widget" | "script" | "note";
+  title: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  z_index: number;
+  asset_hash: string | null;
+  media_url: string | null;
+  thumb_url: string | null;
+  data_json: Record<string, unknown>;
+  annotations_json: DrawStroke[];
+  duration_secs: number;
+  seq_order: number;
+  linked_task_id: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export type EdgeAnchor = "top" | "right" | "bottom" | "left" | "auto";
+export type EdgeStyle = "animated" | "solid" | "dashed";
+
+export interface StoryboardEdge {
+  id: string;
+  board_id: string;
+  from_card_id: string;
+  to_card_id: string;
+  from_anchor: EdgeAnchor;
+  to_anchor: EdgeAnchor;
+  label: string;
+  color: string;
+  style: EdgeStyle;
+  created_at: string;
+}
+
+export interface ClipboardItem {
+  id: string;
+  kind: "text" | "link" | "hex" | "image";
+  content: string;
+  asset_hash: string | null;
+  media_url: string | null;
+  thumb_url: string | null;
+  pinned: boolean;
+  created_at: string;
+}
+
+export interface WorkspacePreset {
+  id: string;
+  name: string;
+  icon: string;
+  color: string;
+  description: string;
+  target_section: AppSection;
+  social_account_id: string | null;
+  split_view_mode: "none" | "tasks" | "notes" | "drafts";
+  storyboard_id: string | null;
+  focus_shield: boolean;
+  task_filter: string | null;
+  created_at: string;
+}
+
+export interface DraftChecklistItem {
+  id: string;
+  label: string;
+  done: boolean;
+}
+
+export interface ContentDraft {
+  id: string;
+  title: string;
+  platform: string;
+  social_account_id: string | null;
+  hook: string;
+  caption: string;
+  hashtags: string[];
+  checklist: DraftChecklistItem[];
+  status: "idea" | "drafting" | "ready" | "posted";
+  created_at: string;
+  updated_at: string;
+}
+
+export interface McpMacroStep {
+  server_id: string;
+  tool_name: string;
+  arguments: Record<string, unknown>;
+}
+
+export interface McpMacro {
+  id: string;
+  name: string;
+  description: string;
+  hotkey: string | null;
+  schedule_hhmm: string | null;
+  steps: McpMacroStep[];
+  last_run_at: string | null;
+  created_at: string;
+}
+
+export interface McpMacroRunResult {
+  macro_id: string;
+  macro_name: string;
+  outputs: {
+    server_name: string;
+    tool_name: string;
+    arguments: unknown;
+    result: unknown;
+    is_error: boolean;
+  }[];
+  ran_at: string;
+}
+
+export interface BackupInfo {
+  file_name: string;
+  file_path: string;
+  size_bytes: number;
+  created_at: string;
+}
+
+export interface GpuHardwareInfo {
+  gpu_name: string;
+  vendor: "nvidia" | "amd" | "cpu" | string;
+  vram_total_mb: number;
+  vram_used_mb: number;
+  vram_free_mb: number;
+  temperature_c: number | null;
+  gpu_util_pct: number | null;
+  cuda_version: string | null;
+  cpu_threads: number;
+  recommended_backend: "cuda13" | "cuda12" | "vulkan" | string;
+}
+
+export interface LocalLlmConfig {
+  backend: "cuda13" | "cuda12" | "vulkan" | string;
+  ctx_size: number;
+  gpu_layers: number;
+  kv_cache_quant: "q8_0" | "q4_0" | "f16" | string;
+  flash_attn: boolean;
+  threads: number;
+  temperature: number;
+  max_tokens: number;
+  fast_mode: boolean;
+  inject_live_tasks: boolean;
+}
+
+export interface LocalLlmModel {
+  id: string;
+  name: string;
+  repo_id: string;
+  file_name: string;
+  download_url: string;
+  quant: string;
+  params_label: string;
+  size_bytes: number;
+  vram_est_gb: number;
+  description: string;
+  is_default: boolean;
+  supports_thinking: boolean;
+  downloaded: boolean;
+  local_path: string | null;
+  partial_bytes: number;
+}
+
+export interface LocalLlmDownloadProgress {
+  id: string;
+  name: string;
+  downloaded_bytes: number;
+  total_bytes: number;
+  percent: number;
+  speed_mbps: number;
+  eta_secs: number;
+  status: "downloading" | "extracting" | "done" | "cancelled" | "error" | string;
+  error: string | null;
+}
+
+export interface LocalLlmStatus {
+  state: "stopped" | "starting" | "ready" | "error" | string;
+  engine_installed: boolean;
+  installed_backends: string[];
+  active_model_id: string | null;
+  active_model_name: string | null;
+  active_backend: string | null;
+  port: number;
+  endpoint: string;
+  ctx_size: number;
+  gpu_layers_used: number;
+  uptime_secs: number;
+  last_error: string | null;
+  hardware: GpuHardwareInfo;
+  config: LocalLlmConfig;
+  active_downloads: LocalLlmDownloadProgress[];
+  vision_enabled?: boolean;
+  vision_projector?: string | null;
+}
+
+export interface HfModelSearchHit {
+  repo_id: string;
+  downloads: number;
+  likes: number;
+  tags: string[];
+}
+
+export interface HfRepoGgufFile {
+  repo_id: string;
+  file_name: string;
+  quant: string;
+  size_bytes: number;
+  vram_fit:
+    | "fits_gpu"
+    | "tight_gpu"
+    | "hybrid_offload"
+    | "cpu_friendly"
+    | "cpu_heavy"
+    | "ideal_8gb"
+    | "tight_8gb"
+    | "unknown"
+    | string;
+  download_url: string;
+}
+
+export interface LlmStreamChunkEvent {
+  request_id: string;
+  delta: string;
+  reasoning_delta: string;
+  tokens: number;
+  tok_per_sec: number;
+  ttft_ms: number;
+}
+
+export interface LlmEnginePhaseEvent {
+  request_id: string;
+  phase:
+    | "idle"
+    | "assembling_context"
+    | "prefilling_kv"
+    | "generating"
+    | "running_tool"
+    | "enforcing_action"
+    | "recovering"
+    | string;
+  detail: string;
+  active_tool?: string | null;
+  round: number;
+  max_rounds: number;
+  prompt_tokens?: number;
+  ctx_size?: number;
+}
+
+export interface AiPcTelemetrySnapshot {
+  sys_cpu_pct: number;
+  sys_ram_used_gb: number;
+  sys_ram_total_gb: number;
+  sys_ram_pct: number;
+  pulse_ram_mb: number;
+  webview_ram_mb: number;
+  llama_ram_mb: number;
+  llama_cpu_pct: number;
+  llama_pid: number | null;
+  gpu_name: string;
+  vendor: string;
+  gpu_util_pct: number;
+  gpu_mem_ctrl_pct: number;
+  vram_used_mb: number;
+  vram_free_mb: number;
+  vram_total_mb: number;
+  temperature_c: number | null;
+  power_draw_w: number | null;
+  power_limit_w: number | null;
+  gpu_clock_mhz: number | null;
+  cuda_version: string | null;
+  engine_state: string;
+  active_model_name: string | null;
+  active_backend: string | null;
+  gpu_layers_used: number;
+  phase: string;
+  phase_detail: string;
+  active_tool: string | null;
+  round: number;
+  max_rounds: number;
+  tok_per_sec: number;
+  peak_tok_per_sec: number;
+  ttft_ms: number;
+  generated_tokens: number;
+  prompt_tokens: number;
+  ctx_size: number;
+  elapsed_ms: number;
+  last_chunk_age_ms: number;
+  stall_warning: boolean;
+  stalls_recovered: number;
+  tools_executed: number;
+  slot_processing: boolean | null;
+}
+
+export interface LlmStreamDoneEvent {
+  request_id: string;
+  message: AiChatMessage;
+  stats: {
+    ttft_ms: number;
+    tok_per_sec: number;
+    tokens: number;
+    prompt_tokens_est?: number;
+    ctx_size?: number;
+  };
+}
+
+export interface AiChatSession {
+  id: string;
+  title: string;
+  messages: AiChatMessage[];
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AiUiActionEvent {
+  type: "focus_control" | "switch_workspace" | "open_storyboard" | "navigate";
+  action?: "start" | "pause" | "reset";
+  mode?: "pomodoro" | "flow" | "short_break";
+  mins?: number;
+  task_id?: string | null;
+  focus_shield?: boolean | null;
+  ambience?: boolean | null;
+  section?: AppSection;
+  social_account_id?: string | null;
+  split_view?: "none" | "tasks" | "notes" | "drafts" | null;
+  board_id?: string | null;
+}
+
+// ============================================================
+// NATIVE RUST AUTOMATIONS ENGINE
+// ============================================================
+
+export type AutomationTriggerType =
+  | "schedule"
+  | "pulse_event"
+  | "folder_watch"
+  | "clipboard_pattern"
+  | "manual"
+  | "webhook"
+  | "mcp_trigger";
+
+export type AutomationLane = "native_local" | "local_gpu" | "external_cloud";
+
+export type AutomationNodeType =
+  | "pulse_tool"
+  | "create_task"
+  | "create_note"
+  | "create_caption_draft"
+  | "add_storyboard_card"
+  | "analyze_video"
+  | "generate_social_pack"
+  | "extract_storyboard_beats"
+  | "social_publish_pack"
+  | "local_shell"
+  | "local_ai_prompt"
+  | "cloud_ai_prompt"
+  | "mcp_tool"
+  | "focus_shield"
+  | "social_action"
+  | "switch_workspace"
+  | "notify"
+  | "http_request"
+  | "condition"
+  | "delay"
+  | "approval_gate";
+
+export interface AutomationNode {
+  id: string;
+  node_type: AutomationNodeType | string;
+  label: string;
+  x: number;
+  y: number;
+  config: Record<string, unknown>;
+}
+
+export interface AutomationEdge {
+  id: string;
+  from: string;
+  to: string;
+  condition_branch?: "true" | "false" | null;
+}
+
+export interface Automation {
+  id: string;
+  name: string;
+  description: string;
+  icon: string;
+  color: string;
+  enabled: boolean;
+  strict_local: boolean;
+  builder_mode: "linear" | "graph";
+  trigger: Record<string, unknown>;
+  nodes: AutomationNode[];
+  edges: AutomationEdge[];
+  scoped_mcp_tools: string[];
+  created_at: string;
+  updated_at: string;
+  last_run_at: string | null;
+  run_count: number;
+}
+
+export interface UpsertAutomationInput {
+  id?: string;
+  name: string;
+  description?: string;
+  icon?: string;
+  color?: string;
+  enabled?: boolean;
+  strict_local?: boolean;
+  builder_mode?: "linear" | "graph";
+  trigger: Record<string, unknown>;
+  nodes: AutomationNode[];
+  edges: AutomationEdge[];
+  scoped_mcp_tools?: string[];
+}
+
+export interface AutomationStepLog {
+  node_id: string;
+  node_type: string;
+  label: string;
+  lane: AutomationLane | string;
+  status: "success" | "failed" | "skipped" | "waiting_approval" | "dry_run" | string;
+  duration_ms: number;
+  resolved_input: unknown;
+  output: unknown;
+  error: string | null;
+}
+
+export interface AutomationRun {
+  id: string;
+  automation_id: string;
+  status: "running" | "waiting_approval" | "success" | "failed" | "dry_run" | string;
+  trigger_payload: unknown;
+  steps_log: AutomationStepLog[];
+  duration_ms: number;
+  error_message: string | null;
+  started_at: string;
+  finished_at: string | null;
+}
+
+export interface AutomationEngineStatus {
+  total_automations: number;
+  enabled_automations: number;
+  active_runs: number;
+  waiting_approvals: number;
+  watched_folders: number;
+  webhook_base_url: string;
+  native_lane_active: number;
+  gpu_lane_busy: boolean;
+  gpu_lane_queued: number;
+  external_lane_active: number;
+  gpu_vram_free_mb: number;
+  gpu_vram_total_mb: number;
+  gpu_idle_unload_mins: number;
+}
+
+// ============================================================
+// PULSE OS COGNITIVE BRAIN, SEMANTIC MEMORY & CO-PILOT
+// ============================================================
+
+export interface TimelineEvent {
+  id: string;
+  timestamp: string;
+  event_type: string;
+  summary: string;
+  payload: Record<string, unknown>;
+}
+
+export interface SemanticMemoryHit {
+  id: string;
+  kind: "note" | "clipboard" | "draft" | "storyboard" | "automation" | "mcp_tool" | string;
+  source_id: string;
+  title: string;
+  snippet: string;
+  score: number;
+  metadata: Record<string, unknown>;
+  updated_at: string;
+}
+
+export interface UiContextSnapshot {
+  active_section: string;
+  active_storyboard_id?: string | null;
+  active_storyboard_name?: string | null;
+  active_social_id?: string | null;
+  active_social_name?: string | null;
+  active_automation_id?: string | null;
+  focus_timer_running?: boolean;
+  focus_timer_mode?: string | null;
+  focus_timer_remaining_secs?: number;
+  focus_task_title?: string | null;
+}
+
+export interface ActionLedgerEntry {
+  id: string;
+  actor: "local_ai" | "mcp_server" | "automation" | "user" | string;
+  tool_name: string;
+  module: string;
+  action: string;
+  entity_id?: string | null;
+  entity_title: string;
+  location_hint: string;
+  summary: string;
+  created_at: string;
+}
+
+export interface BrainStatus {
+  indexed_memories: number;
+  recent_events: number;
+  vec_extension_active: boolean;
+  active_section: string;
+}
+
+export interface McpElicitationRequest {
+  request_id: string;
+  server_id: string;
+  server_name: string;
+  message: string;
+  mode?: string;
+  url?: string;
+  requested_schema?: {
+    type?: string;
+    properties?: Record<
+      string,
+      {
+        type?: string;
+        title?: string;
+        description?: string;
+        enum?: string[];
+        default?: unknown;
+      }
+    >;
+    required?: string[];
+  };
+}
+
+export interface CopilotUiEvent {
+  command:
+    | "navigate"
+    | "open_automation"
+    | "highlight_node"
+    | "open_storyboard"
+    | "open_social_split"
+    | "toggle_focus_shield"
+    | string;
+  payload: Record<string, unknown>;
+}
+
+export interface AutomationActionCardStep {
+  id: string;
+  title: string;
+  action_type: string;
+  lane: AutomationLane | string;
+}
+
+export interface AutomationActionCard {
+  kind:
+    | "automation_proposal"
+    | "automation_saved"
+    | "automation_run_result"
+    | "caption_draft_created"
+    | "tasks_created"
+    | "tasks_bulk_updated"
+    | "storyboard_created"
+    | "focus_controlled"
+    | "note_created"
+    | "goal_created"
+    | string;
+  automation_id?: string | null;
+  name: string;
+  description?: string;
+  strict_local?: boolean;
+  trigger?: Record<string, unknown>;
+  steps?: AutomationActionCardStep[];
+  spec?: Record<string, unknown>;
+  status?: string;
+  duration_ms?: number;
+  steps_count?: number;
+  dry_run?: boolean;
+  // Universal interactive workflow card payloads
+  draft?: ContentDraft;
+  tasks?: Task[];
+  date?: string;
+  horizon?: string;
+  board_id?: string;
+  aspect_ratio?: string;
+  total_secs?: number;
+  edges_count?: number;
+  scenes?: { id: string; title: string; card_type: string; duration_secs: number }[];
+  action?: string;
+  mode?: string;
+  mins?: number;
+  focus_shield?: boolean;
+  note_id?: string;
+  preview?: string;
+  goal_id?: string;
+  target_value?: number;
+  unit?: string;
+  affected_count?: number;
+  affected_titles?: string[];
+  remaining_open?: number;
+}
+
+export interface CopilotBuildAutomationResponse {
+  engine: string;
+  summary: string;
+  action_card: AutomationActionCard;
+  automation?: Automation | null;
+  validated_spec?: Record<string, unknown> | null;
+}
+
+// ============================================================
+// STUDIO VIDEO INTELLIGENCE & MULTI-PLATFORM SOCIAL SYNTHESIS
+// ============================================================
+
+export interface VideoKeyframe {
+  timestamp_secs: number;
+  label: string;
+  asset_hash: string;
+  media_url: string;
+  thumb_url: string | null;
+  scene_score: number | null;
+}
+
+export interface VideoAudioTelemetry {
+  has_audio: boolean;
+  mean_volume_db: number | null;
+  max_volume_db: number | null;
+  hook_energy: "punchy" | "balanced" | "soft" | "silent" | string;
+  silence_gaps: number[];
+}
+
+export interface VideoStoryboardBeat {
+  beat_index: number;
+  timecode: string;
+  duration_secs: number;
+  title: string;
+  shot_type: string;
+  camera_move: string;
+  visual_direction: string;
+  dialogue_vo: string;
+  keyframe_hash: string | null;
+}
+
+export interface SocialPostVariant {
+  platform: string;
+  enabled: boolean;
+  hook: string;
+  caption: string;
+  hashtags: string[];
+  cta: string;
+  best_time: string;
+  tone_note: string;
+}
+
+export interface TranscriptSegment {
+  start_secs: number;
+  end_secs: number;
+  text: string;
+}
+
+export interface VideoEngineStatus {
+  ffmpeg_available: boolean;
+  whisper_installed: boolean;
+  whisper_model_installed: boolean;
+  vision_model_ready: boolean;
+  vision_model_name: string | null;
+  available_vision_models: string[];
+}
+
+export interface VideoAnalysisProgressEvent {
+  stage: string;
+  percent: number;
+  detail: string;
+  asset_hash: string;
+}
+
+export interface VideoAnalysisResult {
+  id: string;
+  asset_hash: string;
+  board_id: string | null;
+  card_id: string | null;
+  file_name: string;
+  file_path: string;
+  duration_secs: number;
+  width: number;
+  height: number;
+  aspect_ratio: string;
+  fps: number;
+  video_codec: string;
+  audio_codec: string | null;
+  bitrate_kbps: number;
+  audio: VideoAudioTelemetry;
+  palette_hex: string[];
+  keyframes: VideoKeyframe[];
+  ai_summary: string;
+  creative_angle: string;
+  hook_score: number;
+  pacing_verdict: string;
+  viral_hooks: string[];
+  recommended_cuts: string[];
+  storyboard_beats: VideoStoryboardBeat[];
+  platform_posts: SocialPostVariant[];
+  vision_mode: string;
+  transcript?: string;
+  transcript_segments?: TranscriptSegment[];
+  visual_description?: string;
+  genre_vibe?: string;
+  contact_sheet_url?: string | null;
+  scene_cut_timestamps?: number[];
+  needs_vision_rerun?: boolean;
+  created_at: string;
+}
+
+export interface StoryboardPipelineResult {
+  ok: boolean;
+  board_id: string;
+  board_name: string;
+  steps_executed: number;
+  ordered_card_ids: string[];
+  ordered_edge_ids: string[];
+  note_id: string;
+  draft_ids: string[];
+  treatment_md: string;
+}

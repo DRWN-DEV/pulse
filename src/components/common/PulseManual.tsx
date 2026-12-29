@@ -1,0 +1,416 @@
+import React, { useMemo, useState } from "react";
+import {
+  BookOpen,
+  Bot,
+  Check,
+  Clapperboard,
+  Compass,
+  Copy,
+  Globe,
+  Keyboard,
+  Search,
+  Shield,
+  Sparkles,
+  Workflow,
+} from "lucide-react";
+import { api } from "../../lib/tauri";
+
+interface ManualSection {
+  id: string;
+  title: string;
+  subtitle: string;
+  icon: React.ReactNode;
+  accent: string;
+  items: {
+    heading: string;
+    body: string;
+    example?: string;
+    shortcut?: string;
+  }[];
+}
+
+const MANUAL_SECTIONS: ManualSection[] = [
+  {
+    id: "layout",
+    title: "Spatial Layout & Four Chambers",
+    subtitle: "How Pulse organizes your workflow without clutter",
+    icon: <Compass className="w-4 h-4" />,
+    accent: "#6366F1",
+    items: [
+      {
+        heading: "The Four Chambers (Far-Left Mode Dock)",
+        body: "Pulse splits your workspace into 4 focused phases: Plan (tasks, calendar, goals, notes), Studio (storyboards, video analysis, captions, clipboard), Social (isolated multi-account browsers), and Neural (Local GPU AI, Cloud APIs, Automations, MCP). Only the active chamber's tools appear in the sidebar.",
+      },
+      {
+        heading: "Zen Stage Mode",
+        body: "Click the active Chamber icon again or press Ctrl+\\ to fold the sidebar completely so Storyboard, Calendar, AI Studio, or Social Spaces get nearly the full screen.",
+        shortcut: "Ctrl + \\",
+      },
+      {
+        heading: "Workspace Presets & Bottom Status Deck",
+        body: "Switch entire layouts (Deep Work, Content Studio, Storyboard, Admin) from the bottom bar in 1 click, or click + to save your current section, split-view, board, and Focus Shield state as a custom preset.",
+      },
+      {
+        heading: "Global Floating Quick-Capture (OS-Wide)",
+        body: "Press Ctrl+Shift+Space from ANY app on Windows to summon the floating capture bar — add tasks, drop screenshots straight onto a storyboard, or fire AI/MCP commands without opening the main window.",
+        shortcut: "Ctrl + Shift + Space",
+      },
+    ],
+  },
+  {
+    id: "plan",
+    title: "Tasks, Calendar & Deep Work",
+    subtitle: "Multi-horizon planning with instant natural-language capture",
+    icon: <Shield className="w-4 h-4" />,
+    accent: "#06B6D4",
+    items: [
+      {
+        heading: "Natural Language Quick Capture",
+        body: "Type plain English in Today, Inbox, or Ctrl+K — Pulse parses dates, times, priority, effort, tags, and recurrence automatically into SQLite.",
+        example: "Upload TikTok reel tomorrow 5pm 30m #content !high every week",
+        shortcut: "Ctrl + K",
+      },
+      {
+        heading: "Reminders Radar & Pinpoint Spotlight",
+        body: "Click Radar in the top bar (or press R) to see overdue and upcoming timed reminders. Clicking Pinpoint jumps straight to that calendar day and spotlights the exact task.",
+        shortcut: "R",
+      },
+      {
+        heading: "60-Second Zero-Decision Triage Deck",
+        body: "Press T to rapidly process Inbox and Overdue items one card at a time using keyboard-only actions (Schedule Today, Defer, Archive).",
+        shortcut: "T",
+      },
+      {
+        heading: "Focus Timer & Focus Shield",
+        body: "Attach a Pomodoro or Flow timer to any task on Today. Focus Shield (F) locks and mutes all Social Spaces at the native WebView2 layer until you finish deep work.",
+        shortcut: "F",
+      },
+    ],
+  },
+  {
+    id: "studio",
+    title: "Studio, Storyboards & Video Intelligence",
+    subtitle: "Infinite visual canvas, PureRef pop-outs, and local AI video breakdown",
+    icon: <Clapperboard className="w-4 h-4" />,
+    accent: "#F59E0B",
+    items: [
+      {
+        heading: "Canvas, Director Shot Sheet & NLE Beat Timeline",
+        body: "Drag cards freely on the Storyboard canvas, connect scenes with animated Flow Connectors (drag from card ports), switch to Shot Sheet or NLE Timeline, and toggle 9:16 / 16:9 / 1:1 safe-zone overlays.",
+      },
+      {
+        heading: "PureRef Always-on-Top Pop-Out Windows",
+        body: "Detach any image, video, sketch, or script card into a borderless Always-on-Top OS window with adjustable opacity, click-through lock, and transparent draw-over annotations.",
+      },
+      {
+        heading: "Sight + Sound Local Video Intelligence",
+        body: "Drag and drop any .mp4/.mov clip into Storyboard (or Video Drawer). Pulse extracts scene-cut keyframes + 3x3 contact sheet via FFmpeg, transcribes audio locally with Whisper, and runs local Vision analysis to generate real hooks, pacing scores, and platform-specific captions.",
+      },
+      {
+        heading: "Executable Storyboards (Run Board)",
+        body: "Click Run Board to walk your wired Flow Connectors in topological order, compiling a full Director's Treatment note in Scratchpad and ready-to-post launch captions in Caption Vault.",
+      },
+    ],
+  },
+  {
+    id: "social",
+    title: "Multi-Account Social Spaces",
+    subtitle: "Real persistent logins with isolated WebView2 profiles (zero iframe hacks)",
+    icon: <Globe className="w-4 h-4" />,
+    accent: "#F43F5E",
+    items: [
+      {
+        heading: "Multiple Accounts Per Platform",
+        body: "Hover any platform in the Social chamber (or click + Add Account in the top switcher bar) to create unlimited isolated accounts (e.g., TikTok Personal, TikTok Creator, IG Brand). Each gets its own EBWebView cookie/login container on disk.",
+      },
+      {
+        heading: "Distraction-Free Feed Blocker & Mobile View",
+        body: "Toggle No-Feed to hide algorithmic home feeds, Reels, Shorts, and trending sidebars while keeping DMs, uploads, and analytics visible. Toggle Desktop/Mobile User-Agent per tab.",
+      },
+      {
+        heading: "Instant Frame Snip & Split-View",
+        body: "Click Snip → Board to capture any social reference frame straight onto your active Storyboard. Toggle Split-View (Tasks, Captions, or Notes) beside any social account — Captions auto-link to that exact account.",
+      },
+      {
+        heading: "RAM Hibernation (Tab Sleep)",
+        body: "Idle tabs auto-hibernate to 0 MB active RAM while keeping logins on disk. Up to 4 accounts stay warm for instant zero-reload switching; background tabs are automatically muted & paused.",
+      },
+    ],
+  },
+  {
+    id: "ai",
+    title: "Local GPU AI & Cloud APIs (Full App Control)",
+    subtitle: "Unrestricted workflow execution via Local AI (any GPU/CPU) or Gemini / Claude / ChatGPT / OpenRouter",
+    icon: <Bot className="w-4 h-4" />,
+    accent: "#10B981",
+    items: [
+      {
+        heading: "Switch Engines Anytime (Local GPU or Cloud API)",
+        body: "Run 100% locally on your GPU (Ornith-1.5 9B, Qwen 3.5, or any HuggingFace GGUF) OR configure API keys in Settings → AI & Cloud APIs for Google Gemini, Anthropic Claude, OpenAI ChatGPT, OpenRouter, DeepSeek, Groq, or local Ollama. Switch providers directly from AI Studio's top bar.",
+      },
+      {
+        heading: "Full 48-Tool Workflow Authority",
+        body: "Both Local AI and Cloud APIs see your live Spatial World Map (including which Storyboard/Social/Tab is currently active) and can create, edit, bulk-clear, or automate anything across Tasks, Schedules, Storyboards, Captions, Notes, Goals, Multi-Account Socials, Focus Shield, Clipboard, Presets, and external MCP tools.",
+      },
+      {
+        heading: "Try These Real Commands",
+        body: "Copy any prompt below into AI Studio or Co-Pilot Drawer (A):",
+        example: "Clear all of my tasks in Today, This Week, and This Month",
+      },
+      {
+        heading: "More Workflow Commands",
+        body: "You can also manage Storyboards, Social Accounts, Schedules, and Automations directly:",
+        example: "Delete my current storyboard and create a 5-scene 9:16 TikTok launch storyboard with flow arrows",
+      },
+    ],
+  },
+  {
+    id: "automations",
+    title: "Native Rust Automations & MCP Engine",
+    subtitle: "3-lane workflow automation + bidirectional MCP server/client",
+    icon: <Workflow className="w-4 h-4" />,
+    accent: "#8B5CF6",
+    items: [
+      {
+        heading: "Three Isolated Execution Lanes",
+        body: "LOCAL (sub-10ms Rust/SQLite/OS steps), LOCAL AI (single-lane VRAM-safe local model queue), and CLOUD / MCP (parallel async HTTP & external MCP pool). Enable Strict Local Mode on any workflow to block all cloud/network nodes.",
+        shortcut: "W",
+      },
+      {
+        heading: "7 Real Triggers + Template Variables",
+        body: "Trigger flows via Manual/Hotkey, Cron Schedule, Pulse Event Bus, Windows Folder Watch, Clipboard Pattern, Local Authenticated Webhook, or MCP. Pass step data using {{trigger.file_path}} or {{steps.step_1.output}}.",
+      },
+      {
+        heading: "Video Drop → Review & Social Publish",
+        body: "Flows with an Approval Gate pause and open the Studio Taste Review modal so you can tweak platform hooks, captions, and hashtags before publishing/staging.",
+      },
+      {
+        heading: "Connect External AI Agents to Pulse MCP",
+        body: "Pulse runs a built-in MCP server exposing all 48 tools, 10 resources, and 5 prompts over Streamable HTTP (http://127.0.0.1:41937/mcp) or headless stdio (pulse.exe --mcp-stdio) for Antigravity, Claude Desktop, or Cursor.",
+        example: "http://127.0.0.1:41937/mcp",
+        shortcut: "M",
+      },
+    ],
+  },
+  {
+    id: "shortcuts",
+    title: "Essential Shortcuts & Local Vault",
+    subtitle: "Keyboard-first speed + encrypted local-first data storage",
+    icon: <Keyboard className="w-4 h-4" />,
+    accent: "#22D3EE",
+    items: [
+      {
+        heading: "Core Navigation Hotkeys",
+        body: "1 Inbox · 2 Today · 3 Week · 4 Month · 5 Goals · 6 Storyboard · 7 Caption Vault · 8 Clipboard · L AI Studio · W Automations · M MCP Hub · A Co-Pilot Drawer · ? All Shortcuts.",
+      },
+      {
+        heading: "Local-First Privacy & Encrypted Vault",
+        body: "All tasks, notes, boards, and automations live locally in SQLite WAL with FTS5 search. API keys and MCP tokens are stored in Windows Credential Manager. Export full ZIP or Markdown snapshots anytime from Vault & Backups.",
+      },
+    ],
+  },
+];
+
+export const PulseManual: React.FC = () => {
+  const [query, setQuery] = useState("");
+  const [activeId, setActiveId] = useState<string>("all");
+  const [copiedText, setCopiedText] = useState<string | null>(null);
+
+  const filteredSections = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return MANUAL_SECTIONS.filter((sec) => activeId === "all" || sec.id === activeId)
+      .map((sec) => {
+        if (!q) return sec;
+        const matchedItems = sec.items.filter(
+          (it) =>
+            it.heading.toLowerCase().includes(q) ||
+            it.body.toLowerCase().includes(q) ||
+            (it.example || "").toLowerCase().includes(q)
+        );
+        if (
+          sec.title.toLowerCase().includes(q) ||
+          sec.subtitle.toLowerCase().includes(q)
+        ) {
+          return sec;
+        }
+        return { ...sec, items: matchedItems };
+      })
+      .filter((sec) => sec.items.length > 0);
+  }, [query, activeId]);
+
+  const handleCopy = async (txt: string) => {
+    await api.copyTextToClipboard(txt);
+    setCopiedText(txt);
+    window.setTimeout(() => setCopiedText(null), 1500);
+  };
+
+  return (
+    <div className="space-y-4 text-xs">
+      {/* Intro Banner + Search */}
+      <div
+        className="rounded-2xl border p-4 space-y-3"
+        style={{ backgroundColor: "var(--bg-surface)", borderColor: "var(--border-subtle)" }}
+      >
+        <div className="flex items-start justify-between gap-3">
+          <div className="space-y-0.5">
+            <div className="text-sm font-semibold flex items-center gap-2">
+              <BookOpen className="w-4 h-4" style={{ color: "var(--accent)" }} />
+              Pulse Command OS — Complete Field Manual
+            </div>
+            <p className="text-[11px]" style={{ color: "var(--text-muted)" }}>
+              Every hidden workflow, shortcut, AI command pattern, and MCP capability in one searchable guide.
+            </p>
+          </div>
+          <span
+            className="text-[10px] font-mono px-2 py-0.5 rounded-full shrink-0 flex items-center gap-1"
+            style={{ backgroundColor: "var(--accent-soft)", color: "var(--accent-hover)" }}
+          >
+            <Sparkles className="w-2.5 h-2.5" /> 48 AI/MCP Tools
+          </span>
+        </div>
+
+        <div
+          className="flex items-center gap-2 px-3 py-2 rounded-xl border"
+          style={{ backgroundColor: "var(--bg-canvas)", borderColor: "var(--border-subtle)" }}
+        >
+          <Search className="w-3.5 h-3.5 opacity-60 shrink-0" />
+          <input
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Search manual... (e.g., storyboard, multi-account, gemini, webhook, zen, mcp)"
+            className="flex-1 bg-transparent outline-none text-xs"
+          />
+        </div>
+
+        {/* Chapter Filter Pills */}
+        <div className="flex flex-wrap gap-1.5">
+          <button
+            type="button"
+            onClick={() => setActiveId("all")}
+            className="px-2.5 py-1 rounded-lg border text-[10.5px] font-medium cursor-pointer transition-colors"
+            style={{
+              backgroundColor: activeId === "all" ? "var(--accent-soft)" : "var(--bg-canvas)",
+              borderColor: activeId === "all" ? "var(--accent-border)" : "var(--border-subtle)",
+              color: activeId === "all" ? "var(--accent-hover)" : "var(--text-secondary)",
+            }}
+          >
+            All Chapters ({MANUAL_SECTIONS.length})
+          </button>
+          {MANUAL_SECTIONS.map((sec) => (
+            <button
+              key={sec.id}
+              type="button"
+              onClick={() => setActiveId(sec.id)}
+              className="px-2.5 py-1 rounded-lg border text-[10.5px] font-medium cursor-pointer transition-colors"
+              style={{
+                backgroundColor: activeId === sec.id ? `${sec.accent}22` : "var(--bg-canvas)",
+                borderColor: activeId === sec.id ? `${sec.accent}66` : "var(--border-subtle)",
+                color: activeId === sec.id ? "var(--text-primary)" : "var(--text-secondary)",
+              }}
+            >
+              {sec.title.split(" ")[0]}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* Filtered Chapters */}
+      {filteredSections.length === 0 ? (
+        <div
+          className="rounded-2xl border border-dashed p-8 text-center"
+          style={{ borderColor: "var(--border-subtle)", color: "var(--text-muted)" }}
+        >
+          No manual sections matched &ldquo;{query}&rdquo;.
+        </div>
+      ) : (
+        <div className="space-y-4">
+          {filteredSections.map((sec) => (
+            <section
+              key={sec.id}
+              className="rounded-2xl border p-4 space-y-3"
+              style={{ backgroundColor: "var(--bg-surface)", borderColor: "var(--border-subtle)" }}
+            >
+              <div className="flex items-center gap-2.5">
+                <span
+                  className="w-7 h-7 rounded-xl flex items-center justify-center shrink-0"
+                  style={{ backgroundColor: `${sec.accent}22`, color: sec.accent }}
+                >
+                  {sec.icon}
+                </span>
+                <div>
+                  <h4 className="text-[13px] font-semibold leading-tight">{sec.title}</h4>
+                  <p className="text-[11px]" style={{ color: "var(--text-muted)" }}>
+                    {sec.subtitle}
+                  </p>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-2">
+                {sec.items.map((item) => (
+                  <div
+                    key={item.heading}
+                    className="rounded-xl border p-3 space-y-1.5"
+                    style={{
+                      backgroundColor: "var(--bg-canvas)",
+                      borderColor: "var(--border-subtle)",
+                    }}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold text-[12px]">{item.heading}</span>
+                      {item.shortcut && (
+                        <kbd
+                          className="font-mono text-[10px] px-1.5 py-0.5 rounded-md border shrink-0"
+                          style={{
+                            backgroundColor: "var(--bg-surface)",
+                            borderColor: "var(--border-strong)",
+                            color: "var(--text-secondary)",
+                          }}
+                        >
+                          {item.shortcut}
+                        </kbd>
+                      )}
+                    </div>
+                    <p
+                      className="text-[11.5px] leading-relaxed"
+                      style={{ color: "var(--text-secondary)" }}
+                    >
+                      {item.body}
+                    </p>
+                    {item.example && (
+                      <div
+                        className="mt-1.5 flex items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 font-mono text-[10.5px]"
+                        style={{
+                          backgroundColor: "var(--code-bg)",
+                          borderColor: "var(--border-subtle)",
+                          color: "var(--accent-hover)",
+                        }}
+                      >
+                        <span className="truncate">{item.example}</span>
+                        <button
+                          type="button"
+                          onClick={() => void handleCopy(item.example!)}
+                          className="flex items-center gap-1 px-1.5 py-0.5 rounded hover:bg-white/10 cursor-pointer shrink-0 text-[10px]"
+                          style={{ color: "var(--text-secondary)" }}
+                        >
+                          {copiedText === item.example ? (
+                            <>
+                              <Check className="w-3 h-3 text-emerald-400" /> Copied
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="w-3 h-3" /> Copy
+                            </>
+                          )}
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </section>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+};

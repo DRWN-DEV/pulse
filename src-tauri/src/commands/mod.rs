@@ -1,0 +1,2521 @@
+use crate::automations::AutomationManager;
+use crate::brain::{validate_automation_spec, BrainManager};
+use crate::db::Database;
+use crate::llm::{make_custom_model_record, LocalLlmManager};
+use crate::mcp::ai::{run_ai_command, run_ai_command_streaming};
+use crate::mcp::server::execute_mcp_macro;
+use crate::mcp::McpManager;
+use crate::models::{
+    ActionLedgerEntry, AiChatMessage, AiChatRequest, AiChatSession, AiPcTelemetrySnapshot,
+    AnalyticsSummary, AppSettings,
+    AssetRecord, Automation, AutomationEngineStatus, AutomationRun, BackupInfo, BrainStatus,
+    BuiltInMcpStatus, ClipboardItem, ContentDraft, CreateGoalInput, CreateHabitInput,
+    CreateNoteInput, CreateSocialAccountInput, CreateStoryboardCardInput,
+    CreateStoryboardEdgeInput, CreateTaskInput, FocusSession, GlobalSearchResult, Goal, Habit,
+    HfModelSearchHit, HfRepoGgufFile, LocalLlmConfig, LocalLlmModel, LocalLlmStatus, McpLogEntry,
+    McpMacro, McpMacroRunResult, McpPromptInfo, McpResourceInfo, McpServerConfig, McpToolInfo,
+    Note, ParsedQuickCapture, SemanticMemoryHit, SocialAccount, SocialBounds, Storyboard,
+    StoryboardCard, StoryboardEdge, Subtask, SystemMetrics, Tag, Task, TimelineEvent,
+    UiContextSnapshot, UpdateGoalInput, UpdateLocalLlmConfigInput, UpdateNoteInput,
+    UpdateSettingsInput, UpdateStoryboardCardInput, UpdateStoryboardEdgeInput, UpdateTaskInput,
+    UpsertAutomationInput, UpsertContentDraftInput, UpsertMcpMacroInput, UpsertMcpServerInput,
+    UpsertWorkspacePresetInput, VideoAnalysisResult, VideoEngineStatus, WorkspacePreset,
+};
+use crate::nlp::parse_quick_capture;
+use crate::social::SocialManager;
+use crate::system::{
+    has_ai_api_key, has_provider_api_key, list_configured_ai_providers, save_ai_api_key,
+    save_provider_api_key, sync_all_global_hotkeys, SharedTelemetry,
+};
+use crate::vault::{
+    ingest_clipboard_image_now, list_vault_secret_names, read_vault_secret, save_vault_secret,
+    write_clipboard_text, AssetVault,
+};
+use crate::windows as pulse_windows;
+use serde_json::{json, Value};
+use tauri::{AppHandle, Emitter, Manager, State};
+use tauri_plugin_notification::NotificationExt;
+
+pub struct AppState {
+    pub db: Database,
+    pub social: SocialManager,
+    pub mcp: McpManager,
+    pub llm: LocalLlmManager,
+    pub automations: AutomationManager,
+    pub brain: BrainManager,
+    pub telemetry: SharedTelemetry,
+    pub vault: AssetVault,
+}
+
+fn spawn_brain_reindex(brain: &BrainManager) {
+    let b = brain.clone();
+    tauri::async_runtime::spawn(async move {
+        let _ = b.reindex_all_memories().await;
+    });
+}
+
+fn emit_sync(app: &AppHandle, domain: &str, source: &str) {
+    let _ = app.emit(
+        "pulse://sync",
+        json!({ "domain": domain, "source": source }),
+    );
+}
+
+// ============================================================
+// PRODUCTIVITY: TASKS, SUBTASKS, TAGS, NLP, ROLLOVER, FOCUS
+// ============================================================
+
+#[tauri::command]
+pub fn list_tasks(state: State<'_, AppState>) -> Result<Vec<Task>, String> {
+    state.db.list_tasks()
+}
+
+#[tauri::command]
+pub fn create_task(app: AppHandle, state: State<'_, AppState>, input: CreateTaskInput) -> Result<Task, String> {
+    let created = state.db.create_task(input)?;
+    let tag_names: Vec<String> = created.tags.iter().map(|t| t.name.clone()).collect();
+    let payload = json!({
+        "task_id": created.id,
+        "title": created.title,
+        "horizon": created.horizon,
+        "priority": created.priority,
+        "tags": tag_names,
+    });
+    state.automations.emit_pulse_event("task_created", payload.clone());
+    if !created.tags.is_empty() {
+        state.automations.emit_pulse_event("task_tagged", payload);
+    }
+    emit_sync(&app, "productivity", "ui");
+    Ok(created)
+}
+
+#[tauri::command]
+pub fn quick_capture_parse(text: String) -> ParsedQuickCapture {
+    parse_quick_capture(&text)
+}
+
+#[tauri::command]
+pub fn quick_capture_create(app: AppHandle, state: State<'_, AppState>, text: String) -> Result<Task, String> {
+    let parsed = parse_quick_capture(&text);
+    let created = state.db.create_task(CreateTaskInput {
+        title: parsed.title,
+        notes_md: None,
+        status: None,
+        horizon: Some(parsed.horizon),
+        priority: Some(parsed.priority),
+        due_date: parsed.due_date,
+        scheduled_date: parsed.scheduled_date,
+        time_block_start: parsed.time_block_start,
+        time_block_end: parsed.time_block_end,
+        effort_mins: parsed.effort_mins,
+        recurrence_rule: parsed.recurrence_rule,
+        goal_id: None,
+        social_account_id: None,
+        tag_names: Some(parsed.tags),
+    })?;
+    let tag_names: Vec<String> = created.tags.iter().map(|t| t.name.clone()).collect();
+    let payload = json!({
+        "task_id": created.id,
+        "title": created.title,
+        "horizon": created.horizon,
+        "priority": created.priority,
+        "tags": tag_names,
+    });
+    state.automations.emit_pulse_event("task_created", payload.clone());
+    if !created.tags.is_empty() {
+        state.automations.emit_pulse_event("task_tagged", payload);
+    }
+    emit_sync(&app, "productivity", "quick_capture");
+    Ok(created)
+}
+
+#[tauri::command]
+pub fn update_task(app: AppHandle, state: State<'_, AppState>, input: UpdateTaskInput) -> Result<Task, String> {
+    let was_done = state
+        .db
+        .get_task(&input.id)
+        .ok()
+        .flatten()
+        .map(|t| t.status == "done")
+        .unwrap_or(false);
+    let updated = state.db.update_task(input)?;
+    if !was_done && updated.status == "done" {
+        let tag_names: Vec<String> = updated.tags.iter().map(|t| t.name.clone()).collect();
+        state.automations.emit_pulse_event(
+            "task_completed",
+            json!({
+                "task_id": updated.id,
+                "title": updated.title,
+                "horizon": updated.horizon,
+                "tags": tag_names,
+            }),
+        );
+    }
+    emit_sync(&app, "productivity", "ui");
+    Ok(updated)
+}
+
+#[tauri::command]
+pub fn delete_task(app: AppHandle, state: State<'_, AppState>, id: String) -> Result<(), String> {
+    state.db.delete_task(&id)?;
+    emit_sync(&app, "productivity", "ui");
+    Ok(())
+}
+
+#[tauri::command]
+pub fn add_subtask(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    task_id: String,
+    title: String,
+) -> Result<Subtask, String> {
+    let sub = state.db.add_subtask(&task_id, &title)?;
+    emit_sync(&app, "productivity", "ui");
+    Ok(sub)
+}
+
+#[tauri::command]
+pub fn toggle_subtask(app: AppHandle, state: State<'_, AppState>, id: String, is_done: bool) -> Result<(), String> {
+    state.db.toggle_subtask(&id, is_done)?;
+    emit_sync(&app, "productivity", "ui");
+    Ok(())
+}
+
+#[tauri::command]
+pub fn delete_subtask(app: AppHandle, state: State<'_, AppState>, id: String) -> Result<(), String> {
+    state.db.delete_subtask(&id)?;
+    emit_sync(&app, "productivity", "ui");
+    Ok(())
+}
+
+#[tauri::command]
+pub fn list_tags(state: State<'_, AppState>) -> Result<Vec<Tag>, String> {
+    state.db.list_tags()
+}
+
+#[tauri::command]
+pub fn rollover_tasks(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    task_ids: Vec<String>,
+    target: String,
+) -> Result<usize, String> {
+    let n = state.db.rollover_tasks(&task_ids, &target)?;
+    emit_sync(&app, "productivity", "ui");
+    Ok(n)
+}
+
+#[tauri::command]
+pub fn log_focus_session(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    task_id: Option<String>,
+    duration_mins: i64,
+    mode: String,
+    completed: bool,
+) -> Result<FocusSession, String> {
+    let session = state
+        .db
+        .log_focus_session(task_id, duration_mins, &mode, completed)?;
+    if completed {
+        let _ = app
+            .notification()
+            .builder()
+            .title("Pulse Focus Session Complete")
+            .body(format!("Logged {duration_mins}m of deep work ({mode})."))
+            .show();
+        state.automations.emit_pulse_event(
+            "focus_timer_finished",
+            json!({
+                "session_id": session.id,
+                "task_id": session.task_id,
+                "duration_mins": duration_mins,
+                "mode": mode,
+            }),
+        );
+    }
+    Ok(session)
+}
+
+// ============================================================
+// GOALS (OKRs), HABITS, NOTES, SEARCH, ANALYTICS
+// ============================================================
+
+#[tauri::command]
+pub fn list_goals(state: State<'_, AppState>) -> Result<Vec<Goal>, String> {
+    state.db.list_goals()
+}
+
+#[tauri::command]
+pub fn create_goal(app: AppHandle, state: State<'_, AppState>, input: CreateGoalInput) -> Result<Goal, String> {
+    let g = state.db.create_goal(input)?;
+    emit_sync(&app, "productivity", "ui");
+    Ok(g)
+}
+
+#[tauri::command]
+pub fn update_goal(app: AppHandle, state: State<'_, AppState>, input: UpdateGoalInput) -> Result<Goal, String> {
+    let g = state.db.update_goal(input)?;
+    emit_sync(&app, "productivity", "ui");
+    Ok(g)
+}
+
+#[tauri::command]
+pub fn delete_goal(app: AppHandle, state: State<'_, AppState>, id: String) -> Result<(), String> {
+    state.db.delete_goal(&id)?;
+    emit_sync(&app, "productivity", "ui");
+    Ok(())
+}
+
+#[tauri::command]
+pub fn list_habits(state: State<'_, AppState>) -> Result<Vec<Habit>, String> {
+    state.db.list_habits()
+}
+
+#[tauri::command]
+pub fn create_habit(state: State<'_, AppState>, input: CreateHabitInput) -> Result<Habit, String> {
+    state.db.create_habit(input)
+}
+
+#[tauri::command]
+pub fn toggle_habit_date(
+    state: State<'_, AppState>,
+    habit_id: String,
+    date: Option<String>,
+) -> Result<Habit, String> {
+    state.db.toggle_habit_date(&habit_id, date)
+}
+
+#[tauri::command]
+pub fn delete_habit(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    state.db.delete_habit(&id)
+}
+
+#[tauri::command]
+pub fn list_notes(state: State<'_, AppState>) -> Result<Vec<Note>, String> {
+    state.db.list_notes()
+}
+
+#[tauri::command]
+pub fn create_note(app: AppHandle, state: State<'_, AppState>, input: CreateNoteInput) -> Result<Note, String> {
+    let note = state.db.create_note(input)?;
+    spawn_brain_reindex(&state.brain);
+    emit_sync(&app, "productivity", "ui");
+    Ok(note)
+}
+
+#[tauri::command]
+pub fn update_note(app: AppHandle, state: State<'_, AppState>, input: UpdateNoteInput) -> Result<Note, String> {
+    let note = state.db.update_note(input)?;
+    spawn_brain_reindex(&state.brain);
+    emit_sync(&app, "productivity", "ui");
+    Ok(note)
+}
+
+#[tauri::command]
+pub fn delete_note(app: AppHandle, state: State<'_, AppState>, id: String) -> Result<(), String> {
+    state.db.delete_note(&id)?;
+    spawn_brain_reindex(&state.brain);
+    emit_sync(&app, "productivity", "ui");
+    Ok(())
+}
+
+#[tauri::command]
+pub fn global_search(
+    state: State<'_, AppState>,
+    query: String,
+) -> Result<GlobalSearchResult, String> {
+    let tasks = state.db.search_tasks_fts(&query, 20)?;
+    let notes = state.db.search_notes_fts(&query, 15)?;
+    Ok(GlobalSearchResult { tasks, notes })
+}
+
+#[tauri::command]
+pub fn get_analytics(state: State<'_, AppState>) -> Result<AnalyticsSummary, String> {
+    state.db.get_analytics()
+}
+
+// ============================================================
+// NATIVE SOCIAL MEDIA HUB (MULTI-WEBVIEW2)
+// ============================================================
+
+#[tauri::command]
+pub fn list_social_accounts(state: State<'_, AppState>) -> Result<Vec<SocialAccount>, String> {
+    let accounts = state.db.list_social_accounts()?;
+    Ok(state.social.enrich_accounts(accounts))
+}
+
+#[tauri::command]
+pub fn create_social_account(
+    state: State<'_, AppState>,
+    input: CreateSocialAccountInput,
+) -> Result<SocialAccount, String> {
+    let created = state.db.create_social_account(input)?;
+    Ok(state
+        .social
+        .enrich_accounts(vec![created])
+        .into_iter()
+        .next()
+        .unwrap())
+}
+
+#[tauri::command]
+pub fn update_social_account(
+    state: State<'_, AppState>,
+    input: crate::models::UpdateSocialAccountInput,
+) -> Result<SocialAccount, String> {
+    let updated = state.db.update_social_account(input)?;
+    Ok(state
+        .social
+        .enrich_accounts(vec![updated])
+        .into_iter()
+        .next()
+        .unwrap())
+}
+
+#[tauri::command]
+pub fn delete_social_account(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<(), String> {
+    let _ = state.social.sleep_account(&app, &id);
+    if let Some(profile_key) = state.db.delete_social_account(&id)? {
+        if let Ok(base) = app.path().app_local_data_dir() {
+            let dir = base.join("social_profiles").join(profile_key);
+            if dir.exists() {
+                let _ = std::fs::remove_dir_all(dir);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn activate_social(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    account_id: String,
+    bounds: SocialBounds,
+) -> Result<SocialAccount, String> {
+    let social = state.social.clone();
+    let db = state.db.clone();
+    tokio::task::spawn_blocking(move || social.activate(&app, &db, &account_id, bounds))
+        .await
+        .map_err(|e| format!("Social activation task failed: {e}"))?
+}
+
+#[tauri::command]
+pub fn sync_social_bounds(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    bounds: SocialBounds,
+) -> Result<(), String> {
+    state.social.sync_bounds(&app, bounds)
+}
+
+#[tauri::command]
+pub fn hide_all_social(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    clear_active: bool,
+) -> Result<(), String> {
+    state.social.hide_all(&app, clear_active);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn set_social_overlay_paused(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    paused: bool,
+) -> Result<(), String> {
+    state.social.set_overlay_paused(&app, paused);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn social_nav_action(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    account_id: String,
+    action: String,
+    target_url: Option<String>,
+) -> Result<(), String> {
+    state
+        .social
+        .navigate_action(&app, &account_id, &action, target_url)
+}
+
+#[tauri::command]
+pub fn set_social_muted(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    account_id: String,
+    muted: bool,
+) -> Result<(), String> {
+    state.social.set_muted(&app, &state.db, &account_id, muted)
+}
+
+#[tauri::command]
+pub fn set_social_sleep_mins(
+    state: State<'_, AppState>,
+    account_id: String,
+    mins: i64,
+) -> Result<(), String> {
+    state.db.set_social_sleep_mins(&account_id, mins)
+}
+
+#[tauri::command]
+pub async fn sleep_social_account(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    account_id: String,
+) -> Result<(), String> {
+    let social = state.social.clone();
+    tokio::task::spawn_blocking(move || social.sleep_account(&app, &account_id))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn sleep_all_social(app: AppHandle, state: State<'_, AppState>) -> Result<usize, String> {
+    let social = state.social.clone();
+    tokio::task::spawn_blocking(move || social.sleep_all(&app))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn clear_social_session(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    account_id: String,
+) -> Result<(), String> {
+    let social = state.social.clone();
+    let db = state.db.clone();
+    tokio::task::spawn_blocking(move || social.clear_session(&app, &db, &account_id))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub fn set_focus_shield(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    enabled: bool,
+) -> Result<bool, String> {
+    let actual = state.social.set_focus_shield(&app, enabled);
+    state.automations.emit_pulse_event(
+        "focus_shield_toggled",
+        json!({ "enabled": actual }),
+    );
+    Ok(actual)
+}
+
+#[tauri::command]
+pub fn get_focus_shield(state: State<'_, AppState>) -> bool {
+    state.social.is_focus_shield_active()
+}
+
+// ============================================================
+// NATIVE RUST MCP ENGINE & AI COMMAND DRAWER
+// ============================================================
+
+#[tauri::command]
+pub async fn list_mcp_servers(state: State<'_, AppState>) -> Result<Vec<McpServerConfig>, String> {
+    let servers = state.db.list_mcp_servers()?;
+    Ok(state.mcp.enrich_servers(servers).await)
+}
+
+#[tauri::command]
+pub async fn upsert_mcp_server(
+    state: State<'_, AppState>,
+    input: UpsertMcpServerInput,
+) -> Result<McpServerConfig, String> {
+    let saved = state.db.upsert_mcp_server(input)?;
+    Ok(state
+        .mcp
+        .enrich_servers(vec![saved])
+        .await
+        .into_iter()
+        .next()
+        .unwrap())
+}
+
+#[tauri::command]
+pub async fn delete_mcp_server(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    state.mcp.disconnect_server(&id).await;
+    state.db.delete_mcp_server(&id)
+}
+
+#[tauri::command]
+pub async fn import_mcp_json(
+    state: State<'_, AppState>,
+    raw_json: String,
+) -> Result<Vec<McpServerConfig>, String> {
+    let imported = state.db.import_mcp_servers_json(&raw_json)?;
+    Ok(state.mcp.enrich_servers(imported).await)
+}
+
+#[tauri::command]
+pub async fn connect_mcp_server(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<McpServerConfig, String> {
+    state.mcp.connect_server(&state.db, &id).await
+}
+
+#[tauri::command]
+pub async fn disconnect_mcp_server(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    state.mcp.disconnect_server(&id).await;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn list_mcp_tools(state: State<'_, AppState>) -> Result<Vec<McpToolInfo>, String> {
+    Ok(state.mcp.list_all_tools().await)
+}
+
+#[tauri::command]
+pub async fn list_mcp_resources(state: State<'_, AppState>) -> Result<Vec<McpResourceInfo>, String> {
+    Ok(state.mcp.list_all_resources().await)
+}
+
+#[tauri::command]
+pub async fn list_mcp_prompts(state: State<'_, AppState>) -> Result<Vec<McpPromptInfo>, String> {
+    Ok(state.mcp.list_all_prompts().await)
+}
+
+#[tauri::command]
+pub async fn call_mcp_tool(
+    state: State<'_, AppState>,
+    server_id: String,
+    tool_name: String,
+    arguments: Value,
+) -> Result<Value, String> {
+    state.mcp.call_tool(&server_id, &tool_name, arguments).await
+}
+
+#[tauri::command]
+pub async fn read_mcp_resource(
+    state: State<'_, AppState>,
+    server_id: String,
+    uri: String,
+) -> Result<Value, String> {
+    state.mcp.read_resource(&server_id, &uri).await
+}
+
+#[tauri::command]
+pub async fn get_mcp_prompt(
+    state: State<'_, AppState>,
+    server_id: String,
+    name: String,
+    arguments: Value,
+) -> Result<Value, String> {
+    state.mcp.get_prompt(&server_id, &name, arguments).await
+}
+
+#[tauri::command]
+pub async fn list_mcp_logs(state: State<'_, AppState>) -> Result<Vec<McpLogEntry>, String> {
+    Ok(state.mcp.list_logs().await)
+}
+
+#[tauri::command]
+pub async fn clear_mcp_logs(state: State<'_, AppState>) -> Result<(), String> {
+    state.mcp.clear_logs().await;
+    Ok(())
+}
+
+#[tauri::command]
+pub fn get_builtin_mcp_status(state: State<'_, AppState>) -> BuiltInMcpStatus {
+    state.mcp.builtin_status()
+}
+
+#[tauri::command]
+pub async fn toggle_builtin_mcp_server(
+    state: State<'_, AppState>,
+    enabled: bool,
+    port: Option<u16>,
+) -> Result<BuiltInMcpStatus, String> {
+    let target_port = port.unwrap_or_else(|| {
+        state
+            .db
+            .get_setting("mcp_server_port")
+            .ok()
+            .flatten()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(41937)
+    });
+    state
+        .db
+        .set_setting("mcp_server_enabled", if enabled { "true" } else { "false" })?;
+    state
+        .db
+        .set_setting("mcp_server_port", &target_port.to_string())?;
+    if enabled {
+        state
+            .mcp
+            .start_builtin_http_server(state.db.clone(), target_port)
+            .await
+    } else {
+        state.mcp.stop_builtin_http_server().await;
+        Ok(state.mcp.builtin_status())
+    }
+}
+
+#[tauri::command]
+pub async fn ai_chat(
+    state: State<'_, AppState>,
+    request: AiChatRequest,
+) -> Result<AiChatMessage, String> {
+    run_ai_command(&state.db, &state.mcp, &state.llm, request).await
+}
+
+#[tauri::command]
+pub async fn ai_chat_stream(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    request: AiChatRequest,
+) -> Result<AiChatMessage, String> {
+    run_ai_command_streaming(app, &state.db, &state.mcp, &state.llm, request).await
+}
+
+#[tauri::command]
+pub fn stop_ai_stream(state: State<'_, AppState>) {
+    state.llm.cancel_active_stream();
+}
+
+// ============================================================
+// LOCAL GPU LLM ENGINE (8GB VRAM OPTIMIZED)
+// ============================================================
+
+#[tauri::command]
+pub async fn get_local_llm_status(state: State<'_, AppState>) -> Result<LocalLlmStatus, String> {
+    let llm = state.llm.clone();
+    let db = state.db.clone();
+    tokio::task::spawn_blocking(move || llm.status(&db))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn get_ai_pc_telemetry(
+    state: State<'_, AppState>,
+) -> Result<AiPcTelemetrySnapshot, String> {
+    let llm = state.llm.clone();
+    let tel = state.telemetry.clone();
+    let meta = llm.llama_runtime_meta();
+    let llama_pid = meta.pid;
+    let engine_state = meta.state;
+    let active_model_name = meta.model_name;
+    let active_backend = meta.backend;
+    let gpu_layers_used = meta.gpu_layers_used;
+    let srv_ctx = meta.ctx_size;
+    let live_ai = llm.live_ai_state();
+    let slot_processing = if engine_state == "ready" {
+        llm.probe_slot_processing().await
+    } else {
+        None
+    };
+
+    let llm_probe = llm.clone();
+    let (pc_stats, gpu) = tokio::task::spawn_blocking(move || {
+        let pc = tel.pc_and_llama_stats(llama_pid);
+        let g = llm_probe.probe_live_gpu_metrics();
+        (pc, g)
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+
+    let elapsed_ms = live_ai
+        .started_at
+        .map(|s| s.elapsed().as_millis() as u64)
+        .unwrap_or(0);
+    let last_chunk_age_ms = live_ai
+        .last_activity_at
+        .map(|s| s.elapsed().as_millis() as u64)
+        .unwrap_or(0);
+    let is_active = live_ai.phase != "idle";
+    let stall_warning = is_active && last_chunk_age_ms >= 9000 && gpu.gpu_util_pct <= 2;
+
+    Ok(AiPcTelemetrySnapshot {
+        sys_cpu_pct: pc_stats.0,
+        sys_ram_used_gb: pc_stats.1,
+        sys_ram_total_gb: pc_stats.2,
+        sys_ram_pct: pc_stats.3,
+        pulse_ram_mb: pc_stats.4,
+        webview_ram_mb: pc_stats.5,
+        llama_ram_mb: pc_stats.6,
+        llama_cpu_pct: pc_stats.7,
+        llama_pid,
+        gpu_name: gpu.gpu_name,
+        vendor: gpu.vendor,
+        gpu_util_pct: gpu.gpu_util_pct,
+        gpu_mem_ctrl_pct: gpu.gpu_mem_ctrl_pct,
+        vram_used_mb: gpu.vram_used_mb,
+        vram_free_mb: gpu.vram_free_mb,
+        vram_total_mb: gpu.vram_total_mb,
+        temperature_c: gpu.temperature_c,
+        power_draw_w: gpu.power_draw_w,
+        power_limit_w: gpu.power_limit_w,
+        gpu_clock_mhz: gpu.gpu_clock_mhz,
+        cuda_version: gpu.cuda_version,
+        engine_state,
+        active_model_name,
+        active_backend,
+        gpu_layers_used,
+        phase: live_ai.phase,
+        phase_detail: live_ai.phase_detail,
+        active_tool: live_ai.active_tool,
+        round: live_ai.round,
+        max_rounds: live_ai.max_rounds,
+        tok_per_sec: live_ai.tok_per_sec,
+        peak_tok_per_sec: live_ai.peak_tok_per_sec,
+        ttft_ms: live_ai.ttft_ms,
+        generated_tokens: live_ai.generated_tokens,
+        prompt_tokens: live_ai.prompt_tokens,
+        ctx_size: if live_ai.ctx_size > 0 { live_ai.ctx_size } else { srv_ctx },
+        elapsed_ms,
+        last_chunk_age_ms,
+        stall_warning,
+        stalls_recovered: live_ai.stalls_recovered,
+        tools_executed: live_ai.tools_executed,
+        slot_processing,
+    })
+}
+
+#[tauri::command]
+pub async fn restart_local_llm_model(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<LocalLlmStatus, String> {
+    state.llm.cancel_active_stream();
+    state.llm.finish_inference();
+    let active_id = state.llm.active_model_id().or_else(|| {
+        state
+            .llm
+            .list_models(&state.db)
+            .into_iter()
+            .find(|m| m.downloaded)
+            .map(|m| m.id)
+    });
+    state.llm.stop_server();
+    let _ = app.emit("pulse://llm-status-changed", ());
+    tokio::time::sleep(std::time::Duration::from_millis(350)).await;
+    if let Some(mid) = active_id {
+        state.llm.start_model(&app, &state.db, &mid).await
+    } else {
+        Ok(state.llm.status(&state.db))
+    }
+}
+
+#[tauri::command]
+pub fn list_local_llm_models(state: State<'_, AppState>) -> Vec<LocalLlmModel> {
+    state.llm.list_models(&state.db)
+}
+
+#[tauri::command]
+pub async fn update_local_llm_config(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    input: UpdateLocalLlmConfigInput,
+) -> Result<LocalLlmConfig, String> {
+    let llm = state.llm.clone();
+    let db = state.db.clone();
+    let updated = tokio::task::spawn_blocking(move || {
+        let hw = llm.probe_hardware();
+        db.update_local_llm_config(input, &hw.recommended_backend, hw.cpu_threads)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    let _ = app.emit("pulse://llm-status-changed", ());
+    Ok(updated)
+}
+
+#[tauri::command]
+pub async fn install_local_llm_engine(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    backend: String,
+) -> Result<String, String> {
+    let res = state.llm.install_engine(&app, &backend).await?;
+    let _ = state.db.set_setting("llm_backend", &backend);
+    let _ = app.emit("pulse://llm-status-changed", ());
+    Ok(res)
+}
+
+#[tauri::command]
+pub async fn download_local_llm_model(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    model_id: String,
+) -> Result<String, String> {
+    let model = state
+        .llm
+        .list_models(&state.db)
+        .into_iter()
+        .find(|m| m.id == model_id)
+        .ok_or_else(|| format!("Model `{model_id}` not found"))?;
+    state.llm.download_model(&app, &state.db, model).await
+}
+
+#[tauri::command]
+pub async fn download_hf_gguf(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    repo_id: String,
+    file_name: String,
+    download_url: String,
+    size_bytes: u64,
+) -> Result<String, String> {
+    let model = make_custom_model_record(&repo_id, &file_name, &download_url, size_bytes);
+    state.llm.download_model(&app, &state.db, model).await
+}
+
+#[tauri::command]
+pub fn cancel_local_llm_download(state: State<'_, AppState>, id: String) {
+    state.llm.cancel_download(&id);
+}
+
+#[tauri::command]
+pub fn delete_local_llm_model(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    model_id: String,
+) -> Result<(), String> {
+    state.llm.delete_model(&state.db, &model_id)?;
+    let _ = app.emit("pulse://llm-status-changed", ());
+    Ok(())
+}
+
+#[tauri::command]
+pub fn import_local_gguf_file(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    file_path: String,
+) -> Result<LocalLlmModel, String> {
+    let p = std::path::Path::new(file_path.trim());
+    if !p.exists() || !p.is_file() {
+        return Err(format!("GGUF file not found: {file_path}"));
+    }
+    let fname = p
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| "Invalid file path".to_string())?;
+    let bytes = std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
+    let mut rec = make_custom_model_record("local-disk", fname, "", bytes);
+    rec.downloaded = true;
+    rec.local_path = Some(p.to_string_lossy().to_string());
+    rec.partial_bytes = bytes;
+    rec.description = format!("Imported from {}", p.display());
+    state.db.upsert_custom_llm_model(&rec)?;
+    let _ = app.emit("pulse://llm-status-changed", ());
+    Ok(rec)
+}
+
+#[tauri::command]
+pub async fn start_local_llm_model(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    model_id: String,
+) -> Result<LocalLlmStatus, String> {
+    state.llm.start_model(&app, &state.db, &model_id).await
+}
+
+#[tauri::command]
+pub async fn boost_local_llm_vram(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<LocalLlmStatus, String> {
+    // Reclaim WebView2 GPU compositor VRAM first, then reload active model at peak GPU layers
+    let _ = state.social.sleep_all(&app);
+    let active_id = state.llm.active_model_id().or_else(|| {
+        state
+            .llm
+            .list_models(&state.db)
+            .into_iter()
+            .find(|m| m.downloaded)
+            .map(|m| m.id)
+    });
+    if let Some(mid) = active_id {
+        state.llm.start_model(&app, &state.db, &mid).await
+    } else {
+        Ok(state.llm.status(&state.db))
+    }
+}
+
+#[tauri::command]
+pub fn stop_local_llm_model(app: AppHandle, state: State<'_, AppState>) -> LocalLlmStatus {
+    state.llm.stop_server();
+    let _ = app.emit("pulse://llm-status-changed", ());
+    state.llm.status(&state.db)
+}
+
+#[tauri::command]
+pub async fn search_hf_gguf_models(
+    state: State<'_, AppState>,
+    query: String,
+) -> Result<Vec<HfModelSearchHit>, String> {
+    state.llm.search_hf_models(&query).await
+}
+
+#[tauri::command]
+pub async fn list_hf_repo_ggufs(
+    state: State<'_, AppState>,
+    repo_id: String,
+) -> Result<Vec<HfRepoGgufFile>, String> {
+    state.llm.list_hf_repo_ggufs(&repo_id).await
+}
+
+#[tauri::command]
+pub fn list_ai_sessions(state: State<'_, AppState>) -> Result<Vec<AiChatSession>, String> {
+    state.db.list_ai_sessions()
+}
+
+#[tauri::command]
+pub fn save_ai_session(
+    state: State<'_, AppState>,
+    id: Option<String>,
+    title: String,
+    messages: Vec<AiChatMessage>,
+) -> Result<AiChatSession, String> {
+    state.db.upsert_ai_session(id, &title, &messages)
+}
+
+#[tauri::command]
+pub fn delete_ai_session(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    state.db.delete_ai_session(&id)
+}
+
+#[tauri::command]
+pub async fn get_live_ai_context_preview(state: State<'_, AppState>) -> Result<String, String> {
+    Ok(state.brain.assemble_prompt_context("", 0).await)
+}
+
+// ============================================================
+// SETTINGS, KEYCHAIN, TELEMETRY HUD & WINDOW CONTROLS
+// ============================================================
+
+#[tauri::command]
+pub async fn get_settings(state: State<'_, AppState>) -> Result<AppSettings, String> {
+    let db = state.db.clone();
+    tokio::task::spawn_blocking(move || {
+        let mut s = db.get_app_settings(has_ai_api_key())?;
+        s.has_api_key = has_provider_api_key(&s.ai_provider);
+        Ok(s)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn update_settings(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    input: UpdateSettingsInput,
+) -> Result<AppSettings, String> {
+    let new_hotkey = input.global_hotkey.clone();
+    let new_mcp_port = input.mcp_server_port;
+    let new_mcp_enabled = input.mcp_server_enabled;
+
+    let mut updated = state.db.update_app_settings(input, has_ai_api_key())?;
+    updated.has_api_key = has_provider_api_key(&updated.ai_provider);
+
+    if let Some(hk) = new_hotkey {
+        sync_all_global_hotkeys(&app, &hk, &state.db, &state.automations);
+    }
+    if new_mcp_port.is_some() || new_mcp_enabled.is_some() {
+        if updated.mcp_server_enabled {
+            let _ = state
+                .mcp
+                .start_builtin_http_server(state.db.clone(), updated.mcp_server_port)
+                .await;
+        } else {
+            state.mcp.stop_builtin_http_server().await;
+        }
+    }
+    Ok(updated)
+}
+
+#[tauri::command]
+pub fn save_api_key(secret: String, provider: Option<String>) -> Result<bool, String> {
+    if let Some(ref p) = provider {
+        save_provider_api_key(p, &secret)?;
+        Ok(has_provider_api_key(p))
+    } else {
+        save_ai_api_key(&secret)?;
+        Ok(has_ai_api_key())
+    }
+}
+
+#[tauri::command]
+pub fn get_configured_ai_providers() -> Vec<String> {
+    list_configured_ai_providers()
+}
+
+#[tauri::command]
+pub async fn test_ai_provider_connection(
+    state: State<'_, AppState>,
+    provider: String,
+    model: Option<String>,
+    endpoint: Option<String>,
+) -> Result<String, String> {
+    crate::mcp::ai::test_provider_connection(&state.db, &provider, model.as_deref(), endpoint.as_deref()).await
+}
+
+#[tauri::command]
+pub async fn get_system_metrics(state: State<'_, AppState>) -> Result<SystemMetrics, String> {
+    let total_social = state.db.count_social_accounts();
+    let (active_wv, sleeping_wv) = state.social.counts(total_social);
+    let connected_mcp = state.mcp.connected_count().await;
+    let telemetry = state.telemetry.clone();
+    tokio::task::spawn_blocking(move || telemetry.snapshot(active_wv, sleeping_wv, connected_mcp))
+        .await
+        .map_err(|e| format!("Telemetry task failed: {e}"))
+}
+
+#[tauri::command]
+pub fn window_minimize(app: AppHandle) -> Result<(), String> {
+    if let Some(win) = app.get_window("main") {
+        win.minimize().map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn window_toggle_maximize(app: AppHandle) -> Result<bool, String> {
+    if let Some(win) = app.get_window("main") {
+        let is_max = win.is_maximized().unwrap_or(false);
+        if is_max {
+            win.unmaximize().map_err(|e| e.to_string())?;
+            return Ok(false);
+        } else {
+            win.maximize().map_err(|e| e.to_string())?;
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+#[tauri::command]
+pub async fn window_close(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    let minimize_to_tray = state
+        .db
+        .get_setting("minimize_to_tray")
+        .ok()
+        .flatten()
+        .map(|v| v == "true")
+        .unwrap_or(true);
+    if minimize_to_tray {
+        // Hide window immediately, then hibernate social webviews off the UI thread for near-zero idle RAM
+        if let Some(win) = app.get_window("main") {
+            win.hide().map_err(|e| e.to_string())?;
+        }
+        let social = state.social.clone();
+        let app_clone = app.clone();
+        let _ = tokio::task::spawn_blocking(move || social.sleep_all(&app_clone)).await;
+        return Ok(());
+    }
+    if let Some(win) = app.get_window("main") {
+        win.close().map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn window_start_dragging(app: AppHandle) -> Result<(), String> {
+    if let Some(win) = app.get_window("main") {
+        win.start_dragging().map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+// ============================================================
+// SOCIAL HUB UPGRADES: FEED BLOCKER, ZOOM, UA, INSTANT SNIP
+// ============================================================
+
+#[tauri::command]
+pub fn set_social_feed_blocker(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    account_id: String,
+    enabled: bool,
+) -> Result<(), String> {
+    state.social.set_feed_blocker(&app, &state.db, &account_id, enabled)
+}
+
+#[tauri::command]
+pub fn set_social_zoom(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    account_id: String,
+    zoom: f64,
+) -> Result<(), String> {
+    state.social.set_zoom(&app, &state.db, &account_id, zoom)
+}
+
+#[tauri::command]
+pub async fn set_social_ua_mode(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    account_id: String,
+    mode: String,
+) -> Result<SocialAccount, String> {
+    let social = state.social.clone();
+    let db = state.db.clone();
+    tokio::task::spawn_blocking(move || social.set_user_agent_mode(&app, &db, &account_id, &mode))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub fn capture_social_frame(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    account_id: String,
+    board_id: Option<String>,
+    crop: Option<SocialBounds>,
+) -> Result<StoryboardCard, String> {
+    let asset = state
+        .social
+        .capture_social_frame(&app, &state.db, &state.vault, &account_id, crop)?;
+    let target_board = match board_id.filter(|s| !s.trim().is_empty()) {
+        Some(id) => id,
+        None => state
+            .db
+            .list_storyboards()?
+            .into_iter()
+            .next()
+            .map(|b| b.id)
+            .ok_or_else(|| "No storyboard found".to_string())?,
+    };
+    let acc_name = state
+        .db
+        .get_social_account(&account_id)?
+        .map(|a| a.name)
+        .unwrap_or_else(|| "Social".to_string());
+    let card = state.db.create_storyboard_card(CreateStoryboardCardInput {
+        board_id: target_board,
+        card_type: "image".to_string(),
+        title: format!("{acc_name} Reference Snip"),
+        x: None,
+        y: None,
+        width: Some(360.0),
+        height: Some(290.0),
+        asset_hash: Some(asset.hash),
+        data_json: Some(serde_json::json!({ "source": acc_name })),
+        annotations_json: None,
+        duration_secs: Some(3.0),
+    })?;
+    let _ = app.emit("pulse://storyboard-updated", ());
+    Ok(card)
+}
+
+// ============================================================
+// STORYBOARDS, FLOATING CARDS, ASSET VAULT & ANIMATIC SYNC
+// ============================================================
+
+#[tauri::command]
+pub fn list_storyboards(state: State<'_, AppState>) -> Result<Vec<Storyboard>, String> {
+    state.db.list_storyboards()
+}
+
+#[tauri::command]
+pub fn create_storyboard(
+    state: State<'_, AppState>,
+    name: String,
+    description: Option<String>,
+    aspect_ratio: Option<String>,
+) -> Result<Storyboard, String> {
+    let sb = state.db.create_storyboard(&name, description, aspect_ratio)?;
+    state.automations.emit_pulse_event(
+        "storyboard_created",
+        json!({ "board_id": sb.id, "name": sb.name }),
+    );
+    Ok(sb)
+}
+
+#[tauri::command]
+pub fn delete_storyboard(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    state.db.delete_storyboard(&id)
+}
+
+#[tauri::command]
+pub fn list_storyboard_cards(
+    state: State<'_, AppState>,
+    board_id: String,
+) -> Result<Vec<StoryboardCard>, String> {
+    state.db.list_storyboard_cards(&board_id)
+}
+
+#[tauri::command]
+pub fn get_storyboard_card(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<Option<StoryboardCard>, String> {
+    state.db.get_storyboard_card(&id)
+}
+
+#[tauri::command]
+pub fn create_storyboard_card(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    input: CreateStoryboardCardInput,
+) -> Result<StoryboardCard, String> {
+    let card = state.db.create_storyboard_card(input)?;
+    let _ = app.emit("pulse://storyboard-updated", ());
+    state.automations.emit_pulse_event(
+        "storyboard_updated",
+        json!({ "board_id": card.board_id, "card_id": card.id, "title": card.title }),
+    );
+    spawn_brain_reindex(&state.brain);
+    Ok(card)
+}
+
+#[tauri::command]
+pub fn update_storyboard_card(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    input: UpdateStoryboardCardInput,
+) -> Result<StoryboardCard, String> {
+    let card = state.db.update_storyboard_card(input)?;
+    let _ = app.emit("pulse://storyboard-updated", ());
+    spawn_brain_reindex(&state.brain);
+    Ok(card)
+}
+
+#[tauri::command]
+pub fn delete_storyboard_card(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<(), String> {
+    state.db.delete_storyboard_card(&id)?;
+    let _ = app.emit("pulse://storyboard-updated", ());
+    spawn_brain_reindex(&state.brain);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn reorder_storyboard_sequence(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    ordered_ids: Vec<String>,
+) -> Result<(), String> {
+    state.db.reorder_storyboard_sequence(&ordered_ids)?;
+    let _ = app.emit("pulse://storyboard-updated", ());
+    Ok(())
+}
+
+#[tauri::command]
+pub fn list_storyboard_edges(
+    state: State<'_, AppState>,
+    board_id: String,
+) -> Result<Vec<StoryboardEdge>, String> {
+    state.db.list_storyboard_edges(&board_id)
+}
+
+#[tauri::command]
+pub fn create_storyboard_edge(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    input: CreateStoryboardEdgeInput,
+) -> Result<StoryboardEdge, String> {
+    let edge = state.db.create_storyboard_edge(input)?;
+    let _ = app.emit("pulse://storyboard-updated", ());
+    Ok(edge)
+}
+
+#[tauri::command]
+pub fn update_storyboard_edge(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    input: UpdateStoryboardEdgeInput,
+) -> Result<StoryboardEdge, String> {
+    let edge = state.db.update_storyboard_edge(input)?;
+    let _ = app.emit("pulse://storyboard-updated", ());
+    Ok(edge)
+}
+
+#[tauri::command]
+pub fn delete_storyboard_edge(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<(), String> {
+    state.db.delete_storyboard_edge(&id)?;
+    let _ = app.emit("pulse://storyboard-updated", ());
+    Ok(())
+}
+
+#[tauri::command]
+pub fn auto_connect_storyboard_sequence(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    board_id: String,
+) -> Result<Vec<StoryboardEdge>, String> {
+    let edges = state.db.auto_connect_storyboard_sequence(&board_id)?;
+    let _ = app.emit("pulse://storyboard-updated", ());
+    Ok(edges)
+}
+
+#[tauri::command]
+pub fn sync_storyboard_to_tasks(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    board_id: String,
+    horizon: String,
+) -> Result<Vec<Task>, String> {
+    let tasks = state.db.sync_storyboard_to_tasks(&board_id, &horizon)?;
+    let _ = app.emit("pulse://external-data-mutated", ());
+    let _ = app.emit("pulse://storyboard-updated", ());
+    Ok(tasks)
+}
+
+#[tauri::command]
+pub async fn ingest_asset_bytes(
+    state: State<'_, AppState>,
+    bytes: Vec<u8>,
+    file_name: String,
+    mime_type: Option<String>,
+) -> Result<AssetRecord, String> {
+    let vault = state.vault.clone();
+    let db = state.db.clone();
+    tokio::task::spawn_blocking(move || {
+        vault.ingest_bytes(&db, &bytes, &file_name, mime_type.as_deref())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn ingest_asset_path(
+    state: State<'_, AppState>,
+    file_path: String,
+) -> Result<AssetRecord, String> {
+    let vault = state.vault.clone();
+    let db = state.db.clone();
+    tokio::task::spawn_blocking(move || vault.ingest_local_file(&db, &file_path))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn get_video_engine_status(
+    state: State<'_, AppState>,
+) -> Result<VideoEngineStatus, String> {
+    let db = state.db.clone();
+    let llm = state.llm.clone();
+    let vault = state.vault.clone();
+    tokio::task::spawn_blocking(move || crate::video::video_engine_status(&db, &llm, &vault))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn analyze_video_asset(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    path_or_hash: String,
+    board_id: Option<String>,
+    card_id: Option<String>,
+    creative_goal: Option<String>,
+    platforms: Option<Vec<String>>,
+    allow_cloud: Option<bool>,
+) -> Result<VideoAnalysisResult, String> {
+    let result = state
+        .automations
+        .analyze_video_via_engine(
+            &path_or_hash,
+            board_id,
+            card_id,
+            creative_goal,
+            platforms.unwrap_or_default(),
+            allow_cloud.unwrap_or(true),
+        )
+        .await?;
+    emit_sync(&app, "storyboard", "video_analyzed");
+    Ok(result)
+}
+
+#[tauri::command]
+pub fn list_video_analyses(
+    state: State<'_, AppState>,
+    limit: Option<usize>,
+) -> Result<Vec<VideoAnalysisResult>, String> {
+    state.db.list_video_analyses(limit.unwrap_or(30))
+}
+
+#[tauri::command]
+pub fn get_video_analysis(
+    state: State<'_, AppState>,
+    asset_hash: String,
+) -> Result<Option<VideoAnalysisResult>, String> {
+    state.db.get_video_analysis_by_hash(&asset_hash)
+}
+
+#[tauri::command]
+pub fn spawn_video_beats_to_board(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    asset_hash: String,
+    board_id: String,
+) -> Result<Vec<StoryboardCard>, String> {
+    let analysis = state
+        .db
+        .get_video_analysis_by_hash(&asset_hash)?
+        .ok_or_else(|| format!("No video analysis found for `{asset_hash}`"))?;
+    let existing = state.db.list_storyboard_cards(&board_id)?;
+    let start_y = existing
+        .iter()
+        .map(|c| c.y + c.height)
+        .fold(40.0_f64, f64::max)
+        + 40.0;
+
+    let mut created: Vec<StoryboardCard> = Vec::new();
+    let mut prev_id: Option<String> = None;
+
+    // 1. Spawn dominant color palette card
+    if !analysis.palette_hex.is_empty() {
+        let pal = state.db.create_storyboard_card(CreateStoryboardCardInput {
+            board_id: board_id.clone(),
+            card_type: "palette".to_string(),
+            title: format!("Film Palette · {}", analysis.file_name),
+            x: Some(80.0),
+            y: Some(start_y),
+            width: Some(290.0),
+            height: Some(230.0),
+            asset_hash: None,
+            data_json: Some(json!({
+                "colors": analysis.palette_hex,
+                "source_video": analysis.asset_hash
+            })),
+            annotations_json: None,
+            duration_secs: Some(2.0),
+        })?;
+        created.push(pal);
+    }
+
+    // 2. Spawn auto-wired beat cards with extracted keyframes
+    for (idx, beat) in analysis.storyboard_beats.iter().enumerate() {
+        let col = (idx % 3) as f64;
+        let row = (idx / 3) as f64;
+        let card = state.db.create_storyboard_card(CreateStoryboardCardInput {
+            board_id: board_id.clone(),
+            card_type: "script".to_string(),
+            title: format!("{} · {}", beat.title, beat.timecode),
+            x: Some(410.0 + col * 360.0),
+            y: Some(start_y + row * 280.0),
+            width: Some(330.0),
+            height: Some(245.0),
+            asset_hash: beat.keyframe_hash.clone(),
+            data_json: Some(json!({
+                "sceneNumber": format!("{:02}", beat.beat_index),
+                "shotType": beat.shot_type,
+                "cameraMove": beat.camera_move,
+                "visual": beat.visual_direction,
+                "dialogue": beat.dialogue_vo,
+                "timecode": beat.timecode,
+                "status": "scripted",
+                "source_video": analysis.asset_hash
+            })),
+            annotations_json: None,
+            duration_secs: Some(beat.duration_secs.max(1.0)),
+        })?;
+        if let Some(ref from_id) = prev_id {
+            let _ = state.db.create_storyboard_edge(CreateStoryboardEdgeInput {
+                board_id: board_id.clone(),
+                from_card_id: from_id.clone(),
+                to_card_id: card.id.clone(),
+                from_anchor: Some("right".to_string()),
+                to_anchor: Some("left".to_string()),
+                label: Some(beat.camera_move.clone()),
+                color: Some("#6366F1".to_string()),
+                style: Some("animated".to_string()),
+            });
+        }
+        prev_id = Some(card.id.clone());
+        created.push(card);
+    }
+
+    let _ = app.emit("pulse://storyboard-updated", ());
+    emit_sync(&app, "storyboard", "video_beats_spawned");
+    Ok(created)
+}
+
+#[tauri::command]
+pub async fn run_storyboard_pipeline(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    board_id: String,
+    create_drafts: Option<bool>,
+) -> Result<Value, String> {
+    let db = state.db.clone();
+    let drafts = create_drafts.unwrap_or(true);
+    let out = tokio::task::spawn_blocking(move || {
+        crate::mcp::server::run_storyboard_treatment_sync(&db, &board_id, drafts)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    emit_sync(&app, "all", "storyboard_executed");
+    let _ = app.emit("pulse://storyboard-updated", ());
+    Ok(out)
+}
+
+#[tauri::command]
+pub async fn trigger_video_automation(
+    state: State<'_, AppState>,
+    path_or_hash: String,
+    file_name: Option<String>,
+    board_id: Option<String>,
+    card_id: Option<String>,
+    automation_id: Option<String>,
+) -> Result<AutomationRun, String> {
+    let _ = state.db.ensure_studio_video_automation_seeded();
+    let target_auto = automation_id
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "auto-video-to-social-studio".to_string());
+
+    // If path_or_hash matches a vault asset, pass both asset_hash & file_path
+    let (asset_hash, file_path, resolved_name) = if let Ok(Some(asset)) = state.db.get_asset(&path_or_hash) {
+        (asset.hash, asset.file_path, file_name.unwrap_or(asset.file_name))
+    } else {
+        let asset = state.vault.ingest_local_file(&state.db, &path_or_hash)?;
+        (asset.hash, asset.file_path, file_name.unwrap_or(asset.file_name))
+    };
+
+    let payload = json!({
+        "asset_hash": asset_hash,
+        "file_path": file_path,
+        "file_name": resolved_name,
+        "board_id": board_id,
+        "card_id": card_id,
+        "source": "studio_video_pipeline"
+    });
+    state
+        .automations
+        .execute_automation(&target_auto, payload, false)
+        .await
+}
+
+#[tauri::command]
+pub fn ingest_clipboard_image_to_board(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    board_id: Option<String>,
+    title: Option<String>,
+) -> Result<StoryboardCard, String> {
+    let asset = ingest_clipboard_image_now(&state.db, &state.vault)?;
+    let target_board = match board_id.filter(|s| !s.trim().is_empty()) {
+        Some(id) => id,
+        None => state
+            .db
+            .list_storyboards()?
+            .into_iter()
+            .next()
+            .map(|b| b.id)
+            .ok_or_else(|| "No storyboard exists".to_string())?,
+    };
+    let card = state.db.create_storyboard_card(CreateStoryboardCardInput {
+        board_id: target_board,
+        card_type: "image".to_string(),
+        title: title
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "Clipboard Screenshot".to_string()),
+        x: None,
+        y: None,
+        width: Some(360.0),
+        height: Some(280.0),
+        asset_hash: Some(asset.hash),
+        data_json: Some(serde_json::json!({ "source": "clipboard" })),
+        annotations_json: None,
+        duration_secs: Some(3.0),
+    })?;
+    let _ = app.emit("pulse://storyboard-updated", ());
+    Ok(card)
+}
+
+#[tauri::command]
+pub fn list_assets(state: State<'_, AppState>) -> Result<Vec<AssetRecord>, String> {
+    state.db.list_assets()
+}
+
+// ============================================================
+// CLIPBOARD HISTORY VAULT, WORKSPACE PRESETS, DRAFTS, MACROS
+// ============================================================
+
+#[tauri::command]
+pub fn list_clipboard_items(
+    state: State<'_, AppState>,
+    limit: Option<usize>,
+) -> Result<Vec<ClipboardItem>, String> {
+    state.db.list_clipboard_items(limit.unwrap_or(80))
+}
+
+#[tauri::command]
+pub fn toggle_clipboard_pin(
+    state: State<'_, AppState>,
+    id: String,
+    pinned: bool,
+) -> Result<(), String> {
+    state.db.toggle_clipboard_pin(&id, pinned)
+}
+
+#[tauri::command]
+pub fn delete_clipboard_item(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    state.db.delete_clipboard_item(&id)
+}
+
+#[tauri::command]
+pub fn clear_unpinned_clipboard(state: State<'_, AppState>) -> Result<(), String> {
+    state.db.clear_unpinned_clipboard()
+}
+
+#[tauri::command]
+pub fn copy_text_to_clipboard(text: String) -> Result<(), String> {
+    write_clipboard_text(&text)
+}
+
+#[tauri::command]
+pub fn list_workspace_presets(state: State<'_, AppState>) -> Result<Vec<WorkspacePreset>, String> {
+    state.db.list_workspace_presets()
+}
+
+#[tauri::command]
+pub fn upsert_workspace_preset(
+    state: State<'_, AppState>,
+    input: UpsertWorkspacePresetInput,
+) -> Result<WorkspacePreset, String> {
+    state.db.upsert_workspace_preset(input)
+}
+
+#[tauri::command]
+pub fn delete_workspace_preset(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    state.db.delete_workspace_preset(&id)
+}
+
+#[tauri::command]
+pub fn list_content_drafts(state: State<'_, AppState>) -> Result<Vec<ContentDraft>, String> {
+    state.db.list_content_drafts()
+}
+
+#[tauri::command]
+pub fn upsert_content_draft(
+    state: State<'_, AppState>,
+    input: UpsertContentDraftInput,
+) -> Result<ContentDraft, String> {
+    let is_new = input.id.is_none();
+    let draft = state.db.upsert_content_draft(input)?;
+    if is_new {
+        state.automations.emit_pulse_event(
+            "caption_draft_added",
+            json!({
+                "draft_id": draft.id,
+                "title": draft.title,
+                "platform": draft.platform,
+            }),
+        );
+    }
+    spawn_brain_reindex(&state.brain);
+    Ok(draft)
+}
+
+#[tauri::command]
+pub fn delete_content_draft(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    state.db.delete_content_draft(&id)?;
+    spawn_brain_reindex(&state.brain);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn list_mcp_macros(state: State<'_, AppState>) -> Result<Vec<McpMacro>, String> {
+    state.db.list_mcp_macros()
+}
+
+#[tauri::command]
+pub fn upsert_mcp_macro(
+    state: State<'_, AppState>,
+    input: UpsertMcpMacroInput,
+) -> Result<McpMacro, String> {
+    state.db.upsert_mcp_macro(input)
+}
+
+#[tauri::command]
+pub fn delete_mcp_macro(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    state.db.delete_mcp_macro(&id)
+}
+
+#[tauri::command]
+pub async fn run_mcp_macro(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<McpMacroRunResult, String> {
+    execute_mcp_macro(&state.db, &state.mcp, &id).await
+}
+
+// ============================================================
+// FLOATING QUICK-CAPTURE, PUREREF POP-OUTS, BACKUPS & SECRETS
+// ============================================================
+
+#[tauri::command]
+pub async fn toggle_quick_capture_bar(app: AppHandle) -> Result<bool, String> {
+    tokio::task::spawn_blocking(move || pulse_windows::toggle_quick_capture_window(&app))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub fn hide_quick_capture_bar(app: AppHandle) {
+    pulse_windows::hide_quick_capture_window(&app);
+}
+
+#[tauri::command]
+pub async fn open_popout_card(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    card_id: String,
+) -> Result<String, String> {
+    let card = state
+        .db
+        .get_storyboard_card(&card_id)?
+        .ok_or_else(|| format!("Card not found: {card_id}"))?;
+    tokio::task::spawn_blocking(move || {
+        pulse_windows::open_popout_card_window(
+            &app,
+            &card.id,
+            &card.title,
+            card.width + 40.0,
+            card.height + 64.0,
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub fn set_popout_opacity(app: AppHandle, label: String, opacity: f64) -> Result<(), String> {
+    pulse_windows::set_popout_opacity(&app, &label, opacity)
+}
+
+#[tauri::command]
+pub fn set_popout_click_through(app: AppHandle, label: String, enabled: bool) -> Result<(), String> {
+    pulse_windows::set_popout_click_through(&app, &label, enabled)
+}
+
+#[tauri::command]
+pub fn restore_all_popouts_clickable(app: AppHandle) -> usize {
+    pulse_windows::restore_all_popouts_clickable(&app)
+}
+
+#[tauri::command]
+pub fn set_popout_always_on_top(app: AppHandle, label: String, pinned: bool) -> Result<(), String> {
+    pulse_windows::set_popout_always_on_top(&app, &label, pinned)
+}
+
+#[tauri::command]
+pub fn close_named_window(app: AppHandle, label: String) -> Result<(), String> {
+    pulse_windows::close_named_window(&app, &label)
+}
+
+#[tauri::command]
+pub fn start_dragging_named_window(app: AppHandle, label: String) -> Result<(), String> {
+    pulse_windows::start_dragging_named_window(&app, &label)
+}
+
+#[tauri::command]
+pub async fn create_backup_now(state: State<'_, AppState>) -> Result<BackupInfo, String> {
+    let vault = state.vault.clone();
+    let db = state.db.clone();
+    tokio::task::spawn_blocking(move || vault.create_backup_snapshot(&db))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn list_backups(state: State<'_, AppState>) -> Result<Vec<BackupInfo>, String> {
+    let vault = state.vault.clone();
+    tokio::task::spawn_blocking(move || vault.list_backups())
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn export_workspace_zip(state: State<'_, AppState>) -> Result<String, String> {
+    let vault = state.vault.clone();
+    let db = state.db.clone();
+    tokio::task::spawn_blocking(move || vault.export_workspace_zip(&db))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn export_workspace_markdown(state: State<'_, AppState>) -> Result<String, String> {
+    let vault = state.vault.clone();
+    let db = state.db.clone();
+    tokio::task::spawn_blocking(move || vault.export_workspace_markdown(&db))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub fn save_named_secret(
+    state: State<'_, AppState>,
+    key_name: String,
+    secret_value: String,
+) -> Result<Vec<String>, String> {
+    save_vault_secret(&state.db, &key_name, &secret_value)?;
+    Ok(list_vault_secret_names(&state.db))
+}
+
+#[tauri::command]
+pub fn list_named_secrets(state: State<'_, AppState>) -> Vec<String> {
+    list_vault_secret_names(&state.db)
+}
+
+#[tauri::command]
+pub fn get_named_secret(key_name: String) -> Option<String> {
+    read_vault_secret(&key_name)
+}
+
+#[tauri::command]
+pub fn emit_main_refresh(app: AppHandle) {
+    let _ = app.emit("pulse://external-data-mutated", ());
+    let _ = app.emit("pulse://storyboard-updated", ());
+}
+
+// ============================================================
+// NATIVE RUST AUTOMATIONS ENGINE COMMANDS
+// ============================================================
+
+fn resync_automation_triggers(app: &AppHandle, state: &AppState) {
+    state.automations.sync_folder_watchers();
+    let main_hk = state
+        .db
+        .get_setting("global_hotkey")
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| "Ctrl+Shift+Space".to_string());
+    sync_all_global_hotkeys(app, &main_hk, &state.db, &state.automations);
+}
+
+#[tauri::command]
+pub fn list_automations(state: State<'_, AppState>) -> Result<Vec<Automation>, String> {
+    state.db.list_automations()
+}
+
+#[tauri::command]
+pub fn upsert_automation(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    input: UpsertAutomationInput,
+) -> Result<Automation, String> {
+    let saved = state.db.upsert_automation(input)?;
+    resync_automation_triggers(&app, &state);
+    let _ = app.emit("pulse://automations-changed", ());
+    spawn_brain_reindex(&state.brain);
+    Ok(saved)
+}
+
+#[tauri::command]
+pub fn set_automation_enabled(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+    enabled: bool,
+) -> Result<Automation, String> {
+    let saved = state.db.set_automation_enabled(&id, enabled)?;
+    resync_automation_triggers(&app, &state);
+    let _ = app.emit("pulse://automations-changed", ());
+    Ok(saved)
+}
+
+#[tauri::command]
+pub fn set_automation_strict_local(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+    strict_local: bool,
+) -> Result<Automation, String> {
+    let saved = state.db.set_automation_strict_local(&id, strict_local)?;
+    let _ = app.emit("pulse://automations-changed", ());
+    Ok(saved)
+}
+
+#[tauri::command]
+pub async fn set_gpu_idle_unload_mins(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    mins: u32,
+) -> Result<AutomationEngineStatus, String> {
+    state.automations.set_gpu_idle_unload_mins(mins)?;
+    let _ = app.emit("pulse://automations-changed", ());
+    Ok(state.automations.status().await)
+}
+
+#[tauri::command]
+pub fn delete_automation(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<(), String> {
+    state.db.delete_automation(&id)?;
+    resync_automation_triggers(&app, &state);
+    let _ = app.emit("pulse://automations-changed", ());
+    spawn_brain_reindex(&state.brain);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn run_automation(
+    state: State<'_, AppState>,
+    id: String,
+    payload: Option<Value>,
+    dry_run: Option<bool>,
+) -> Result<AutomationRun, String> {
+    let trigger_payload = payload.unwrap_or_else(|| json!({ "source": "manual" }));
+    state
+        .automations
+        .execute_automation(&id, trigger_payload, dry_run.unwrap_or(false))
+        .await
+}
+
+#[tauri::command]
+pub fn list_automation_runs(
+    state: State<'_, AppState>,
+    automation_id: Option<String>,
+    limit: Option<usize>,
+) -> Result<Vec<AutomationRun>, String> {
+    state
+        .db
+        .list_automation_runs(automation_id.as_deref(), limit.unwrap_or(50))
+}
+
+#[tauri::command]
+pub fn clear_automation_runs(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    automation_id: Option<String>,
+) -> Result<(), String> {
+    state.db.clear_automation_runs(automation_id.as_deref())?;
+    let _ = app.emit("pulse://automations-changed", ());
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn resolve_automation_approval(
+    state: State<'_, AppState>,
+    run_id: String,
+    approved: bool,
+    edited_payload: Option<Value>,
+) -> Result<AutomationRun, String> {
+    state
+        .automations
+        .resolve_approval(&run_id, approved, edited_payload)
+        .await
+}
+
+#[tauri::command]
+pub async fn get_automation_engine_status(
+    state: State<'_, AppState>,
+) -> Result<AutomationEngineStatus, String> {
+    Ok(state.automations.status().await)
+}
+
+#[tauri::command]
+pub fn emit_automation_event(
+    state: State<'_, AppState>,
+    event_type: String,
+    payload: Option<Value>,
+) {
+    state
+        .automations
+        .emit_pulse_event(&event_type, payload.unwrap_or_else(|| json!({})));
+}
+
+// ============================================================
+// PULSE OS COGNITIVE BRAIN, SEMANTIC MEMORY & CO-PILOT
+// ============================================================
+
+#[tauri::command]
+pub fn report_ui_context(state: State<'_, AppState>, snapshot: UiContextSnapshot) {
+    state.brain.update_ui_context(snapshot);
+}
+
+#[tauri::command]
+pub async fn get_brain_status(state: State<'_, AppState>) -> Result<BrainStatus, String> {
+    Ok(state.brain.status().await)
+}
+
+#[tauri::command]
+pub async fn get_brain_manifesto(state: State<'_, AppState>) -> Result<String, String> {
+    Ok(state.brain.build_manifesto().await)
+}
+
+#[tauri::command]
+pub fn get_spatial_world_map(state: State<'_, AppState>) -> String {
+    state.brain.build_spatial_world_map()
+}
+
+#[tauri::command]
+pub fn list_action_ledger(
+    state: State<'_, AppState>,
+    limit: Option<usize>,
+) -> Result<Vec<ActionLedgerEntry>, String> {
+    state.db.list_action_ledger(limit.unwrap_or(30))
+}
+
+#[tauri::command]
+pub fn clear_action_ledger(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    state.db.clear_action_ledger()?;
+    let _ = app.emit("pulse://action-ledger-updated", ());
+    Ok(())
+}
+
+#[tauri::command]
+pub fn list_recent_events(state: State<'_, AppState>) -> Vec<TimelineEvent> {
+    state.brain.recent_events()
+}
+
+#[tauri::command]
+pub fn search_semantic_memory(
+    state: State<'_, AppState>,
+    query: String,
+    kinds: Option<Vec<String>>,
+    top_k: Option<usize>,
+) -> Result<Vec<SemanticMemoryHit>, String> {
+    state
+        .brain
+        .search_memory(&query, kinds.as_deref(), top_k.unwrap_or(6).clamp(1, 25))
+}
+
+#[tauri::command]
+pub async fn reindex_semantic_memory(state: State<'_, AppState>) -> Result<usize, String> {
+    state.brain.reindex_all_memories().await
+}
+
+#[tauri::command]
+pub async fn apply_automation_spec(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    spec_json: Value,
+    open_in_builder: Option<bool>,
+) -> Result<Automation, String> {
+    let input = validate_automation_spec(&spec_json)?;
+    let saved = state.db.upsert_automation(input)?;
+    resync_automation_triggers(&app, &state);
+    let _ = app.emit("pulse://automations-changed", ());
+    spawn_brain_reindex(&state.brain);
+    if open_in_builder.unwrap_or(true) {
+        let _ = app.emit(
+            "pulse:copilot_ui",
+            json!({
+                "command": "open_automation",
+                "payload": { "automation_id": saved.id, "name": saved.name }
+            }),
+        );
+    }
+    Ok(saved)
+}
+
+#[tauri::command]
+pub async fn resolve_mcp_elicitation(
+    state: State<'_, AppState>,
+    request_id: String,
+    response: Value,
+) -> Result<(), String> {
+    state.mcp.resolve_elicitation(&request_id, response).await
+}
+
+#[tauri::command]
+pub async fn copilot_build_automation(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    prompt: String,
+    current_automation_id: Option<String>,
+    auto_save: Option<bool>,
+) -> Result<Value, String> {
+    let trimmed = prompt.trim();
+    if trimmed.is_empty() {
+        return Err("Describe the automation you want to build or modify.".to_string());
+    }
+
+    let existing_ctx = current_automation_id
+        .as_deref()
+        .and_then(|id| state.db.get_automation(id).ok().flatten());
+
+    let settings = state
+        .db
+        .get_app_settings(has_ai_api_key())
+        .unwrap_or_else(|_| AppSettings {
+            theme: "dark".into(),
+            accent: "indigo".into(),
+            motion_intensity: "snappy".into(),
+            global_hotkey: "Ctrl+Shift+Space".into(),
+            default_sleep_mins: 15,
+            focus_shield_auto: true,
+            focus_sound_enabled: true,
+            minimize_to_tray: true,
+            reminder_notifications: true,
+            auto_backup_hours: 12,
+            mcp_server_port: 41937,
+            mcp_server_enabled: true,
+            ai_provider: "local".into(),
+            ai_model: String::new(),
+            ai_endpoint: String::new(),
+            has_api_key: false,
+        });
+
+    let llm_available = if settings.ai_provider == "local" {
+        state.llm.status(&state.db).state == "ready"
+    } else {
+        settings.has_api_key || settings.ai_provider == "ollama"
+    };
+
+    let mode = if auto_save.unwrap_or(false) {
+        "save_and_open"
+    } else {
+        "preview"
+    };
+
+    if llm_available {
+        let edit_note = existing_ctx
+            .as_ref()
+            .map(|a| {
+                let nodes_val = serde_json::to_value(&a.nodes).unwrap_or_else(|_| json!([]));
+                format!(
+                    "\nCurrent open workflow to edit (keep its id {:?} if editing): name={:?}, trigger={}, nodes={}",
+                    a.id, a.name, a.trigger, nodes_val
+                )
+            })
+            .unwrap_or_default();
+
+        let architect_prompt = format!(
+            "Build or edit a Pulse Automation for this user request: \"{}\".{}\n\
+             IMMEDIATELY call the `build_or_edit_automation` tool with `mode: \"{}\"` and a complete, valid `spec_json` \
+             containing `name`, `description`, `strict_local`, `trigger` (type + config), `nodes` (id, title, action_type, config), and `edges`. \
+             Use `{{{{trigger.*}}}}` or `{{{{steps.<id>.output}}}}` template variables where appropriate.",
+            trimmed, edit_note, mode
+        );
+
+        let req = AiChatRequest {
+            messages: vec![AiChatMessage {
+                role: "user".to_string(),
+                content: architect_prompt,
+                tool_calls: None,
+                timestamp: chrono::Utc::now().to_rfc3339(),
+            }],
+            enable_mcp_tools: true,
+            fast_mode: Some(true),
+            request_id: None,
+            provider_override: None,
+            model_override: None,
+        };
+
+        if let Ok(reply) = run_ai_command(&state.db, &state.mcp, &state.llm, req).await {
+            if let Some(calls) = &reply.tool_calls {
+                for tc in calls.iter().rev() {
+                    if tc.tool_name == "build_or_edit_automation" && !tc.is_error {
+                        if let Some(card) = tc.result.get("action_card") {
+                            if auto_save.unwrap_or(false) {
+                                resync_automation_triggers(&app, &state);
+                            }
+                            return Ok(json!({
+                                "engine": if settings.ai_provider == "local" { "local-gpu" } else { settings.ai_provider.as_str() },
+                                "summary": reply.content,
+                                "action_card": card,
+                                "automation": tc.result.get("automation"),
+                                "validated_spec": tc.result.get("validated_spec"),
+                            }));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Deterministic Rust compiler fallback (instant, zero-VRAM, always produces a validated spec)
+    let compiled_spec = compile_prompt_to_automation_spec(trimmed, existing_ctx.as_ref());
+    let validated = validate_automation_spec(&compiled_spec)?;
+    let steps_preview: Vec<Value> = validated
+        .nodes
+        .iter()
+        .map(|n| {
+            json!({
+                "id": n.id,
+                "title": n.label,
+                "action_type": n.node_type,
+                "lane": crate::automations::classify_node_lane(&n.node_type),
+            })
+        })
+        .collect();
+
+    if auto_save.unwrap_or(false) {
+        let saved = state.db.upsert_automation(validated)?;
+        resync_automation_triggers(&app, &state);
+        let _ = app.emit("pulse://automations-changed", ());
+        spawn_brain_reindex(&state.brain);
+        let _ = app.emit(
+            "pulse:copilot_ui",
+            json!({
+                "command": "open_automation",
+                "payload": { "automation_id": saved.id, "name": saved.name }
+            }),
+        );
+        return Ok(json!({
+            "engine": "rust-compiler",
+            "summary": format!("Compiled and saved **{}** ({} steps). Start Local GPU AI for full LLM reasoning.", saved.name, steps_preview.len()),
+            "automation": saved,
+            "action_card": {
+                "kind": "automation_saved",
+                "automation_id": saved.id,
+                "name": saved.name,
+                "description": saved.description,
+                "strict_local": saved.strict_local,
+                "trigger": saved.trigger,
+                "steps": steps_preview,
+                "spec": compiled_spec,
+            }
+        }));
+    }
+
+    Ok(json!({
+        "engine": "rust-compiler",
+        "summary": format!(
+            "Drafted **{}** ({} steps) using Pulse's instant Rust workflow compiler. Review, Dry-Run, or Apply below.",
+            validated.name,
+            steps_preview.len()
+        ),
+        "validated_spec": compiled_spec,
+        "action_card": {
+            "kind": "automation_proposal",
+            "automation_id": validated.id,
+            "name": validated.name,
+            "description": validated.description,
+            "strict_local": validated.strict_local,
+            "trigger": validated.trigger,
+            "steps": steps_preview,
+            "spec": compiled_spec,
+        }
+    }))
+}
+
+fn compile_prompt_to_automation_spec(prompt: &str, existing: Option<&Automation>) -> Value {
+    let lower = prompt.to_lowercase();
+
+    // 1. Infer trigger
+    let trigger = if lower.contains("clipboard") || lower.contains("copy") || lower.contains("copied") {
+        let pattern = if lower.contains("tiktok") {
+            "tiktok\\.com"
+        } else if lower.contains("youtube") || lower.contains("youtu.be") {
+            "youtu(\\.be|be\\.com)"
+        } else if lower.contains("instagram") {
+            "instagram\\.com"
+        } else if lower.contains("http") || lower.contains("url") || lower.contains("link") {
+            "https?://"
+        } else {
+            ".+"
+        };
+        json!({ "type": "clipboard_pattern", "config": { "regex": pattern } })
+    } else if lower.contains("folder") || lower.contains("file") || lower.contains("drop") || lower.contains("download") {
+        json!({ "type": "folder_watch", "config": { "path": "", "extensions": ["mp4", "png", "jpg", "md"] } })
+    } else if lower.contains("every morning") || lower.contains("daily") || lower.contains("every day") {
+        let time = if lower.contains("7am") || lower.contains("07:00") {
+            "07:00"
+        } else if lower.contains("8am") || lower.contains("08:00") {
+            "08:00"
+        } else if lower.contains("10am") || lower.contains("10:00") {
+            "10:00"
+        } else {
+            "09:00"
+        };
+        json!({ "type": "schedule", "config": { "mode": "daily", "time": time } })
+    } else if lower.contains("every hour") || lower.contains("hourly") {
+        json!({ "type": "schedule", "config": { "mode": "interval", "interval_mins": 60 } })
+    } else if lower.contains("webhook") || lower.contains("http trigger") {
+        json!({ "type": "webhook", "config": { "secret": "" } })
+    } else if lower.contains("focus") && (lower.contains("start") || lower.contains("finish") || lower.contains("end")) {
+        let ev = if lower.contains("start") { "focus_started" } else { "focus_finished" };
+        json!({ "type": "pulse_event", "config": { "event_type": ev } })
+    } else if lower.contains("task completed") || lower.contains("complete a task") {
+        json!({ "type": "pulse_event", "config": { "event_type": "task_completed" } })
+    } else if lower.contains("task created") || lower.contains("new task") {
+        json!({ "type": "pulse_event", "config": { "event_type": "task_created" } })
+    } else {
+        json!({ "type": "manual", "config": {} })
+    };
+
+    // 2. Infer action steps
+    fn push_node(nodes: &mut Vec<Value>, title: &str, action_type: &str, config: Value) {
+        let id = format!("step_{}", nodes.len() + 1);
+        nodes.push(json!({
+            "id": id,
+            "label": title,
+            "node_type": action_type,
+            "config": config,
+        }));
+    }
+
+    let mut nodes: Vec<Value> = Vec::new();
+
+    if lower.contains("ai") || lower.contains("summar") || lower.contains("draft") || lower.contains("hook") || lower.contains("brainstorm") || lower.contains("brief") {
+        push_node(
+            &mut nodes,
+            "Local AI Synthesis",
+            "local_ai_prompt",
+            json!({
+                "prompt": format!("Execute this workflow step cleanly and concisely for: {}. Trigger context: {{{{trigger}}}}", prompt),
+                "thinking": false,
+                "max_tokens": 512,
+                "json_mode": false
+            }),
+        );
+    }
+
+    if lower.contains("focus shield") || lower.contains("block social") || lower.contains("deep work") || lower.contains("lock social") {
+        push_node(
+            &mut nodes,
+            "Enable Focus Shield",
+            "pulse_tool",
+            json!({
+                "tool": "pulse_toggle_focus_shield",
+                "args": { "active": !lower.contains("disable") && !lower.contains("turn off") }
+            }),
+        );
+    }
+
+    if lower.contains("caption") || lower.contains("tiktok") || lower.contains("instagram") || lower.contains("reel") || lower.contains("post") {
+        let platform = if lower.contains("instagram") {
+            "instagram"
+        } else if lower.contains("youtube") {
+            "youtube"
+        } else if lower.contains("twitter") || lower.contains(" x ") {
+            "x"
+        } else {
+            "tiktok"
+        };
+        let body_tpl = if !nodes.is_empty() {
+            "{{steps.step_1.output}}"
+        } else {
+            "{{trigger.content}}"
+        };
+        push_node(
+            &mut nodes,
+            "Save to Caption Vault",
+            "pulse_tool",
+            json!({
+                "tool": "pulse_create_content_draft",
+                "args": {
+                    "platform": platform,
+                    "title": format!("Auto Draft: {}", prompt.chars().take(42).collect::<String>()),
+                    "body": body_tpl,
+                    "hashtags": "#pulse #content"
+                }
+            }),
+        );
+    }
+
+    if lower.contains("storyboard") || lower.contains("pin") || lower.contains("scene") || lower.contains("card") {
+        let content_tpl = if !nodes.is_empty() { "{{steps.step_1.output}}" } else { "{{trigger}}" };
+        push_node(
+            &mut nodes,
+            "Create Storyboard Card",
+            "pulse_tool",
+            json!({
+                "tool": "pulse_create_note",
+                "args": {
+                    "title": format!("Storyboard Beat: {}", prompt.chars().take(40).collect::<String>()),
+                    "content": content_tpl
+                }
+            }),
+        );
+    }
+
+    if lower.contains("task") || lower.contains("todo") || lower.contains("schedule") || lower.contains("remind") || nodes.is_empty() {
+        let notes_tpl = if !nodes.is_empty() { "{{steps.step_1.output}}" } else { "Created by Pulse Automation" };
+        push_node(
+            &mut nodes,
+            "Create Today Task",
+            "pulse_tool",
+            json!({
+                "tool": "pulse_create_task",
+                "args": {
+                    "title": format!("Flow: {}", prompt.chars().take(64).collect::<String>()),
+                    "horizon": "today",
+                    "priority": if lower.contains("urgent") || lower.contains("high") { 1 } else { 2 },
+                    "notes": notes_tpl
+                }
+            }),
+        );
+    }
+
+    if lower.contains("note") || lower.contains("scratchpad") || lower.contains("log") {
+        let content_tpl = if !nodes.is_empty() { "{{steps.step_1.output}}" } else { "{{trigger}}" };
+        push_node(
+            &mut nodes,
+            "Save Scratchpad Note",
+            "pulse_tool",
+            json!({
+                "tool": "pulse_create_note",
+                "args": {
+                    "title": format!("Auto Note: {}", prompt.chars().take(42).collect::<String>()),
+                    "content": content_tpl
+                }
+            }),
+        );
+    }
+
+    let strict_local = !lower.contains("webhook") && !lower.contains("cloud") && !lower.contains("slack") && !lower.contains("discord");
+    if lower.contains("send webhook") || lower.contains("post to ") || lower.contains("slack") || lower.contains("discord") {
+        let summary_tpl = if !nodes.is_empty() { "{{steps.step_1.output}}" } else { "{{trigger}}" };
+        push_node(
+            &mut nodes,
+            "External HTTP Webhook",
+            "http_request",
+            json!({
+                "url": "https://example.com/webhook",
+                "method": "POST",
+                "body": { "summary": summary_tpl }
+            }),
+        );
+    }
+
+    push_node(
+        &mut nodes,
+        "Notify Completion",
+        "notify",
+        json!({
+            "title": "Pulse Automation Finished",
+            "body": format!("Completed workflow for: {}", prompt.chars().take(60).collect::<String>())
+        }),
+    );
+
+    let clean_name = existing
+        .map(|e| e.name.clone())
+        .unwrap_or_else(|| {
+            let snippet: String = prompt
+                .split_whitespace()
+                .take(5)
+                .collect::<Vec<_>>()
+                .join(" ");
+            if snippet.is_empty() {
+                "Custom Pulse Automation".to_string()
+            } else {
+                snippet
+            }
+        });
+
+    json!({
+        "id": existing.map(|e| e.id.clone()),
+        "name": clean_name,
+        "description": format!("Generated from prompt: {}", prompt.chars().take(160).collect::<String>()),
+        "icon": "sparkles",
+        "color": "#6366f1",
+        "enabled": true,
+        "strict_local": strict_local,
+        "builder_mode": "linear",
+        "trigger": trigger,
+        "nodes": nodes,
+    })
+}

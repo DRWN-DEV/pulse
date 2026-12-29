@@ -1,0 +1,1082 @@
+import React, { useEffect, useState } from "react";
+import { AnimatePresence, motion } from "motion/react";
+import {
+  Archive,
+  BookOpen,
+  Check,
+  Cloud,
+  Cpu,
+  Download,
+  FileDown,
+  KeyRound,
+  Palette,
+  PlugZap,
+  Shield,
+  Sliders,
+  Sparkles,
+  Trash2,
+  X,
+} from "lucide-react";
+import { backdropVariants, modalVariants, springs } from "../../lib/motion";
+import { api } from "../../lib/tauri";
+import { usePulse } from "../../store/PulseContext";
+import type { AccentTheme, AppSettings, ThemeMode } from "../../types";
+import { PulseManual } from "./PulseManual";
+
+type SettingsTab = "general" | "ai" | "vault" | "manual";
+type AiProviderId = AppSettings["ai_provider"];
+
+const ACCENTS: { id: AccentTheme; label: string; color: string }[] = [
+  { id: "indigo", label: "Indigo Pulse", color: "#6366F1" },
+  { id: "emerald", label: "Emerald Signal", color: "#10B981" },
+  { id: "amber", label: "Amber Forge", color: "#F59E0B" },
+  { id: "rose", label: "Rose Neon", color: "#F43F5E" },
+  { id: "cyan", label: "Cyan Arc", color: "#06B6D4" },
+];
+
+const AI_PROVIDER_CATALOG: {
+  id: AiProviderId;
+  label: string;
+  tagline: string;
+  needsKey: boolean;
+  needsEndpoint?: boolean;
+  defaultEndpoint?: string;
+  models: string[];
+}[] = [
+  {
+    id: "local",
+    label: "Local AI Engine",
+    tagline: "Private on-device GGUF (NVIDIA, AMD, Intel, or CPU)",
+    needsKey: false,
+    models: ["Ornith-1.5 9B", "Qwen 3.5 9B", "Ternary-Bonsai-2.5 27B", "Qwen 3.5 14B", "Qwen 3.5 27B"],
+  },
+  {
+    id: "gemini",
+    label: "Google Gemini",
+    tagline: "Fast frontier tool calling & huge context",
+    needsKey: true,
+    models: ["gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.0-flash"],
+  },
+  {
+    id: "anthropic",
+    label: "Anthropic Claude",
+    tagline: "Top-tier agentic reasoning & writing",
+    needsKey: true,
+    models: ["claude-sonnet-4-20250514", "claude-3-7-sonnet-latest", "claude-3-5-haiku-latest"],
+  },
+  {
+    id: "openai",
+    label: "OpenAI ChatGPT",
+    tagline: "GPT-4.1, GPT-4o & o4-mini models",
+    needsKey: true,
+    models: ["gpt-4.1-mini", "gpt-4.1", "gpt-4o", "o4-mini"],
+  },
+  {
+    id: "openrouter",
+    label: "OpenRouter",
+    tagline: "100+ frontier models with one key",
+    needsKey: true,
+    defaultEndpoint: "https://openrouter.ai/api/v1/chat/completions",
+    models: ["anthropic/claude-sonnet-4", "google/gemini-2.5-pro", "openai/gpt-4.1", "deepseek/deepseek-chat-v3-0324"],
+  },
+  {
+    id: "deepseek",
+    label: "DeepSeek API",
+    tagline: "Ultra-low-cost reasoning & chat",
+    needsKey: true,
+    defaultEndpoint: "https://api.deepseek.com/v1/chat/completions",
+    models: ["deepseek-chat", "deepseek-reasoner"],
+  },
+  {
+    id: "groq",
+    label: "Groq Cloud",
+    tagline: "Blazing-fast LPU inference",
+    needsKey: true,
+    defaultEndpoint: "https://api.groq.com/openai/v1/chat/completions",
+    models: ["llama-3.3-70b-versatile", "qwen-qwq-32b"],
+  },
+  {
+    id: "ollama",
+    label: "Local Ollama",
+    tagline: "Self-hosted Ollama server (no key)",
+    needsKey: false,
+    needsEndpoint: true,
+    defaultEndpoint: "http://127.0.0.1:11434/v1/chat/completions",
+    models: ["llama3.2", "qwen2.5:14b", "hermes3:8b"],
+  },
+  {
+    id: "custom",
+    label: "Custom OpenAI API",
+    tagline: "Any OpenAI-compatible URL (LM Studio, vLLM, etc.)",
+    needsKey: false,
+    needsEndpoint: true,
+    defaultEndpoint: "http://127.0.0.1:1234/v1/chat/completions",
+    models: ["gpt-4.1-mini"],
+  },
+];
+
+export const SettingsModal: React.FC = () => {
+  const {
+    settingsOpen,
+    setSettingsOpen,
+    settings,
+    backups,
+    localLlmStatus,
+    updateSettings,
+    refreshAll,
+    refreshStudio,
+    refreshLocalLlm,
+    pushToast,
+  } = usePulse();
+
+  const [activeTab, setActiveTab] = useState<SettingsTab>("general");
+  const [apiKeyInput, setApiKeyInput] = useState("");
+  const [savingKey, setSavingKey] = useState(false);
+  const [testingConn, setTestingConn] = useState(false);
+  const [connResult, setConnResult] = useState<{ ok: boolean; msg: string } | null>(null);
+  const [configuredProviders, setConfiguredProviders] = useState<string[]>([]);
+  const [secretNames, setSecretNames] = useState<string[]>([]);
+  const [newSecretName, setNewSecretName] = useState("");
+  const [newSecretVal, setNewSecretVal] = useState("");
+  const [exporting, setExporting] = useState(false);
+  const [installingEngine, setInstallingEngine] = useState<string | null>(null);
+  const [reloadingEngine, setReloadingEngine] = useState(false);
+
+  const selectedProviderMeta =
+    AI_PROVIDER_CATALOG.find((p) => p.id === settings.ai_provider) ?? AI_PROVIDER_CATALOG[0];
+
+  useEffect(() => {
+    if (settingsOpen) {
+      setConnResult(null);
+      void api.listNamedSecrets().then(setSecretNames).catch(() => {});
+      void api.getConfiguredAiProviders().then(setConfiguredProviders).catch(() => {});
+    }
+  }, [settingsOpen]);
+
+  const handleSaveKey = async () => {
+    setSavingKey(true);
+    try {
+      await api.saveApiKey(apiKeyInput, settings.ai_provider);
+      setApiKeyInput("");
+      const updatedList = await api.getConfiguredAiProviders().catch(() => []);
+      setConfiguredProviders(updatedList);
+      await refreshAll();
+      pushToast(
+        `Saved ${selectedProviderMeta.label} API key securely in Windows Credential Manager`,
+        "success"
+      );
+    } catch (e) {
+      pushToast(`Keychain error: ${String(e)}`, "error");
+    } finally {
+      setSavingKey(false);
+    }
+  };
+
+  const handleTestConnection = async () => {
+    setTestingConn(true);
+    setConnResult(null);
+    try {
+      const msg = await api.testAiProviderConnection(
+        settings.ai_provider,
+        settings.ai_model,
+        settings.ai_endpoint
+      );
+      setConnResult({ ok: true, msg });
+      pushToast(msg, "success");
+    } catch (e) {
+      const msg = String(e);
+      setConnResult({ ok: false, msg });
+      pushToast(`Connection failed: ${msg}`, "error");
+    } finally {
+      setTestingConn(false);
+    }
+  };
+
+  const hasSelectedKey =
+    configuredProviders.includes(settings.ai_provider) || settings.has_api_key;
+
+  return (
+    <AnimatePresence>
+      {settingsOpen && (
+        <motion.div
+          key="settings-backdrop"
+          variants={backdropVariants}
+          initial="initial"
+          animate="animate"
+          exit="exit"
+          className="fixed inset-0 z-50 flex items-center justify-center p-4"
+          style={{ backgroundColor: "rgba(0,0,0,0.65)", backdropFilter: "blur(10px)" }}
+          onClick={() => setSettingsOpen(false)}
+        >
+          <motion.div
+            key="settings-dialog"
+            variants={modalVariants}
+            initial="initial"
+            animate="animate"
+            exit="exit"
+            className="w-full max-w-3xl max-h-[88vh] rounded-2xl border flex flex-col overflow-hidden"
+            style={{
+              backgroundColor: "var(--bg-elevated)",
+              borderColor: "var(--border-strong)",
+              boxShadow: "var(--shadow-elevated)",
+            }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* Header + Segmented Tabs */}
+            <div
+              className="px-5 pt-4 pb-3 border-b space-y-3 shrink-0"
+              style={{ borderColor: "var(--border-subtle)" }}
+            >
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <Sliders className="w-4 h-4" style={{ color: "var(--accent)" }} />
+                  <h2 className="text-sm font-semibold">Pulse Settings &amp; Command Center</h2>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSettingsOpen(false)}
+                  className="opacity-60 hover:opacity-100 cursor-pointer p-1"
+                  aria-label="Close settings"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div
+                className="flex items-center p-1 rounded-xl border gap-1 overflow-x-auto"
+                style={{ backgroundColor: "var(--bg-canvas)", borderColor: "var(--border-subtle)" }}
+              >
+                {(
+                  [
+                    { id: "general", label: "General & Look", icon: <Palette className="w-3.5 h-3.5" /> },
+                    { id: "ai", label: "AI & Cloud APIs", icon: <Cloud className="w-3.5 h-3.5" /> },
+                    { id: "vault", label: "Vault & Backups", icon: <Archive className="w-3.5 h-3.5" /> },
+                    { id: "manual", label: "App Manual", icon: <BookOpen className="w-3.5 h-3.5" /> },
+                  ] as const
+                ).map((t) => {
+                  const active = activeTab === t.id;
+                  return (
+                    <button
+                      key={t.id}
+                      type="button"
+                      onClick={() => setActiveTab(t.id)}
+                      className="relative flex-1 flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer transition-colors whitespace-nowrap"
+                      style={{
+                        color: active ? "var(--accent-hover)" : "var(--text-secondary)",
+                      }}
+                    >
+                      {active && (
+                        <motion.span
+                          layoutId="settings-tab-pill"
+                          transition={springs.pill}
+                          className="absolute inset-0 rounded-lg"
+                          style={{ backgroundColor: "var(--accent-soft)" }}
+                        />
+                      )}
+                      <span className="relative z-10 flex items-center gap-1.5">
+                        {t.icon}
+                        {t.label}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Tab Content */}
+            <div className="flex-1 overflow-y-auto p-5 text-xs">
+              {activeTab === "general" && (
+                <div className="space-y-6">
+                  {/* Appearance & Motion */}
+                  <section className="space-y-3">
+                    <h3
+                      className="font-semibold uppercase tracking-wider text-[10.5px] flex items-center gap-1.5"
+                      style={{ color: "var(--text-muted)" }}
+                    >
+                      <Palette className="w-3.5 h-3.5" /> Appearance, Accent &amp; Motion
+                    </h3>
+                    <div className="grid grid-cols-2 gap-2.5">
+                      {(["dark", "light"] as ThemeMode[]).map((mode) => (
+                        <button
+                          key={mode}
+                          type="button"
+                          onClick={() => void updateSettings({ theme: mode })}
+                          className="p-3 rounded-xl border text-left transition-colors cursor-pointer"
+                          style={{
+                            backgroundColor:
+                              settings.theme === mode ? "var(--accent-soft)" : "var(--bg-surface)",
+                            borderColor:
+                              settings.theme === mode ? "var(--accent)" : "var(--border-subtle)",
+                          }}
+                        >
+                          <div className="font-semibold">
+                            {mode === "dark" ? "Obsidian Dark" : "Studio Light"}
+                          </div>
+                          <div className="text-[11px] mt-0.5" style={{ color: "var(--text-muted)" }}>
+                            {mode === "dark"
+                              ? "Deep obsidian surfaces & crisp contrast"
+                              : "Clean studio daylight contrast"}
+                          </div>
+                        </button>
+                      ))}
+                    </div>
+
+                    <div className="flex flex-wrap gap-2">
+                      {ACCENTS.map((a) => (
+                        <button
+                          key={a.id}
+                          type="button"
+                          onClick={() => void updateSettings({ accent: a.id })}
+                          className="flex items-center gap-2 px-3 py-1.5 rounded-xl border cursor-pointer"
+                          style={{
+                            backgroundColor:
+                              settings.accent === a.id ? `${a.color}22` : "var(--bg-surface)",
+                            borderColor: settings.accent === a.id ? a.color : "var(--border-subtle)",
+                          }}
+                        >
+                          <span className="w-3 h-3 rounded-full" style={{ backgroundColor: a.color }} />
+                          <span>{a.label}</span>
+                          {settings.accent === a.id && <Check className="w-3 h-3" style={{ color: a.color }} />}
+                        </button>
+                      ))}
+                    </div>
+
+                    <div className="space-y-1.5 pt-1">
+                      <span className="flex items-center gap-1.5 font-medium" style={{ color: "var(--text-secondary)" }}>
+                        <Sparkles className="w-3.5 h-3.5 text-cyan-400" /> Motion Profile
+                      </span>
+                      <div className="grid grid-cols-3 gap-2">
+                        {(
+                          [
+                            { id: "hyper", label: "Fluid Springs", desc: "Calibrated spring physics & shared pills" },
+                            { id: "snappy", label: "Snappy", desc: "Crisp tight transitions, minimal travel" },
+                            { id: "reduced", label: "Reduced", desc: "Instant transitions & zero spring motion" },
+                          ] as const
+                        ).map((m) => (
+                          <motion.button
+                            key={m.id}
+                            type="button"
+                            whileTap={{ scale: 0.98 }}
+                            transition={springs.snappy}
+                            onClick={() => void updateSettings({ motion_intensity: m.id })}
+                            className="p-2.5 rounded-xl border text-left cursor-pointer transition-colors"
+                            style={{
+                              backgroundColor:
+                                settings.motion_intensity === m.id ? "var(--accent-soft)" : "var(--bg-surface)",
+                              borderColor:
+                                settings.motion_intensity === m.id ? "var(--accent)" : "var(--border-subtle)",
+                            }}
+                          >
+                            <div className="font-semibold">{m.label}</div>
+                            <div className="text-[10px] mt-0.5 opacity-70">{m.desc}</div>
+                          </motion.button>
+                        ))}
+                      </div>
+                    </div>
+                  </section>
+
+                  {/* Deep Work, Tray & Reminders */}
+                  <section className="space-y-3 pt-4 border-t" style={{ borderColor: "var(--border-subtle)" }}>
+                    <h3
+                      className="font-semibold uppercase tracking-wider text-[10.5px] flex items-center gap-1.5"
+                      style={{ color: "var(--text-muted)" }}
+                    >
+                      <Shield className="w-3.5 h-3.5" /> Deep Work, System Tray &amp; Reminders
+                    </h3>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <label className="space-y-1">
+                        <span style={{ color: "var(--text-muted)" }}>Global Floating Capture Hotkey</span>
+                        <input
+                          value={settings.global_hotkey}
+                          onChange={(e) => void updateSettings({ global_hotkey: e.target.value })}
+                          className="w-full rounded-xl border px-3 py-2 font-mono outline-none"
+                          style={{ backgroundColor: "var(--bg-canvas)", borderColor: "var(--border-subtle)" }}
+                        />
+                      </label>
+
+                      <label className="space-y-1">
+                        <span style={{ color: "var(--text-muted)" }}>Built-in Local MCP &amp; Media Port</span>
+                        <input
+                          type="number"
+                          value={settings.mcp_server_port}
+                          onChange={(e) =>
+                            void updateSettings({ mcp_server_port: Number(e.target.value) || 41937 })
+                          }
+                          className="w-full rounded-xl border px-3 py-2 font-mono outline-none"
+                          style={{ backgroundColor: "var(--bg-canvas)", borderColor: "var(--border-subtle)" }}
+                        />
+                      </label>
+                    </div>
+
+                    <div className="space-y-2">
+                      {[
+                        {
+                          key: "minimize_to_tray" as const,
+                          title: "Minimize to System Tray on Close (Near-Zero RAM)",
+                          desc: "Hides main window to tray & hibernates all active social WebViews automatically.",
+                          val: settings.minimize_to_tray,
+                        },
+                        {
+                          key: "reminder_notifications" as const,
+                          title: "Native Windows Scheduled Block Reminders",
+                          desc: "Fires native OS notifications when scheduled time-blocks begin.",
+                          val: settings.reminder_notifications,
+                        },
+                        {
+                          key: "focus_shield_auto" as const,
+                          title: "Auto-engage Focus Shield during Pomodoro",
+                          desc: "Automatically lock & mute all social WebViews whenever you start a focus timer.",
+                          val: settings.focus_shield_auto,
+                        },
+                        {
+                          key: "focus_sound_enabled" as const,
+                          title: "Tactile Audio Feedback",
+                          desc: "Subtle completion chimes, streak cues, and Pomodoro bell.",
+                          val: settings.focus_sound_enabled,
+                        },
+                      ].map((row) => (
+                        <label
+                          key={row.key}
+                          className="flex items-center justify-between p-3 rounded-xl border cursor-pointer"
+                          style={{ backgroundColor: "var(--bg-surface)", borderColor: "var(--border-subtle)" }}
+                        >
+                          <div>
+                            <div className="font-medium">{row.title}</div>
+                            <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>
+                              {row.desc}
+                            </div>
+                          </div>
+                          <input
+                            type="checkbox"
+                            checked={row.val}
+                            onChange={(e) => void updateSettings({ [row.key]: e.target.checked })}
+                            className="w-4 h-4 accent-indigo-500"
+                          />
+                        </label>
+                      ))}
+                    </div>
+                  </section>
+                </div>
+              )}
+
+              {activeTab === "ai" && (
+                <div className="space-y-5">
+                  <div
+                    className="rounded-2xl border p-3.5 flex items-center justify-between gap-3"
+                    style={{ backgroundColor: "var(--bg-surface)", borderColor: "var(--accent-border)" }}
+                  >
+                    <div className="space-y-0.5">
+                      <div className="font-semibold flex items-center gap-1.5 text-[12.5px]">
+                        <Cpu className="w-4 h-4" style={{ color: "var(--accent)" }} />
+                        Unrestricted Full-App AI Authority
+                      </div>
+                      <p className="text-[11px]" style={{ color: "var(--text-muted)" }}>
+                        Every provider below gets full access to all 48 Pulse workflow tools (Tasks, Bulk Ops, Calendar, Storyboards, Multi-Account Socials, Captions, Automations, UI Navigation) + connected MCP servers. Each provider keeps its own key in Windows Credential Manager.
+                      </p>
+                    </div>
+                  </div>
+
+                  {/* Provider Grid */}
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    {AI_PROVIDER_CATALOG.map((p) => {
+                      const active = settings.ai_provider === p.id;
+                      const keySaved = configuredProviders.includes(p.id);
+                      return (
+                        <button
+                          key={p.id}
+                          type="button"
+                          onClick={() => {
+                            setConnResult(null);
+                            void updateSettings({
+                              ai_provider: p.id,
+                              ai_model: p.models[0],
+                              ai_endpoint: p.defaultEndpoint ?? settings.ai_endpoint,
+                            });
+                          }}
+                          className="p-2.5 rounded-xl border text-left cursor-pointer transition-all hover:brightness-110"
+                          style={{
+                            backgroundColor: active ? "var(--accent-soft)" : "var(--bg-surface)",
+                            borderColor: active ? "var(--accent)" : "var(--border-subtle)",
+                          }}
+                        >
+                          <div className="flex items-center justify-between gap-1">
+                            <span className="font-semibold text-[12px] truncate">{p.label}</span>
+                            {p.needsKey ? (
+                              <span
+                                className="text-[9px] font-mono px-1.5 py-0.5 rounded-full shrink-0"
+                                style={{
+                                  backgroundColor: keySaved
+                                    ? "rgba(16,185,129,0.18)"
+                                    : "var(--bg-canvas)",
+                                  color: keySaved ? "#34D399" : "var(--text-muted)",
+                                }}
+                              >
+                                {keySaved ? "KEY OK" : "API KEY"}
+                              </span>
+                            ) : (
+                              <span className="text-[9px] font-mono px-1.5 py-0.5 rounded-full bg-cyan-500/15 text-cyan-300 shrink-0">
+                                LOCAL
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-[10.5px] mt-1 opacity-70 line-clamp-1">
+                            {p.tagline}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {/* Active Provider Configuration */}
+                  <div
+                    className="rounded-2xl border p-4 space-y-3.5"
+                    style={{ backgroundColor: "var(--bg-surface)", borderColor: "var(--border-subtle)" }}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold text-[12.5px]">
+                        Configure {selectedProviderMeta.label}
+                      </span>
+                      {settings.ai_provider !== "local" && (
+                        <button
+                          type="button"
+                          disabled={testingConn}
+                          onClick={() => void handleTestConnection()}
+                          className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-[11px] font-medium cursor-pointer hover:bg-white/10 disabled:opacity-50"
+                          style={{ borderColor: "var(--border-strong)", color: "#34D399" }}
+                        >
+                          <PlugZap className="w-3.5 h-3.5" />
+                          {testingConn ? "Testing..." : "Test Connection"}
+                        </button>
+                      )}
+                    </div>
+
+                    {/* Curated Model Presets */}
+                    <div className="space-y-1.5">
+                      <span style={{ color: "var(--text-muted)" }}>Model ID (click a preset or type any model)</span>
+                      <div className="flex flex-wrap gap-1.5">
+                        {selectedProviderMeta.models.map((m) => (
+                          <button
+                            key={m}
+                            type="button"
+                            onClick={() => void updateSettings({ ai_model: m })}
+                            className="px-2.5 py-1 rounded-lg border font-mono text-[10.5px] cursor-pointer transition-colors"
+                            style={{
+                              backgroundColor:
+                                settings.ai_model === m ? "var(--accent-soft)" : "var(--bg-canvas)",
+                              borderColor:
+                                settings.ai_model === m ? "var(--accent-border)" : "var(--border-subtle)",
+                              color:
+                                settings.ai_model === m ? "var(--accent-hover)" : "var(--text-secondary)",
+                            }}
+                          >
+                            {m}
+                          </button>
+                        ))}
+                      </div>
+                      <input
+                        value={settings.ai_model}
+                        onChange={(e) => void updateSettings({ ai_model: e.target.value })}
+                        placeholder="Custom model identifier..."
+                        className="w-full rounded-xl border px-3 py-2 font-mono outline-none"
+                        style={{ backgroundColor: "var(--bg-canvas)", borderColor: "var(--border-subtle)" }}
+                      />
+                    </div>
+
+                    {/* Optional Endpoint URL (Ollama / Custom) */}
+                    {selectedProviderMeta.needsEndpoint && (
+                      <label className="block space-y-1">
+                        <span style={{ color: "var(--text-muted)" }}>Endpoint URL (OpenAI-compatible `/v1/chat/completions`)</span>
+                        <input
+                          value={settings.ai_endpoint}
+                          onChange={(e) => void updateSettings({ ai_endpoint: e.target.value })}
+                          placeholder={selectedProviderMeta.defaultEndpoint}
+                          className="w-full rounded-xl border px-3 py-2 font-mono outline-none"
+                          style={{ backgroundColor: "var(--bg-canvas)", borderColor: "var(--border-subtle)" }}
+                        />
+                      </label>
+                    )}
+
+                    {/* Per-Provider API Key */}
+                    {settings.ai_provider !== "local" && settings.ai_provider !== "ollama" && (
+                      <div className="space-y-1.5">
+                        <span style={{ color: "var(--text-muted)" }}>
+                          {selectedProviderMeta.label} API Key (encrypted in Windows Credential Manager)
+                        </span>
+                        <div className="flex items-center gap-2">
+                          <input
+                            type="password"
+                            value={apiKeyInput}
+                            onChange={(e) => setApiKeyInput(e.target.value)}
+                            placeholder={
+                              hasSelectedKey
+                                ? `● ${selectedProviderMeta.label} key saved (paste new to replace, or leave blank & Save to clear)`
+                                : `Paste your ${selectedProviderMeta.label} API key...`
+                            }
+                            className="flex-1 rounded-xl border px-3 py-2 font-mono outline-none"
+                            style={{ backgroundColor: "var(--bg-canvas)", borderColor: "var(--border-subtle)" }}
+                          />
+                          <button
+                            type="button"
+                            disabled={savingKey}
+                            onClick={() => void handleSaveKey()}
+                            className="px-4 py-2 rounded-xl font-semibold text-white cursor-pointer"
+                            style={{ backgroundColor: "var(--accent)" }}
+                          >
+                            {savingKey ? "Saving..." : "Save Key"}
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    {connResult && (
+                      <div
+                        className="rounded-xl border px-3 py-2 font-mono text-[11px]"
+                        style={{
+                          backgroundColor: connResult.ok
+                            ? "rgba(16,185,129,0.12)"
+                            : "rgba(244,63,94,0.12)",
+                          borderColor: connResult.ok
+                            ? "rgba(16,185,129,0.4)"
+                            : "rgba(244,63,94,0.4)",
+                          color: connResult.ok ? "#34D399" : "#FB7185",
+                        }}
+                      >
+                        {connResult.msg}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Universal Local Engine & Hardware Runtime (Scales Across Any GPU / Multi-VRAM / CPU Rig) */}
+                  {localLlmStatus?.config && (
+                    <div
+                      className="rounded-2xl border p-4 space-y-3.5"
+                      style={{ backgroundColor: "var(--bg-surface)", borderColor: "var(--border-subtle)" }}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <div className="font-semibold text-[12.5px] flex items-center gap-1.5">
+                            <Cpu className="w-3.5 h-3.5 text-cyan-400" />
+                            Local Engine &amp; Hardware Runtime
+                          </div>
+                          <div className="text-[10.5px] mt-0.5" style={{ color: "var(--text-muted)" }}>
+                            Detected: <span className="font-mono">{localLlmStatus.hardware.gpu_name}</span>
+                            {localLlmStatus.hardware.vram_total_mb > 0
+                              ? ` · ${(localLlmStatus.hardware.vram_total_mb / 1024).toFixed(1)} GB VRAM`
+                              : " · System RAM / CPU"}
+                            {` · ${localLlmStatus.hardware.cpu_threads} threads`}
+                          </div>
+                        </div>
+                        {localLlmStatus.state === "ready" && (
+                          <button
+                            type="button"
+                            disabled={reloadingEngine}
+                            onClick={async () => {
+                              setReloadingEngine(true);
+                              try {
+                                await api.restartLocalLlmModel();
+                                await refreshLocalLlm();
+                                pushToast("Reloaded local model with updated runtime settings", "success");
+                              } catch (e) {
+                                pushToast(String(e), "error");
+                              } finally {
+                                setReloadingEngine(false);
+                              }
+                            }}
+                            className="px-3 py-1.5 rounded-xl text-[11px] font-semibold text-white cursor-pointer disabled:opacity-50"
+                            style={{ backgroundColor: "var(--accent)" }}
+                          >
+                            {reloadingEngine ? "Reloading..." : "Apply & Reload Model"}
+                          </button>
+                        )}
+                      </div>
+
+                      {/* Universal Backend Picker */}
+                      <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                        {(
+                          [
+                            { id: "cuda13", label: "NVIDIA CUDA 13.5", desc: "RTX 50-series & latest CUDA" },
+                            { id: "cuda12", label: "NVIDIA CUDA 12.4", desc: "RTX 20 / 30 / 40 series" },
+                            { id: "prism-cuda13", label: "PrismML CUDA (Ternary)", desc: "Auto for PTQ1_0 / Bonsai 27B" },
+                            { id: "vulkan", label: "Vulkan GPU (Universal)", desc: "NVIDIA, AMD Radeon & Intel" },
+                            { id: "cpu", label: "CPU Engine (AVX2)", desc: "Works on any PC without dGPU" },
+                          ] as const
+                        ).map((b) => {
+                          const installed = localLlmStatus.installed_backends.includes(b.id);
+                          const selected = localLlmStatus.config.backend === b.id;
+                          return (
+                            <div
+                              key={b.id}
+                              className="rounded-xl border p-2.5 space-y-1.5"
+                              style={{
+                                backgroundColor: selected ? "var(--accent-soft)" : "var(--bg-canvas)",
+                                borderColor: selected ? "var(--accent-border)" : "var(--border-subtle)",
+                              }}
+                            >
+                              <div className="flex items-center justify-between gap-1 font-semibold text-[11px]">
+                                <span className="truncate">{b.label}</span>
+                                {installed && <Check className="w-3 h-3 text-emerald-400 shrink-0" />}
+                              </div>
+                              <div className="text-[10px] opacity-65">{b.desc}</div>
+                              {installed ? (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    void api
+                                      .updateLocalLlmConfig({ backend: b.id })
+                                      .then(refreshLocalLlm)
+                                  }
+                                  className="px-2 py-0.5 rounded-lg border text-[10.5px] cursor-pointer"
+                                  style={{ borderColor: "var(--border-strong)" }}
+                                >
+                                  {selected ? "Active" : "Select"}
+                                </button>
+                              ) : (
+                                <button
+                                  type="button"
+                                  disabled={installingEngine !== null}
+                                  onClick={async () => {
+                                    setInstallingEngine(b.id);
+                                    try {
+                                      await api.installLocalLlmEngine(b.id);
+                                      await refreshLocalLlm();
+                                      pushToast(`Installed ${b.label}`, "success");
+                                    } catch (e) {
+                                      pushToast(String(e), "error");
+                                    } finally {
+                                      setInstallingEngine(null);
+                                    }
+                                  }}
+                                  className="px-2 py-0.5 rounded-lg text-[10.5px] font-semibold text-white cursor-pointer disabled:opacity-50"
+                                  style={{ backgroundColor: "var(--accent)" }}
+                                >
+                                  {installingEngine === b.id ? "Installing..." : "Install"}
+                                </button>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+
+                      {/* Universal Scaling Controls (4GB Laptop -> 48GB+ Workstation) */}
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                        <label className="space-y-1">
+                          <span style={{ color: "var(--text-muted)" }}>Context Window</span>
+                          <select
+                            value={localLlmStatus.config.ctx_size}
+                            onChange={(e) =>
+                              void api
+                                .updateLocalLlmConfig({ ctx_size: Number(e.target.value) })
+                                .then(refreshLocalLlm)
+                            }
+                            className="w-full rounded-xl border px-2.5 py-1.5 font-mono text-[11px] outline-none"
+                            style={{ backgroundColor: "var(--bg-canvas)", borderColor: "var(--border-subtle)" }}
+                          >
+                            <option value={4096}>4,096 (Compact)</option>
+                            <option value={8192}>8,192 (Balanced)</option>
+                            <option value={16384}>16,384 (Long Context)</option>
+                            <option value={32768}>32,768 (Extended · 12GB+)</option>
+                            <option value={65536}>65,536 (Workstation · 24GB+)</option>
+                            <option value={131072}>131,072 (Max · 32GB+)</option>
+                          </select>
+                        </label>
+
+                        <label className="space-y-1">
+                          <span style={{ color: "var(--text-muted)" }}>KV Cache Quant</span>
+                          <select
+                            value={localLlmStatus.config.kv_cache_quant}
+                            onChange={(e) =>
+                              void api
+                                .updateLocalLlmConfig({ kv_cache_quant: e.target.value })
+                                .then(refreshLocalLlm)
+                            }
+                            className="w-full rounded-xl border px-2.5 py-1.5 font-mono text-[11px] outline-none"
+                            style={{ backgroundColor: "var(--bg-canvas)", borderColor: "var(--border-subtle)" }}
+                          >
+                            <option value="q8_0">Q8_0 (Balanced · 50% Less VRAM)</option>
+                            <option value="q4_0">Q4_0 (Ultra-Lean · 75% Less VRAM)</option>
+                            <option value="f16">FP16 (Uncompressed · High VRAM)</option>
+                          </select>
+                        </label>
+
+                        <label className="space-y-1">
+                          <span style={{ color: "var(--text-muted)" }}>GPU Offload (-ngl)</span>
+                          <select
+                            value={localLlmStatus.config.gpu_layers}
+                            onChange={(e) =>
+                              void api
+                                .updateLocalLlmConfig({ gpu_layers: Number(e.target.value) })
+                                .then(refreshLocalLlm)
+                            }
+                            className="w-full rounded-xl border px-2.5 py-1.5 font-mono text-[11px] outline-none"
+                            style={{ backgroundColor: "var(--bg-canvas)", borderColor: "var(--border-subtle)" }}
+                          >
+                            <option value={-1}>Smart Auto (Adapts to Hardware)</option>
+                            <option value={99}>All Layers on GPU (99)</option>
+                            <option value={0}>CPU Only (0)</option>
+                          </select>
+                        </label>
+
+                        <label className="space-y-1">
+                          <span style={{ color: "var(--text-muted)" }}>CPU Threads ({localLlmStatus.config.threads})</span>
+                          <input
+                            type="number"
+                            min={2}
+                            max={64}
+                            value={localLlmStatus.config.threads}
+                            onChange={(e) =>
+                              void api
+                                .updateLocalLlmConfig({ threads: Number(e.target.value) || 8 })
+                                .then(refreshLocalLlm)
+                            }
+                            className="w-full rounded-xl border px-2.5 py-1.5 font-mono text-[11px] outline-none"
+                            style={{ backgroundColor: "var(--bg-canvas)", borderColor: "var(--border-subtle)" }}
+                          />
+                        </label>
+
+                        <label className="space-y-1">
+                          <span style={{ color: "var(--text-muted)" }}>Max Output Tokens</span>
+                          <input
+                            type="number"
+                            min={256}
+                            max={16384}
+                            step={256}
+                            value={localLlmStatus.config.max_tokens}
+                            onChange={(e) =>
+                              void api
+                                .updateLocalLlmConfig({ max_tokens: Number(e.target.value) || 2048 })
+                                .then(refreshLocalLlm)
+                            }
+                            className="w-full rounded-xl border px-2.5 py-1.5 font-mono text-[11px] outline-none"
+                            style={{ backgroundColor: "var(--bg-canvas)", borderColor: "var(--border-subtle)" }}
+                          />
+                        </label>
+
+                        <label className="space-y-1">
+                          <span style={{ color: "var(--text-muted)" }}>
+                            Temperature ({localLlmStatus.config.temperature.toFixed(2)})
+                          </span>
+                          <input
+                            type="range"
+                            min={0}
+                            max={1.2}
+                            step={0.05}
+                            value={localLlmStatus.config.temperature}
+                            onChange={(e) =>
+                              void api
+                                .updateLocalLlmConfig({ temperature: Number(e.target.value) })
+                                .then(refreshLocalLlm)
+                            }
+                            className="w-full accent-indigo-500 mt-1.5"
+                          />
+                        </label>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        <label
+                          className="flex items-center justify-between p-2.5 rounded-xl border cursor-pointer"
+                          style={{ backgroundColor: "var(--bg-canvas)", borderColor: "var(--border-subtle)" }}
+                        >
+                          <div>
+                            <div className="font-medium text-[11px]">Flash Attention 2</div>
+                            <div className="text-[10px] opacity-65">Faster &amp; lower VRAM on modern GPUs</div>
+                          </div>
+                          <input
+                            type="checkbox"
+                            checked={localLlmStatus.config.flash_attn}
+                            onChange={(e) =>
+                              void api
+                                .updateLocalLlmConfig({ flash_attn: e.target.checked })
+                                .then(refreshLocalLlm)
+                            }
+                            className="w-4 h-4 accent-indigo-500"
+                          />
+                        </label>
+                        <label
+                          className="flex items-center justify-between p-2.5 rounded-xl border cursor-pointer"
+                          style={{ backgroundColor: "var(--bg-canvas)", borderColor: "var(--border-subtle)" }}
+                        >
+                          <div>
+                            <div className="font-medium text-[11px]">Live Pulse World Map Injection</div>
+                            <div className="text-[10px] opacity-65">Keep AI aware of live tasks, boards &amp; drafts</div>
+                          </div>
+                          <input
+                            type="checkbox"
+                            checked={localLlmStatus.config.inject_live_tasks}
+                            onChange={(e) =>
+                              void api
+                                .updateLocalLlmConfig({ inject_live_tasks: e.target.checked })
+                                .then(refreshLocalLlm)
+                            }
+                            className="w-4 h-4 accent-indigo-500"
+                          />
+                        </label>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {activeTab === "vault" && (
+                <div className="space-y-6">
+                  {/* Auto-Backups & Export */}
+                  <section className="space-y-3">
+                    <h3
+                      className="font-semibold uppercase tracking-wider text-[10.5px] flex items-center gap-1.5"
+                      style={{ color: "var(--text-muted)" }}
+                    >
+                      <Archive className="w-3.5 h-3.5" /> Local SQLite Snapshots &amp; One-Click Export
+                    </h3>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={exporting}
+                        onClick={async () => {
+                          setExporting(true);
+                          try {
+                            const snap = await api.createBackupNow();
+                            await refreshStudio();
+                            pushToast(`Snapshot created: ${snap.file_name}`, "success");
+                          } catch (e) {
+                            pushToast(String(e), "error");
+                          } finally {
+                            setExporting(false);
+                          }
+                        }}
+                        className="flex items-center gap-1.5 px-3 py-2 rounded-xl text-white font-semibold cursor-pointer"
+                        style={{ backgroundColor: "var(--accent)" }}
+                      >
+                        <Archive className="w-3.5 h-3.5" /> Backup Snapshot Now
+                      </button>
+                      <button
+                        type="button"
+                        disabled={exporting}
+                        onClick={async () => {
+                          setExporting(true);
+                          try {
+                            const p = await api.exportWorkspaceZip();
+                            pushToast(`Exported ZIP archive → ${p}`, "success");
+                          } catch (e) {
+                            pushToast(String(e), "error");
+                          } finally {
+                            setExporting(false);
+                          }
+                        }}
+                        className="flex items-center gap-1.5 px-3 py-2 rounded-xl border font-medium cursor-pointer hover:bg-white/5"
+                        style={{ borderColor: "var(--border-subtle)" }}
+                      >
+                        <Download className="w-3.5 h-3.5 text-cyan-400" /> Export Full ZIP
+                      </button>
+                      <button
+                        type="button"
+                        disabled={exporting}
+                        onClick={async () => {
+                          setExporting(true);
+                          try {
+                            const p = await api.exportWorkspaceMarkdown();
+                            pushToast(`Exported Markdown bundle → ${p}`, "success");
+                          } catch (e) {
+                            pushToast(String(e), "error");
+                          } finally {
+                            setExporting(false);
+                          }
+                        }}
+                        className="flex items-center gap-1.5 px-3 py-2 rounded-xl border font-medium cursor-pointer hover:bg-white/5"
+                        style={{ borderColor: "var(--border-subtle)" }}
+                      >
+                        <FileDown className="w-3.5 h-3.5 text-emerald-400" /> Export Markdown
+                      </button>
+                    </div>
+
+                    {backups.length > 0 && (
+                      <div
+                        className="rounded-xl border p-2.5 space-y-1 max-h-32 overflow-y-auto font-mono text-[10.5px]"
+                        style={{ backgroundColor: "var(--bg-canvas)", borderColor: "var(--border-subtle)" }}
+                      >
+                        {backups.slice(0, 8).map((b) => (
+                          <div key={b.file_name} className="flex items-center justify-between opacity-80">
+                            <span className="truncate">{b.file_name}</span>
+                            <span>{(b.size_bytes / 1024).toFixed(0)} KB</span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </section>
+
+                  {/* Named MCP Tokens */}
+                  <section className="space-y-2.5 pt-4 border-t" style={{ borderColor: "var(--border-subtle)" }}>
+                    <h3
+                      className="font-semibold uppercase tracking-wider text-[10.5px] flex items-center gap-1.5"
+                      style={{ color: "var(--text-muted)" }}
+                    >
+                      <KeyRound className="w-3.5 h-3.5" /> Named MCP Server Tokens (Windows Credential Manager)
+                    </h3>
+                    <div className="flex items-center gap-2">
+                      <input
+                        value={newSecretName}
+                        onChange={(e) => setNewSecretName(e.target.value)}
+                        placeholder="Token Name (e.g. GITHUB_TOKEN)"
+                        className="w-48 rounded-xl border px-3 py-2 font-mono outline-none"
+                        style={{ backgroundColor: "var(--bg-canvas)", borderColor: "var(--border-subtle)" }}
+                      />
+                      <input
+                        type="password"
+                        value={newSecretVal}
+                        onChange={(e) => setNewSecretVal(e.target.value)}
+                        placeholder="Secret value..."
+                        className="flex-1 rounded-xl border px-3 py-2 font-mono outline-none"
+                        style={{ backgroundColor: "var(--bg-canvas)", borderColor: "var(--border-subtle)" }}
+                      />
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          if (!newSecretName.trim() || !newSecretVal.trim()) return;
+                          const updated = await api.saveNamedSecret(newSecretName.trim(), newSecretVal.trim());
+                          setSecretNames(updated);
+                          setNewSecretName("");
+                          setNewSecretVal("");
+                          pushToast("Saved MCP token in Windows Credential Manager", "success");
+                        }}
+                        className="px-3.5 py-2 rounded-xl border font-medium cursor-pointer hover:bg-white/10"
+                        style={{ borderColor: "var(--border-subtle)" }}
+                      >
+                        Store
+                      </button>
+                    </div>
+                    {secretNames.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5 pt-1">
+                        {secretNames.map((n) => (
+                          <span
+                            key={n}
+                            className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg border font-mono text-[10.5px]"
+                            style={{ backgroundColor: "var(--bg-surface)", borderColor: "var(--border-subtle)" }}
+                          >
+                            <KeyRound className="w-3 h-3 text-emerald-400" />
+                            {n}
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                const updated = await api.saveNamedSecret(n, "");
+                                setSecretNames(updated);
+                              }}
+                              className="opacity-60 hover:text-rose-400 cursor-pointer"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                            </button>
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </section>
+                </div>
+              )}
+
+              {activeTab === "manual" && <PulseManual />}
+            </div>
+          </motion.div>
+        </motion.div>
+      )}
+    </AnimatePresence>
+  );
+};

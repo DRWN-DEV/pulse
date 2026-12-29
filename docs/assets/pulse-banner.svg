@@ -1,0 +1,186 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 540" width="1600" height="540" role="img" aria-label="PULSE — Rust-Powered Productivity, AI &amp; Social Command OS">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#06070D"/>
+      <stop offset="50%" stop-color="#0A0C16"/>
+      <stop offset="100%" stop-color="#070A12"/>
+    </linearGradient>
+
+    <radialGradient id="auroraIndigo" cx="28%" cy="32%" r="55%">
+      <stop offset="0%" stop-color="#6366F1" stop-opacity="0.34"/>
+      <stop offset="50%" stop-color="#4F46E5" stop-opacity="0.10"/>
+      <stop offset="100%" stop-color="#08090F" stop-opacity="0"/>
+    </radialGradient>
+
+    <radialGradient id="auroraCyan" cx="76%" cy="38%" r="48%">
+      <stop offset="0%" stop-color="#06B6D4" stop-opacity="0.28"/>
+      <stop offset="55%" stop-color="#0EA5E9" stop-opacity="0.08"/>
+      <stop offset="100%" stop-color="#08090F" stop-opacity="0"/>
+    </radialGradient>
+
+    <radialGradient id="auroraViolet" cx="52%" cy="85%" r="50%">
+      <stop offset="0%" stop-color="#8B5CF6" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#08090F" stop-opacity="0"/>
+    </radialGradient>
+
+    <linearGradient id="iconGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#6366F1"/>
+      <stop offset="55%" stop-color="#3B82F6"/>
+      <stop offset="100%" stop-color="#06B6D4"/>
+    </linearGradient>
+
+    <linearGradient id="waveGrad" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#6366F1" stop-opacity="0"/>
+      <stop offset="22%" stop-color="#6366F1" stop-opacity="0.75"/>
+      <stop offset="50%" stop-color="#22D3EE" stop-opacity="0.95"/>
+      <stop offset="78%" stop-color="#A78BFA" stop-opacity="0.75"/>
+      <stop offset="100%" stop-color="#06B6D4" stop-opacity="0"/>
+    </linearGradient>
+
+    <linearGradient id="rimGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#818CF8" stop-opacity="0.55"/>
+      <stop offset="50%" stop-color="#22D3EE" stop-opacity="0.35"/>
+      <stop offset="100%" stop-color="#A78BFA" stop-opacity="0.45"/>
+    </linearGradient>
+
+    <linearGradient id="titleGrad" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="65%" stop-color="#E2E8F0"/>
+      <stop offset="100%" stop-color="#A5F3FC"/>
+    </linearGradient>
+
+    <pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse">
+      <path d="M 40 0 L 0 0 0 40" fill="none" stroke="#FFFFFF" stroke-opacity="0.032" stroke-width="1"/>
+    </pattern>
+
+    <filter id="glow" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="12" result="blur"/>
+      <feMerge>
+        <feMergeNode in="blur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+
+    <filter id="softGlow" x="-20%" y="-20%" width="140%" height="140%">
+      <feGaussianBlur stdDeviation="5" result="blur"/>
+      <feMerge>
+        <feMergeNode in="blur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+  </defs>
+
+  <!-- Outer Obsidian Canvas -->
+  <rect width="1600" height="540" rx="28" fill="url(#bg)"/>
+  <rect width="1600" height="540" rx="28" fill="url(#grid)"/>
+
+  <!-- Volumetric Aurora Ribbons -->
+  <rect width="1600" height="540" rx="28" fill="url(#auroraIndigo)"/>
+  <rect width="1600" height="540" rx="28" fill="url(#auroraCyan)"/>
+  <rect width="1600" height="540" rx="28" fill="url(#auroraViolet)"/>
+
+  <!-- Sweeping Signal Waveform Across Horizon -->
+  <path d="M 40 315 C 220 315, 290 295, 420 295 L 510 295 L 545 235 L 580 355 L 615 268 L 650 295 L 950 295 L 985 250 L 1018 338 L 1052 278 L 1085 295 C 1220 295, 1340 315, 1560 315"
+        fill="none" stroke="url(#waveGrad)" stroke-width="2.5" opacity="0.55" filter="url(#softGlow)"/>
+  <path d="M 40 315 C 220 315, 290 295, 420 295 L 510 295 L 545 235 L 580 355 L 615 268 L 650 295 L 950 295 L 985 250 L 1018 338 L 1052 278 L 1085 295 C 1220 295, 1340 315, 1560 315"
+        fill="none" stroke="url(#waveGrad)" stroke-width="1.2" opacity="0.9"/>
+
+  <!-- Subtle Outer 1px Glass Border -->
+  <rect x="1.5" y="1.5" width="1597" height="537" rx="27" fill="none" stroke="url(#rimGrad)" stroke-width="1.5"/>
+
+  <!-- Top Telemetry Eyebrow Pill -->
+  <g transform="translate(555, 54)">
+    <rect width="490" height="34" rx="17" fill="#0F1221" fill-opacity="0.88" stroke="#6366F1" stroke-opacity="0.4" stroke-width="1"/>
+    <circle cx="22" cy="17" r="4.5" fill="#10B981" filter="url(#softGlow)"/>
+    <text x="38" y="21.5" fill="#CBD5E1" font-family="'JetBrains Mono', Consolas, 'Courier New', monospace" font-size="12.5" font-weight="600" letter-spacing="1.2">
+      RUST + TAURI v2  ·  ~40MB RAM  ·  48 MCP TOOLS  ·  v1.0
+    </text>
+  </g>
+
+  <!-- Center Brand Lockup: Glassmorphic Squircle Icon + PULSE Wordmark -->
+  <g transform="translate(495, 118)">
+    <!-- Squircle Icon -->
+    <g filter="url(#glow)">
+      <rect x="0" y="0" width="96" height="96" rx="24" fill="#0D1122" stroke="url(#iconGrad)" stroke-width="2.5"/>
+      <rect x="6" y="6" width="84" height="84" rx="19" fill="url(#iconGrad)" fill-opacity="0.14"/>
+      <!-- Pulse Lightning Waveform Symbol -->
+      <path d="M 22 50 L 34 50 L 42 26 L 52 70 L 61 40 L 67 50 L 76 50"
+            fill="none" stroke="#FFFFFF" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round"/>
+      <circle cx="76" cy="50" r="3.8" fill="#22D3EE"/>
+    </g>
+
+    <!-- PULSE Title -->
+    <text x="126" y="70" fill="url(#titleGrad)" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="82" font-weight="800" letter-spacing="8">
+      PULSE
+    </text>
+    <!-- OS Tag -->
+    <rect x="470" y="24" width="128" height="32" rx="10" fill="#6366F1" fill-opacity="0.22" stroke="#818CF8" stroke-opacity="0.6" stroke-width="1.2"/>
+    <text x="534" y="45" text-anchor="middle" fill="#A5B4FC" font-family="'JetBrains Mono', Consolas, monospace" font-size="14" font-weight="700" letter-spacing="2">
+      COMMAND OS
+    </text>
+  </g>
+
+  <!-- Subtitle -->
+  <text x="800" y="264" text-anchor="middle" fill="#CBD5E1" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="25" font-weight="500" letter-spacing="0.4">
+    Ultra-Fast Native Productivity, Local &amp; Cloud AI, Studio Storyboards &amp; Multi-Account Social Hub
+  </text>
+
+  <!-- Four Chambers Mini-Bar -->
+  <g transform="translate(476, 294)">
+    <text x="0" y="18" fill="#818CF8" font-family="'JetBrains Mono', Consolas, monospace" font-size="13" font-weight="700" letter-spacing="1.6">01 PLAN</text>
+    <text x="108" y="18" fill="#475569" font-family="sans-serif" font-size="14">/</text>
+    <text x="138" y="18" fill="#22D3EE" font-family="'JetBrains Mono', Consolas, monospace" font-size="13" font-weight="700" letter-spacing="1.6">02 STUDIO</text>
+    <text x="272" y="18" fill="#475569" font-family="sans-serif" font-size="14">/</text>
+    <text x="302" y="18" fill="#F472B6" font-family="'JetBrains Mono', Consolas, monospace" font-size="13" font-weight="700" letter-spacing="1.6">03 SOCIAL</text>
+    <text x="436" y="18" fill="#475569" font-family="sans-serif" font-size="14">/</text>
+    <text x="466" y="18" fill="#34D399" font-family="'JetBrains Mono', Consolas, monospace" font-size="13" font-weight="700" letter-spacing="1.6">04 NEURAL + MCP</text>
+  </g>
+
+  <!-- Five Glassmorphic Capability Cards -->
+  <g transform="translate(88, 368)" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif">
+    <!-- Card 1 -->
+    <g transform="translate(0, 0)">
+      <rect width="268" height="106" rx="16" fill="#0F1323" fill-opacity="0.88" stroke="#6366F1" stroke-opacity="0.35" stroke-width="1"/>
+      <circle cx="24" cy="28" r="5" fill="#818CF8"/>
+      <text x="38" y="33" fill="#F8FAFC" font-size="14.5" font-weight="700">Multi-Horizon Planning</text>
+      <text x="20" y="59" fill="#94A3B8" font-size="12.5">Inbox · Today · Week · Month · OKRs</text>
+      <text x="20" y="81" fill="#64748B" font-family="'JetBrains Mono', Consolas, monospace" font-size="11">SQLite WAL + FTS5 · &lt;5ms</text>
+    </g>
+
+    <!-- Card 2 -->
+    <g transform="translate(289, 0)">
+      <rect width="268" height="106" rx="16" fill="#0F1323" fill-opacity="0.88" stroke="#06B6D4" stroke-opacity="0.35" stroke-width="1"/>
+      <circle cx="24" cy="28" r="5" fill="#22D3EE"/>
+      <text x="38" y="33" fill="#F8FAFC" font-size="14.5" font-weight="700">Studio &amp; Video AI</text>
+      <text x="20" y="59" fill="#94A3B8" font-size="12.5">Canvas · Flow Arrows · PureRef Popouts</text>
+      <text x="20" y="81" fill="#64748B" font-family="'JetBrains Mono', Consolas, monospace" font-size="11">FFmpeg + Whisper + Vision</text>
+    </g>
+
+    <!-- Card 3 -->
+    <g transform="translate(578, 0)">
+      <rect width="268" height="106" rx="16" fill="#0F1323" fill-opacity="0.88" stroke="#EC4899" stroke-opacity="0.35" stroke-width="1"/>
+      <circle cx="24" cy="28" r="5" fill="#F472B6"/>
+      <text x="38" y="33" fill="#F8FAFC" font-size="14.5" font-weight="700">Multi-Account Social</text>
+      <text x="20" y="59" fill="#94A3B8" font-size="12.5">Real Native WebView2 Logins (Zero iframes)</text>
+      <text x="20" y="81" fill="#64748B" font-family="'JetBrains Mono', Consolas, monospace" font-size="11">Split-View · Sleep · Shield</text>
+    </g>
+
+    <!-- Card 4 -->
+    <g transform="translate(867, 0)">
+      <rect width="268" height="106" rx="16" fill="#0F1323" fill-opacity="0.88" stroke="#10B981" stroke-opacity="0.35" stroke-width="1"/>
+      <circle cx="24" cy="28" r="5" fill="#34D399"/>
+      <text x="38" y="33" fill="#F8FAFC" font-size="14.5" font-weight="700">Local GPU + Cloud AI</text>
+      <text x="20" y="59" fill="#94A3B8" font-size="12.5">CUDA · PrismML Ternary · Vulkan · CPU</text>
+      <text x="20" y="81" fill="#64748B" font-family="'JetBrains Mono', Consolas, monospace" font-size="11">Gemini · Claude · GPT · Ollama</text>
+    </g>
+
+    <!-- Card 5 -->
+    <g transform="translate(1156, 0)">
+      <rect width="268" height="106" rx="16" fill="#0F1323" fill-opacity="0.88" stroke="#A855F7" stroke-opacity="0.35" stroke-width="1"/>
+      <circle cx="24" cy="28" r="5" fill="#C084FC"/>
+      <text x="38" y="33" fill="#F8FAFC" font-size="14.5" font-weight="700">Automations &amp; MCP</text>
+      <text x="20" y="59" fill="#94A3B8" font-size="12.5">3-Lane Engine · 48 Native MCP Tools</text>
+      <text x="20" y="81" fill="#64748B" font-family="'JetBrains Mono', Consolas, monospace" font-size="11">HTTP :41937 + --mcp-stdio</text>
+    </g>
+  </g>
+</svg>

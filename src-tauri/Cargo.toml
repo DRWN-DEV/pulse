@@ -1,0 +1,68 @@
+[package]
+name = "pulse"
+version = "1.0.0"
+description = "Pulse — Ultra-Fast Rust Social & Productivity Command OS"
+authors = ["Pulse Studio"]
+edition = "2021"
+rust-version = "1.82"
+
+[lib]
+name = "pulse_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[[bin]]
+name = "pulse"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["unstable", "tray-icon", "image-png", "image-ico"] }
+tauri-plugin-global-shortcut = "2"
+tauri-plugin-notification = "2"
+tauri-plugin-opener = "2"
+tokio = { version = "1", features = ["full"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rusqlite = { version = "0.44", features = ["bundled-full"] }
+sqlite-vec = "0.1.6"
+zerocopy = { version = "0.8", features = ["derive"] }
+chrono = { version = "0.4", features = ["serde"] }
+uuid = { version = "1", features = ["v4", "serde"] }
+sysinfo = "0.40"
+keyring = { version = "3.6", features = ["windows-native"] }
+reqwest = { version = "0.13", features = ["json", "rustls", "stream"] }
+axum = "0.8"
+tower-http = { version = "0.6", features = ["cors"] }
+rmcp = { version = "3.17", default-features = false, features = [
+    "server",
+    "client",
+    "schemars"
+] }
+schemars = "1"
+thiserror = "2"
+tracing = "0.1"
+url = "2"
+futures-util = "0.3"
+sha2 = "0.10"
+hex = "0.4"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+arboard = "3"
+zip = { version = "2", default-features = false, features = ["deflate"] }
+notify = "8"
+regex = "1"
+
+[target.'cfg(windows)'.dependencies]
+webview2-com = "0.39"
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging"] }
+
+[features]
+custom-protocol = ["tauri/custom-protocol"]
+
+[profile.release]
+panic = "abort"
+codegen-units = 1
+lto = true
+opt-level = "s"
+strip = true

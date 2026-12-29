@@ -1,0 +1,4009 @@
+use crate::db::Database;
+use crate::llm::{build_live_pulse_context, LocalLlmManager};
+use crate::mcp::server::{
+    builtin_tool_definitions, execute_builtin_tool, execute_live_cognitive_tool,
+    record_tool_mutation_to_ledger,
+};
+use crate::mcp::McpManager;
+use crate::models::{AiChatMessage, AiChatRequest, AiToolCallTrace};
+use crate::system::load_provider_api_key;
+use chrono::Utc;
+use futures_util::StreamExt;
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::Instant;
+use tauri::{AppHandle, Emitter};
+
+struct DispatchTool {
+    exposed_name: String,
+    server_id: Option<String>, // None => built-in Pulse tool
+    server_name: String,
+    raw_name: String,
+    description: String,
+    schema: Value,
+}
+
+pub async fn run_ai_command(
+    db: &Database,
+    mcp: &McpManager,
+    llm: &LocalLlmManager,
+    req: AiChatRequest,
+) -> Result<AiChatMessage, String> {
+    let last_user_text = req
+        .messages
+        .iter()
+        .rev()
+        .find(|m| m.role == "user")
+        .map(|m| m.content.trim().to_string())
+        .unwrap_or_default();
+
+    // Fast offline deterministic commands work even before any LLM is started!
+    if let Some(local_reply) = try_offline_command(db, &last_user_text) {
+        return Ok(local_reply);
+    }
+
+    let base_settings = db.get_app_settings(false)?;
+    let requested_provider = req
+        .provider_override
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(base_settings.ai_provider.as_str())
+        .to_ascii_lowercase();
+    let api_key = load_provider_api_key(&requested_provider);
+    let settings = db.get_app_settings(api_key.is_some())?;
+    let llm_cfg = llm.get_config(db);
+    let local_active = llm.active_endpoint_and_model();
+    let provider = if requested_provider == "local"
+        || (req.provider_override.is_none()
+            && local_active.is_some()
+            && requested_provider != "ollama"
+            && requested_provider != "custom"
+            && api_key.is_none())
+    {
+        "local"
+    } else {
+        requested_provider.as_str()
+    };
+
+    if provider == "local" && local_active.is_none() {
+        return Ok(AiChatMessage {
+            role: "assistant".to_string(),
+            content: "No local GPU model is loaded yet.\n\n**Start in 2 clicks:** Open **Neural → Local AI Studio → Models & Download** to load **Ornith-1.5 9B** or **Qwen 3.5**, OR switch the Engine dropdown to **Google Gemini**, **Claude**, **ChatGPT (OpenAI)**, **OpenRouter**, **DeepSeek**, **Groq**, or **Ollama**.\n\nMeanwhile, instant offline commands work right now: `/plan`, `/overdue`, `/stats`, `/add <task>`."
+                .to_string(),
+            tool_calls: None,
+            timestamp: Utc::now().to_rfc3339(),
+        });
+    }
+
+    if !matches!(provider, "ollama" | "local" | "custom") && api_key.is_none() {
+        return Ok(AiChatMessage {
+            role: "assistant".to_string(),
+            content: format!(
+                "No API key is stored for **{}** yet.\n\n- Click **Settings → AI & Cloud APIs** to save your **{}** API key securely in Windows Credential Manager.\n- Or switch back to **Local GPU** in AI Studio to run 100% locally on your RTX 5060.\n\nInstant offline commands work right now: `/plan`, `/overdue`, `/stats`, `/add <task>`.",
+                provider.to_uppercase(),
+                provider
+            ),
+            tool_calls: None,
+            timestamp: Utc::now().to_rfc3339(),
+        });
+    }
+
+    let dispatch_tools = collect_dispatch_tools(mcp, req.enable_mcp_tools).await;
+    let live_ctx = if llm_cfg.inject_live_tasks {
+        if let Some(brain) = mcp.brain_manager().await {
+            format!("\n\n{}", brain.assemble_prompt_context(&last_user_text, 5).await)
+        } else {
+            format!("\n\n{}", build_live_pulse_context(db))
+        }
+    } else {
+        String::new()
+    };
+
+    let system_prompt = format!(
+        "You are Pulse Omniscient Overseer running inside Pulse Command OS (today: {}). \
+         Below you have a live **Spatial World Map** (exact live IDs & locations for every Task, Storyboard + Card, Caption Draft, Goal, Note, Automation, and Preset) plus the **Shared Workflow Action Ledger** (everything you and external MCP agents recently changed).\n\
+         You control the ENTIRE app through compact tools:\n\
+         1. `inspect_pulse(scope, query)` — deep-read `world_map`, `action_ledger`, `tasks`, `storyboards` (cards+edges), `drafts`, `notes`, `goals`, `clipboard`, `automations`, `presets`, `memory`, or `mcp_tools`.\n\
+         2. `build_or_edit_automation(spec_json, mode)` — design/wire/edit custom 3-lane Automations.\n\
+         3. `test_and_control_automation(id, action)` — `dry_run`, `run`, `enable`, `disable`, `delete`, or `inspect_last_run`.\n\
+         4. `execute_pulse_tool(domain, action, args_json)` — full CRUD (`create`/`list`/`update`/`delete`/`clear`/`bulk`/`connect`/`apply`) across `tasks`, `reminders`, `schedule`, `focus`, `storyboard`, `drafts`, `goals`, `notes`, `clipboard`, `presets`, `workspace`, or connected `mcp` tools.\n\
+         5. `drive_ui(command, payload)` — visibly navigate tabs (including `{{ \"section\": \"month\", \"date\": \"YYYY-MM-DD\" }}`), open an Automation/Storyboard, or highlight nodes live.\n\
+         EXECUTION RULES (MANDATORY):\n\
+         - ACT IMMEDIATELY: NEVER reply with 'let me check...', 'let me pull each task...', or 'I will now...' without emitting the tool call in that same response. Execute user commands directly.\n\
+         - BULK TASK OPERATIONS: To clear, delete, complete, archive, or move multiple tasks (e.g. Today, This Week, This Month, Inbox, Overdue, or All), ALWAYS call `pulse_bulk_tasks` in ONE single call (e.g. `{{\"operation\":\"delete\",\"horizons\":[\"today\",\"week\",\"month\"]}}`) — NEVER delete tasks one by one.\n\
+         - DATE & TIME RULES: Copy exact `YYYY-MM-DD` dates from the `Calendar Reference` strip (NEVER guess the year). Format times strictly as 24-hour `HH:MM` (e.g. `15:00`). Use `pulse_create_task` for single tasks/reminders and `pulse_create_schedule` for multi-block schedules.\n\
+         Prefer direct typed tools when present, keep JSON fields concise (<140 chars), and confirm exact results clearly in Markdown.{live_ctx}",
+        chrono::Local::now().format("%Y-%m-%d (%A)")
+    );
+
+    let key = api_key.unwrap_or_default();
+    let model = req
+        .model_override
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| {
+            if settings.ai_model.trim().is_empty()
+                || (req.provider_override.is_some()
+                    && req.provider_override.as_deref() != Some(settings.ai_provider.as_str()))
+            {
+                default_model_for(provider).to_string()
+            } else {
+                settings.ai_model.clone()
+            }
+        });
+
+    dispatch_provider_turn(
+        None,
+        None,
+        db,
+        mcp,
+        llm,
+        provider,
+        &key,
+        &model,
+        &settings.ai_endpoint,
+        &system_prompt,
+        &req.messages,
+        &dispatch_tools,
+        &llm_cfg,
+        req.fast_mode.unwrap_or(llm_cfg.fast_mode),
+        local_active,
+    )
+    .await
+}
+
+/// Real-time streaming AI command (emits `pulse://llm-stream-chunk`, `pulse://llm-stream-tool`, `pulse://llm-stream-done`)
+pub async fn run_ai_command_streaming(
+    app: AppHandle,
+    db: &Database,
+    mcp: &McpManager,
+    llm: &LocalLlmManager,
+    req: AiChatRequest,
+) -> Result<AiChatMessage, String> {
+    let request_id = req
+        .request_id
+        .clone()
+        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+    let last_user_text = req
+        .messages
+        .iter()
+        .rev()
+        .find(|m| m.role == "user")
+        .map(|m| m.content.trim().to_string())
+        .unwrap_or_default();
+
+    if let Some(local_reply) = try_offline_command(db, &last_user_text) {
+        let _ = app.emit(
+            "pulse://llm-stream-done",
+            json!({
+                "request_id": request_id,
+                "message": local_reply,
+                "stats": { "ttft_ms": 1, "tok_per_sec": 0.0, "tokens": 0 }
+            }),
+        );
+        return Ok(local_reply);
+    }
+
+    let base_settings = db.get_app_settings(false)?;
+    let requested_provider = req
+        .provider_override
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(base_settings.ai_provider.as_str())
+        .to_ascii_lowercase();
+    let api_key = load_provider_api_key(&requested_provider);
+    let settings = db.get_app_settings(api_key.is_some())?;
+    let llm_cfg = llm.get_config(db);
+    let local_active = llm.active_endpoint_and_model();
+
+    let effective_provider = if requested_provider == "local"
+        || (req.provider_override.is_none()
+            && local_active.is_some()
+            && requested_provider != "ollama"
+            && requested_provider != "custom"
+            && api_key.is_none())
+    {
+        "local"
+    } else {
+        requested_provider.as_str()
+    };
+
+    if effective_provider == "local" {
+        if let Some((endpoint, local_model)) = local_active {
+            let casual_chat = is_casual_chat_prompt(&last_user_text);
+            let dispatch_tools = if casual_chat {
+                Vec::new()
+            } else {
+                collect_dispatch_tools(mcp, req.enable_mcp_tools).await
+            };
+            let system_prompt = if casual_chat {
+                let open_tasks = db
+                    .list_tasks()
+                    .map(|ts| ts.into_iter().filter(|t| t.status != "done" && t.status != "archived").count())
+                    .unwrap_or(0);
+                format!(
+                    "You are Pulse AI running locally on the user's GPU inside Pulse Command OS (today: {}, open tasks: {}). Reply warmly, concisely, and naturally. Mention you can manage their tasks, calendar, storyboards, social accounts, captions, and automations whenever they ask.",
+                    chrono::Local::now().format("%Y-%m-%d (%A)"),
+                    open_tasks
+                )
+            } else {
+                let live_ctx = if llm_cfg.inject_live_tasks {
+                    if let Some(brain) = mcp.brain_manager().await {
+                        format!("\n\n{}", brain.assemble_prompt_context(&last_user_text, 4).await)
+                    } else {
+                        format!("\n\n{}", build_live_pulse_context(db))
+                    }
+                } else {
+                    String::new()
+                };
+                format!(
+                    "You are Pulse Omniscient Overseer running locally on the user's GPU inside Pulse Command OS (today: {}). \
+                     Below you have the live **Spatial World Map** (exact IDs & locations of every Task, Storyboard + Card, Caption Draft, Goal, Note, Automation, Social Account, and Preset) AND the **Shared Workflow Action Ledger** (everything you and external MCP agents recently did).\n\
+                     You have FULL AUTHORITY to oversee & modify the ENTIRE app directly:\n\
+                     - `inspect_pulse(scope, query)` — deep-read `world_map`, `action_ledger`, `tasks`, `storyboards`, `drafts`, `notes`, `goals`, `clipboard`, `social`, `automations`, `presets`, `memory`, or `mcp_tools`.\n\
+                     - `build_or_edit_automation(spec_json, mode)` — design, wire, or edit custom 3-lane Automations.\n\
+                     - `test_and_control_automation(id, action)` — `dry_run`, `run`, `enable`, `disable`, `delete`, or `inspect_last_run`.\n\
+                     - `execute_pulse_tool(domain, action, args_json)` — FULL CRUD (`create`, `list`, `update`, `delete`, `clear`, `bulk`, `connect`, `apply`) across `tasks`, `reminders`, `schedule`, `focus`, `storyboard`, `drafts`, `goals`, `notes`, `clipboard`, `social`, `presets`, `workspace`, and connected `mcp`.\n\
+                     - `drive_ui(command, payload)` — visibly open any tab (including `{{ \"section\": \"month\", \"date\": \"YYYY-MM-DD\" }}`), Storyboard, Social Space, or Automation live on screen.\n\
+                     EXECUTION RULES (MANDATORY):\n\
+                     - ACT IMMEDIATELY: NEVER output narration like 'let me pull each task...', 'let me check...', or 'I will now...' without invoking the tool in that same response. Execute user requests right away.\n\
+                     - BULK TASKS: To clear, delete, complete, archive, or move multiple tasks across horizons (Today, This Week, This Month, Inbox, Overdue, All), ALWAYS call `pulse_bulk_tasks` in ONE atomic call (e.g. `{{\"operation\":\"delete\",\"horizons\":[\"today\",\"week\",\"month\"]}}`) — NEVER delete tasks one by one.\n\
+                     - STORYBOARDS: Use `pulse_delete_storyboard` (pass exact `board_id` marked `[CURRENT/ACTIVE]` or `\"current\"`) to delete a storyboard directly, `pulse_delete_storyboard_card` to remove a card, `pulse_generate_storyboard` to create a board.\n\
+                     - SOCIAL POSTING: You cannot bypass external social websites' final Publish button directly. When asked to post/publish on TikTok, Instagram, X, YouTube, etc., IMMEDIATELY call `pulse_switch_workspace` (or `drive_ui`) to open that Social Space in Split-View alongside the ready Caption Vault draft (or create a draft via `pulse_create_content_draft`), and concisely tell the user it is staged and ready for 1-click publish.\n\
+                     - DATE & TIME RULES: Copy exact `YYYY-MM-DD` dates from the `Calendar Reference` strip (NEVER guess the year). Format times strictly as 24-hour `HH:MM` (e.g. `15:00`). Use `pulse_create_task` for single tasks/reminders and `pulse_create_schedule` for multi-block schedules.\n\
+                     Prefer direct typed tools when available, keep JSON crisp (<140 chars), and confirm exact changes in clean Markdown.{live_ctx}",
+                    chrono::Local::now().format("%Y-%m-%d (%A)")
+                )
+            };
+            let fast_mode = req.fast_mode.unwrap_or(llm_cfg.fast_mode);
+            let msg = run_local_compat_loop(
+                Some(&app),
+                db,
+                mcp,
+                llm,
+                &endpoint,
+                &local_model,
+                &system_prompt,
+                &req.messages,
+                &dispatch_tools,
+                llm_cfg.temperature,
+                llm_cfg.max_tokens,
+                fast_mode,
+                Some(&request_id),
+            )
+            .await?;
+            return Ok(msg);
+        }
+    }
+
+    // Full-authority Cloud API / Ollama path with live tool badges, UI driving, and real-time sync!
+    if effective_provider != "local"
+        && (matches!(effective_provider, "ollama" | "custom") || api_key.is_some())
+    {
+        let dispatch_tools = collect_dispatch_tools(mcp, req.enable_mcp_tools).await;
+        let live_ctx = if llm_cfg.inject_live_tasks {
+            if let Some(brain) = mcp.brain_manager().await {
+                format!("\n\n{}", brain.assemble_prompt_context(&last_user_text, 6).await)
+            } else {
+                format!("\n\n{}", build_live_pulse_context(db))
+            }
+        } else {
+            String::new()
+        };
+        let system_prompt = format!(
+            "You are Pulse Omniscient Overseer running inside Pulse Command OS (today: {}). \
+             You have FULL UNRESTRICTED WORKFLOW AUTHORITY across ALL 48 Pulse tools AND all connected MCP servers. \
+             Below you have the live **Spatial World Map** (exact live IDs, `[CURRENT/ACTIVE]` markers, Tasks, Storyboards + Cards, Caption Drafts, Goals, Notes, Automations, Multi-Account Social Spaces, and Presets) plus the **Shared Workflow Action Ledger**.\n\
+             EXECUTION RULES:\n\
+             - Execute user requests directly and completely using the exact tools (tasks, bulk clear/complete/move via `pulse_bulk_tasks`, schedules via `pulse_create_schedule`, storyboards create/edit/delete/connect/run via `pulse_delete_storyboard` etc., multi-account socials via `pulse_manage_social_account`, captions, notes, goals, focus timer/shield, clipboard, presets, automations, UI navigation via `drive_ui`, and connected MCP tools).\n\
+             - For requests to post on TikTok/Instagram/X/YouTube: immediately open that Social Space in Split-View via `pulse_switch_workspace` / `drive_ui`, stage or create the Caption Vault draft via `pulse_create_content_draft`, and tell the user it is ready for 1-click publish.\n\
+             - NEVER narrate intentions without calling the tool. NEVER fabricate results — execute the tool first, then confirm clearly in concise Markdown.\n\
+             - Copy exact `YYYY-MM-DD` dates from Calendar Reference and format times as 24-hour `HH:MM`.{live_ctx}",
+            chrono::Local::now().format("%Y-%m-%d (%A)")
+        );
+        let model = req
+            .model_override
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| {
+                if settings.ai_model.trim().is_empty()
+                    || (req.provider_override.is_some()
+                        && req.provider_override.as_deref() != Some(settings.ai_provider.as_str()))
+                {
+                    default_model_for(effective_provider).to_string()
+                } else {
+                    settings.ai_model.clone()
+                }
+            });
+        let started = Instant::now();
+        let _ = app.emit(
+            "pulse://llm-engine-phase",
+            json!({
+                "request_id": request_id,
+                "phase": "prefilling_kv",
+                "detail": format!("Running {} ({}) with full 48-tool Pulse authority...", effective_provider.to_uppercase(), model),
+                "round": 1,
+                "max_rounds": 10
+            }),
+        );
+        let msg = dispatch_provider_turn(
+            Some(&app),
+            Some(&request_id),
+            db,
+            mcp,
+            llm,
+            effective_provider,
+            &api_key.unwrap_or_default(),
+            &model,
+            &settings.ai_endpoint,
+            &system_prompt,
+            &req.messages,
+            &dispatch_tools,
+            &llm_cfg,
+            req.fast_mode.unwrap_or(llm_cfg.fast_mode),
+            None,
+        )
+        .await?;
+        let elapsed_ms = started.elapsed().as_millis() as u64;
+        let _ = app.emit(
+            "pulse://llm-engine-phase",
+            json!({
+                "request_id": request_id,
+                "phase": "idle",
+                "detail": format!("{} ready · {}ms", effective_provider.to_uppercase(), elapsed_ms),
+                "round": 0,
+                "max_rounds": 10
+            }),
+        );
+        let _ = app.emit(
+            "pulse://llm-stream-done",
+            json!({
+                "request_id": request_id,
+                "message": msg,
+                "stats": { "ttft_ms": elapsed_ms, "tok_per_sec": 0.0, "tokens": 0 }
+            }),
+        );
+        return Ok(msg);
+    }
+
+    // Helpful setup message when neither Local GPU nor Cloud API key is configured
+    let msg = run_ai_command(db, mcp, llm, req).await?;
+    let _ = app.emit(
+        "pulse://llm-stream-done",
+        json!({
+            "request_id": request_id,
+            "message": msg,
+            "stats": { "ttft_ms": 0, "tok_per_sec": 0.0, "tokens": 0 }
+        }),
+    );
+    Ok(msg)
+}
+
+async fn collect_dispatch_tools(mcp: &McpManager, enable_mcp_tools: bool) -> Vec<DispatchTool> {
+    let mut dispatch_tools: Vec<DispatchTool> = builtin_tool_definitions()
+        .into_iter()
+        .filter_map(|t| {
+            let name = t.get("name")?.as_str()?.to_string();
+            Some(DispatchTool {
+                exposed_name: name.clone(),
+                server_id: None,
+                server_name: "Pulse Engine".to_string(),
+                raw_name: name,
+                description: t
+                    .get("description")
+                    .and_then(|d| d.as_str())
+                    .unwrap_or("")
+                    .to_string(),
+                schema: t
+                    .get("inputSchema")
+                    .cloned()
+                    .unwrap_or_else(|| json!({ "type": "object", "properties": {} })),
+            })
+        })
+        .collect();
+
+    if enable_mcp_tools {
+        for ext in mcp.list_all_tools().await {
+            let safe_srv: String = ext
+                .server_name
+                .chars()
+                .map(|c| if c.is_alphanumeric() { c.to_ascii_lowercase() } else { '_' })
+                .collect();
+            let exposed = format!("mcp_{safe_srv}__{}", ext.name);
+            dispatch_tools.push(DispatchTool {
+                exposed_name: exposed,
+                server_id: Some(ext.server_id),
+                server_name: ext.server_name,
+                raw_name: ext.name,
+                description: ext.description.unwrap_or_else(|| "External MCP tool".to_string()),
+                schema: ext.input_schema,
+            });
+        }
+    }
+    dispatch_tools
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_local_compat_loop(
+    app: Option<&AppHandle>,
+    db: &Database,
+    mcp: &McpManager,
+    llm: &LocalLlmManager,
+    endpoint: &str,
+    model: &str,
+    system_prompt: &str,
+    history: &[AiChatMessage],
+    tools: &[DispatchTool],
+    temperature: f32,
+    max_tokens: u32,
+    fast_mode: bool,
+    request_id: Option<&str>,
+) -> Result<AiChatMessage, String> {
+    let client = reqwest::Client::builder()
+        .connect_timeout(std::time::Duration::from_secs(10))
+        .timeout(std::time::Duration::from_secs(300))
+        .build()
+        .map_err(|e| e.to_string())?;
+
+    let mut messages: Vec<Value> = vec![json!({ "role": "system", "content": system_prompt })];
+    // Keep last 12 turns + preserve compact tool-action memory on past assistant replies so 9B NEVER forgets what it just did!
+    let start_idx = history.len().saturating_sub(12);
+    for m in &history[start_idx..] {
+        if m.role == "user" || m.role == "assistant" {
+            let mut content = m.content.clone();
+            if m.role == "assistant" {
+                if let Some(ref calls) = m.tool_calls {
+                    if !calls.is_empty() {
+                        let summary_parts: Vec<String> = calls
+                            .iter()
+                            .take(6)
+                            .map(|c| {
+                                let status = if c.is_error { "ERR" } else { "OK" };
+                                let id_hint = c
+                                    .result
+                                    .get("id")
+                                    .or_else(|| c.result.pointer("/card/id"))
+                                    .or_else(|| c.result.pointer("/board/id"))
+                                    .or_else(|| c.result.pointer("/draft/id"))
+                                    .or_else(|| c.result.pointer("/note/id"))
+                                    .or_else(|| c.result.pointer("/goal/id"))
+                                    .or_else(|| c.result.get("automation_id"))
+                                    .and_then(|v| v.as_str())
+                                    .map(|id| format!(" id={id}"))
+                                    .unwrap_or_default();
+                                format!("{}{} [{}]", c.tool_name, id_hint, status)
+                            })
+                            .collect();
+                        content.push_str(&format!(
+                            "\n[Executed tools: {}]",
+                            summary_parts.join(", ")
+                        ));
+                    }
+                }
+            }
+            messages.push(json!({ "role": m.role, "content": content }));
+        }
+    }
+
+    // Intent-Aware Smart Tool Router: inspect recent user + assistant context so short follow-ups
+    // (e.g. "keep it 8 scenes", "yes do it") keep typed tools like `pulse_generate_storyboard` loaded!
+    let recent_user_prompt = history
+        .iter()
+        .rev()
+        .filter(|m| m.role == "user")
+        .take(2)
+        .map(|m| m.content.to_ascii_lowercase())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let last_assistant_hint = history
+        .iter()
+        .rev()
+        .find(|m| m.role == "assistant")
+        .map(|m| m.content.chars().take(500).collect::<String>().to_ascii_lowercase())
+        .unwrap_or_default();
+    let latest_prompt = format!("{recent_user_prompt} {last_assistant_hint}");
+
+    let want_storyboard = contains_any(
+        &latest_prompt,
+        &[
+            "storyboard",
+            "scene",
+            "shot",
+            "reel",
+            "video",
+            "script",
+            "animatic",
+            "connector",
+            "flow",
+            "board",
+            "trailer",
+            "film",
+        ],
+    );
+    let want_social = contains_any(
+        &latest_prompt,
+        &[
+            "caption",
+            "draft",
+            "post",
+            "hook",
+            "hashtag",
+            "tiktok",
+            "instagram",
+            "twitter",
+            "youtube",
+            "linkedin",
+            "threads",
+            "social",
+            "account",
+            "profile",
+            "handle",
+            "split",
+            "workspace",
+            "open ",
+            "switch",
+            "mode",
+        ],
+    );
+    let want_clipboard = contains_any(
+        &latest_prompt,
+        &["clipboard", "copied", "copy", "paste", "snippet", "link"],
+    );
+    let want_overdue = contains_any(
+        &latest_prompt,
+        &["overdue", "rollover", "reschedule", "rescue", "postpone", "behind", "late"],
+    );
+    let want_goals = contains_any(
+        &latest_prompt,
+        &["goal", "okr", "quarter", "year", "milestone", "objective"],
+    );
+    let want_focus = contains_any(
+        &latest_prompt,
+        &["focus", "pomodoro", "timer", "shield", "deep work", "ambient", "noise", "session"],
+    );
+    let want_task_or_reminder = contains_any(
+        &latest_prompt,
+        &[
+            "remind",
+            "reminder",
+            "task",
+            "todo",
+            "to-do",
+            "appointment",
+            "meeting",
+            "event",
+            "alarm",
+            "calendar",
+            "schedule",
+            "tomorrow",
+            "today",
+            "this week",
+            "this month",
+            "week",
+            "month",
+            "inbox",
+            "backlog",
+            "overdue",
+            "monday",
+            "tuesday",
+            "wednesday",
+            "thursday",
+            "friday",
+            "saturday",
+            "sunday",
+            "next week",
+            "january",
+            "february",
+            "march",
+            "april",
+            "may",
+            "june",
+            "july",
+            "august",
+            "september",
+            "october",
+            "november",
+            "december",
+            "time-block",
+            "plan my",
+            "pm",
+            "am",
+            "clear",
+            "wipe",
+            "complete",
+        ],
+    );
+    let want_task_edit = contains_any(
+        &latest_prompt,
+        &[
+            "move",
+            "reschedule",
+            "change",
+            "update",
+            "edit",
+            "rename",
+            "shift",
+            "delete",
+            "remove",
+            "clear",
+            "wipe",
+            "clean",
+            "empty",
+            "purge",
+            "complete",
+            "finish",
+            "done",
+            "mark",
+            "check",
+            "archive",
+            "bulk",
+            "all",
+            "everything",
+        ],
+    );
+
+    let want_notes = contains_any(
+        &latest_prompt,
+        &["note", "reflect", "reflection", "journal", "summary", "search", "find", "write", "scratchpad"],
+    );
+    let want_workspace = contains_any(
+        &latest_prompt,
+        &["switch", "open ", "go to", "navigate", "preset", "workspace", "split", "deep work", "mode"],
+    );
+
+    // @Context Precision Pins + Zero-Round-Trip Intent Auto-Hydration:
+    // Inject compact live snapshots directly into Round 0 so 9B answers/executes in ONE fast pass without inspect_pulse loops!
+    if let Some(pin_block) = build_at_context_pins(db, &recent_user_prompt)
+        .or_else(|| build_auto_context_digest(db, &recent_user_prompt))
+    {
+        if let Some(last_msg) = messages.last_mut() {
+            if last_msg.get("role").and_then(|r| r.as_str()) == Some("user") {
+                let orig = last_msg
+                    .get("content")
+                    .and_then(|c| c.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                last_msg["content"] = json!(format!("{orig}\n\n{pin_block}"));
+            }
+        }
+    }
+
+    // 2-Tier 9B-Safe Tool Routing (keep KV compact while ALWAYS exposing every matched direct CRUD tool!):
+    let semantic_mcp_allow: Vec<(String, String)> = if let Some(brain) = mcp.brain_manager().await {
+        brain.route_semantic_mcp_tools(&latest_prompt, 3)
+    } else {
+        Vec::new()
+    };
+
+    let want_automation = contains_any(
+        &latest_prompt,
+        &[
+            "automation",
+            "automate",
+            "workflow",
+            "trigger",
+            "webhook",
+            "cron",
+            "pipeline",
+            "macro",
+            "dry run",
+            "dry-run",
+            "auto-",
+            "rule",
+            "flow",
+        ],
+    );
+
+    let want_storyboard_create = contains_any(
+        &latest_prompt,
+        &["generate", "create", "build", "make", "new", "add", "upgrade", "rebuild", "connect", "link", "sync", "run"],
+    );
+
+    // Priority-ordered tool selection: ALWAYS keep Core Meta-Tools (`inspect_pulse`, `execute_pulse_tool`, `drive_ui`)
+    // FIRST so multi-domain turns (e.g. storyboard + social) can NEVER truncate them out of `<functions>`!
+    let mut core_tools: Vec<Value> = Vec::new();
+    let mut domain_tools: Vec<Value> = Vec::new();
+    for t in tools {
+        if let Some(ref sid) = t.server_id {
+            if !semantic_mcp_allow.is_empty()
+                && semantic_mcp_allow
+                    .iter()
+                    .any(|(asid, aname)| asid == sid && aname == &t.raw_name)
+            {
+                domain_tools.push(compress_tool_for_local_9b(t));
+            }
+            continue;
+        }
+        match t.raw_name.as_str() {
+            // Core Meta-Tools ALWAYS guaranteed first
+            "inspect_pulse" | "execute_pulse_tool" | "drive_ui" => {
+                core_tools.push(compress_tool_for_local_9b(t));
+            }
+            "build_or_edit_automation" | "test_and_control_automation" if want_automation => {
+                core_tools.push(compress_tool_for_local_9b(t));
+            }
+            // Direct typed CRUD tools
+            "pulse_delete_storyboard"
+            | "pulse_delete_storyboard_card"
+            | "pulse_update_storyboard_card"
+                if want_storyboard && want_task_edit =>
+            {
+                domain_tools.push(compress_tool_for_local_9b(t));
+            }
+            "pulse_generate_storyboard" | "pulse_create_storyboard_card"
+                if want_storyboard && (want_storyboard_create || !want_task_edit) =>
+            {
+                domain_tools.push(compress_tool_for_local_9b(t));
+            }
+            "pulse_connect_storyboard_cards" | "pulse_sync_storyboard_tasks"
+                if want_storyboard && want_storyboard_create =>
+            {
+                domain_tools.push(compress_tool_for_local_9b(t));
+            }
+            "pulse_analyze_video" | "pulse_run_storyboard" if want_storyboard => {
+                domain_tools.push(compress_tool_for_local_9b(t));
+            }
+            "pulse_bulk_tasks"
+            | "pulse_delete_task"
+            | "pulse_complete_task"
+            | "pulse_update_task"
+                if want_task_or_reminder && want_task_edit =>
+            {
+                domain_tools.push(compress_tool_for_local_9b(t));
+            }
+            "pulse_create_task" | "pulse_create_schedule" if want_task_or_reminder => {
+                domain_tools.push(compress_tool_for_local_9b(t));
+            }
+            "pulse_control_focus" if want_focus => {
+                domain_tools.push(compress_tool_for_local_9b(t));
+            }
+            "pulse_create_content_draft" | "pulse_manage_social_account" if want_social => {
+                domain_tools.push(compress_tool_for_local_9b(t));
+            }
+            "pulse_update_content_draft" | "pulse_delete_content_draft"
+                if want_social && want_task_edit =>
+            {
+                domain_tools.push(compress_tool_for_local_9b(t));
+            }
+            "pulse_switch_workspace" | "pulse_apply_preset" if want_workspace || want_social => {
+                domain_tools.push(compress_tool_for_local_9b(t));
+            }
+            "pulse_reschedule_overdue" if want_overdue => {
+                domain_tools.push(compress_tool_for_local_9b(t));
+            }
+            "pulse_list_clipboard" | "pulse_manage_clipboard" if want_clipboard => {
+                domain_tools.push(compress_tool_for_local_9b(t));
+            }
+            "pulse_create_goal" if want_goals => {
+                domain_tools.push(compress_tool_for_local_9b(t));
+            }
+            "pulse_update_goal" | "pulse_delete_goal" if want_goals && want_task_edit => {
+                domain_tools.push(compress_tool_for_local_9b(t));
+            }
+            "pulse_create_note" if want_notes => {
+                domain_tools.push(compress_tool_for_local_9b(t));
+            }
+            "pulse_update_note" | "pulse_delete_note" if want_notes && want_task_edit => {
+                domain_tools.push(compress_tool_for_local_9b(t));
+            }
+            _ => {}
+        }
+    }
+    let mut tool_specs = core_tools;
+    let remaining_slots = 16usize.saturating_sub(tool_specs.len());
+    tool_specs.extend(domain_tools.into_iter().take(remaining_slots));
+
+    let latest_user_only = history
+        .iter()
+        .rev()
+        .find(|m| m.role == "user")
+        .map(|m| m.content.to_ascii_lowercase())
+        .unwrap_or_default();
+    let requires_mutation = prompt_requires_mutation_tool(&latest_user_only);
+
+    let cancel = Arc::new(AtomicBool::new(false));
+    llm.set_stream_cancel(Some(cancel.clone()));
+
+    let mut traces: Vec<AiToolCallTrace> = Vec::new();
+    let req_id_str = request_id.unwrap_or("sync");
+    let total_started = Instant::now();
+    let mut first_token_ms: Option<u64> = None;
+    let mut total_gen_tokens: u64 = 0;
+
+    let result = async {
+        const MAX_ROUNDS: usize = 8;
+        let ctx_size = llm.active_ctx_size(db).max(4096) as usize;
+        llm.begin_inference(ctx_size, MAX_ROUNDS as u8);
+        if let Some(app_handle) = app {
+            let _ = app_handle.emit(
+                "pulse://llm-engine-phase",
+                json!({
+                    "request_id": req_id_str,
+                    "phase": "assembling_context",
+                    "detail": "Assembling 3-Layer Brain & live Pulse state...",
+                    "round": 1,
+                    "max_rounds": MAX_ROUNDS
+                }),
+            );
+        }
+        let mut parse_retries: u8 = 0;
+        let mut ctx_retries: u8 = 0;
+        let mut action_retries: u8 = 0;
+        let mut stall_retries: u8 = 0;
+        let mut think_finish_retries: u8 = 0;
+        let mut force_fast_finish = false;
+        let mut inspect_calls_this_turn: u8 = 0;
+        let mut suppress_inspect_tool = false;
+        let mut disable_tool_choice_required = false;
+        let mut force_final_answer = false;
+        let mut seen_tool_calls: std::collections::HashSet<String> =
+            std::collections::HashSet::new();
+        let max_ctx_output = (ctx_size / 3).min(8192) as u32;
+        let effective_max_tokens = if !tool_specs.is_empty() {
+            max_tokens.max(2048).min(max_ctx_output)
+        } else {
+            max_tokens.min(max_ctx_output)
+        };
+        let mut last_prompt_tokens_est = 0usize;
+
+        for round in 0..MAX_ROUNDS {
+            // Qwen3 / Qwen3.5 / Ornith-1.5 9B anti-repetition sampling (prevents runaway JSON string loops)
+            let repeat_penalty = if parse_retries > 0 { 1.18 } else { 1.12 };
+            let presence_penalty = if parse_retries > 0 { 0.75 } else { 0.45 };
+            let frequency_penalty = if parse_retries > 0 { 0.30 } else { 0.15 };
+            let dry_multiplier = if parse_retries > 0 { 1.0 } else { 0.8 };
+
+            let has_mutated = traces
+                .iter()
+                .any(|t| !t.is_error && is_mutating_pulse_tool(&t.tool_name, &t.arguments));
+
+            // If inspect_pulse was locked after inspection retries, keep ALL mutation/action tools active!
+            let round_tool_specs: Vec<Value> = if suppress_inspect_tool {
+                tool_specs
+                    .iter()
+                    .filter(|spec| {
+                        spec.pointer("/function/name")
+                            .and_then(|v| v.as_str())
+                            != Some("inspect_pulse")
+                    })
+                    .cloned()
+                    .collect()
+            } else {
+                tool_specs.clone()
+            };
+            let round_tools_json_chars = serde_json::to_string(&round_tool_specs)
+                .map(|s| s.len())
+                .unwrap_or(0);
+
+            let allow_tools_this_round =
+                !round_tool_specs.is_empty() && !force_final_answer && round + 1 < MAX_ROUNDS;
+
+            if !allow_tools_this_round && !traces.is_empty() {
+                messages.push(json!({
+                    "role": "user",
+                    "content": "[System] Tool execution is finished for this turn. Do NOT output <tool_call> XML tags. Answer the user directly in clean Markdown based on the tool outputs above."
+                }));
+            }
+
+            // Active Context Budget Governor: guarantees prompt + tool schemas + output headroom NEVER exceed ctx_size!
+            let active_tools_chars = if allow_tools_this_round {
+                round_tools_json_chars
+            } else {
+                0
+            };
+            let reserve_tokens = (effective_max_tokens as usize).max(1024) + 320;
+            let shrink_budget = if ctx_retries > 0 {
+                ctx_size.saturating_sub(reserve_tokens).saturating_mul(65) / 100
+            } else {
+                ctx_size.saturating_sub(reserve_tokens)
+            };
+            last_prompt_tokens_est =
+                enforce_context_budget(&mut messages, shrink_budget.max(1800), active_tools_chars);
+
+            let round_num = (round + 1) as u8;
+            let prefill_detail = format!(
+                "Prefilling ~{} tokens on GPU (Round {}/{})...",
+                last_prompt_tokens_est, round_num, MAX_ROUNDS
+            );
+            llm.set_inference_phase(
+                "prefilling_kv",
+                prefill_detail.clone(),
+                round_num,
+                None,
+                Some(last_prompt_tokens_est),
+            );
+            if let Some(app_handle) = app {
+                let _ = app_handle.emit(
+                    "pulse://llm-engine-phase",
+                    json!({
+                        "request_id": req_id_str,
+                        "phase": "prefilling_kv",
+                        "detail": prefill_detail,
+                        "round": round_num,
+                        "max_rounds": MAX_ROUNDS,
+                        "prompt_tokens": last_prompt_tokens_est,
+                        "ctx_size": ctx_size
+                    }),
+                );
+            }
+
+            let mut body = json!({
+                "model": model,
+                "messages": messages,
+                "stream": app.is_some(),
+                "cache_prompt": true,
+                "temperature": temperature,
+                "top_p": 0.9,
+                "min_p": 0.05,
+                "repeat_penalty": repeat_penalty,
+                "repeat_last_n": 128,
+                "presence_penalty": presence_penalty,
+                "frequency_penalty": frequency_penalty,
+                "dry_multiplier": dry_multiplier,
+                "dry_base": 1.75,
+                "dry_allowed_length": 2,
+                "max_tokens": effective_max_tokens,
+            });
+            if fast_mode || force_fast_finish {
+                body["chat_template_kwargs"] = json!({ "enable_thinking": false });
+                body["reasoning_budget"] = json!(0);
+            } else {
+                // Always reserve at least 50% of max_tokens for the actual visible reply or tool call so Deep Think NEVER truncates before answering!
+                let think_cap = (effective_max_tokens / 2).clamp(384, 1024);
+                body["reasoning_budget"] = json!(think_cap);
+            }
+            if allow_tools_this_round {
+                body["tools"] = json!(round_tool_specs);
+                // Keep tool_choice="required" active until an actual mutating tool executes (NOT disabled after read-only inspect_pulse!)
+                if requires_mutation && !has_mutated && !disable_tool_choice_required {
+                    body["tool_choice"] = json!("required");
+                }
+            }
+
+            // Active Prefill Watchdog + Instant Cancel: llama-server blocks response headers during KV prefill,
+            // so race `send()` against BOTH the cancel signal AND a 45s prefill watchdog timeout!
+            let send_fut = client.post(endpoint).json(&body).send();
+            let cancel_watch = async {
+                loop {
+                    if cancel.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+                }
+            };
+            let prefill_timeout = tokio::time::sleep(std::time::Duration::from_secs(45));
+            let resp = tokio::select! {
+                r = send_fut => r.map_err(|e| format!("Local LLM server unreachable: {e}"))?,
+                _ = cancel_watch => {
+                    return Ok(AiChatMessage {
+                        role: "assistant".to_string(),
+                        content: "Generation stopped.".to_string(),
+                        tool_calls: if traces.is_empty() { None } else { Some(traces) },
+                        timestamp: chrono::Utc::now().to_rfc3339(),
+                    });
+                }
+                _ = prefill_timeout => {
+                    llm.record_stall_recovery();
+                    if let Some(app_handle) = app {
+                        let _ = app_handle.emit(
+                            "pulse://llm-engine-phase",
+                            json!({
+                                "request_id": req_id_str,
+                                "phase": "recovering",
+                                "detail": "Prefill exceeded 45s Watchdog — compacting context & retrying...",
+                                "round": round_num,
+                                "max_rounds": MAX_ROUNDS
+                            }),
+                        );
+                    }
+                    if stall_retries < 1 {
+                        stall_retries += 1;
+                        ctx_retries = ctx_retries.saturating_add(1);
+                        enforce_context_budget(
+                            &mut messages,
+                            (ctx_size / 2).max(1400),
+                            active_tools_chars,
+                        );
+                        continue;
+                    }
+                    return Err(
+                        "GPU prefill timed out after 45s (auto-stopped by Pulse Watchdog). If using a PTQ1_0/Ternary model, click **Restart GPU** so Pulse reloads it on the PrismML CUDA engine."
+                            .to_string(),
+                    );
+                }
+            };
+
+            let status = resp.status();
+            if !status.is_success() {
+                let err_txt = resp.text().await.unwrap_or_default();
+                if status.as_u16() == 400
+                    && !disable_tool_choice_required
+                    && body.get("tool_choice").is_some()
+                    && err_txt.to_ascii_lowercase().contains("tool_choice")
+                {
+                    disable_tool_choice_required = true;
+                    continue;
+                }
+                if is_context_overflow_error(&err_txt) && ctx_retries < 2 {
+                    ctx_retries += 1;
+                    enforce_context_budget(
+                        &mut messages,
+                        (ctx_size / 2).max(1600),
+                        active_tools_chars,
+                    );
+                    continue;
+                }
+                if is_tool_json_parse_error(&err_txt) && parse_retries < 2 {
+                    parse_retries += 1;
+                    messages.push(json!({
+                        "role": "user",
+                        "content": "[System Recovery] Your previous tool call produced malformed or looped JSON and was rejected. Call the tool again cleanly with VALID, compact JSON: keep every string field under 100 characters, avoid repeating phrases or pipe-separated lists inside strings, and use `pulse_generate_storyboard` directly for storyboards."
+                    }));
+                    continue;
+                }
+                return Err(sanitize_llm_error_message(status.as_u16(), &err_txt));
+            }
+
+            if let Some(app_handle) = app {
+                // True SSE token-by-token streaming with active Stall Watchdog!
+                // First-token / KV prefill budget: 45s; inter-token chunk stall budget: 18s.
+                let mut stream = resp.bytes_stream();
+                let mut line_buf = String::new();
+                let mut acc_content = String::new();
+                let mut acc_reasoning = String::new();
+                let mut tool_acc: BTreeMap<usize, (String, String, String)> = BTreeMap::new();
+                let mut sse_error: Option<String> = None;
+                let mut stream_stalled = false;
+                let round_start = Instant::now();
+                let mut round_tokens: u64 = 0;
+                let mut reported_tps: f64 = 0.0;
+
+                loop {
+                    if cancel.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    let chunk_timeout = if round_tokens == 0 && tool_acc.is_empty() {
+                        std::time::Duration::from_secs(45)
+                    } else {
+                        std::time::Duration::from_secs(18)
+                    };
+                    let next_item = match tokio::time::timeout(chunk_timeout, stream.next()).await {
+                        Ok(Some(item)) => item,
+                        Ok(None) => break,
+                        Err(_) => {
+                            stream_stalled = true;
+                            break;
+                        }
+                    };
+                    let chunk = next_item.map_err(|e| format!("Stream read error: {e}"))?;
+                    let s = String::from_utf8_lossy(&chunk);
+                    line_buf.push_str(&s);
+
+                    while let Some(nl) = line_buf.find('\n') {
+                        let line = line_buf[..nl].trim().to_string();
+                        line_buf.drain(..=nl);
+                        if line.is_empty() || line.starts_with(':') {
+                            continue;
+                        }
+                        let Some(data) = line.strip_prefix("data:") else {
+                            continue;
+                        };
+                        let data = data.trim();
+                        if data == "[DONE]" {
+                            continue;
+                        }
+                        let Ok(v) = serde_json::from_str::<Value>(data) else {
+                            continue;
+                        };
+
+                        if let Some(err_obj) = v.get("error") {
+                            sse_error = Some(err_obj.to_string());
+                            continue;
+                        }
+
+                        if let Some(tps) = v.pointer("/timings/predicted_per_second").and_then(|x| x.as_f64()) {
+                            reported_tps = (tps * 10.0).round() / 10.0;
+                        }
+
+                        let Some(delta) = v.pointer("/choices/0/delta") else {
+                            continue;
+                        };
+
+                        let content_delta = delta.get("content").and_then(|c| c.as_str()).unwrap_or("");
+                        let reasoning_delta = delta
+                            .get("reasoning_content")
+                            .and_then(|c| c.as_str())
+                            .unwrap_or("");
+
+                        if !content_delta.is_empty() || !reasoning_delta.is_empty() {
+                            if first_token_ms.is_none() {
+                                first_token_ms = Some(total_started.elapsed().as_millis() as u64);
+                            }
+                            round_tokens += 1;
+                            total_gen_tokens += 1;
+                            acc_content.push_str(content_delta);
+                            acc_reasoning.push_str(reasoning_delta);
+
+                            let elapsed_s = round_start.elapsed().as_secs_f64().max(0.05);
+                            let live_tps = if reported_tps > 0.0 {
+                                reported_tps
+                            } else {
+                                ((round_tokens as f64 / elapsed_s) * 10.0).round() / 10.0
+                            };
+                            llm.record_stream_progress(
+                                live_tps,
+                                first_token_ms.unwrap_or(0),
+                                total_gen_tokens,
+                            );
+
+                            let _ = app_handle.emit(
+                                "pulse://llm-stream-chunk",
+                                json!({
+                                    "request_id": req_id_str,
+                                    "delta": content_delta,
+                                    "reasoning_delta": reasoning_delta,
+                                    "tokens": total_gen_tokens,
+                                    "tok_per_sec": live_tps,
+                                    "ttft_ms": first_token_ms.unwrap_or(0)
+                                }),
+                            );
+                        }
+
+                        if let Some(tcs) = delta.get("tool_calls").and_then(|x| x.as_array()) {
+                            for tc in tcs {
+                                let idx = tc.get("index").and_then(|i| i.as_u64()).unwrap_or(0) as usize;
+                                let entry = tool_acc.entry(idx).or_insert_with(|| {
+                                    (format!("call_{idx}"), String::new(), String::new())
+                                });
+                                if let Some(id) = tc.get("id").and_then(|s| s.as_str()) {
+                                    if !id.is_empty() {
+                                        entry.0 = id.to_string();
+                                    }
+                                }
+                                if let Some(nm) = tc.pointer("/function/name").and_then(|s| s.as_str()) {
+                                    entry.1.push_str(nm);
+                                }
+                                if let Some(ar) = tc.pointer("/function/arguments").and_then(|s| s.as_str()) {
+                                    entry.2.push_str(ar);
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if stream_stalled && !cancel.load(Ordering::SeqCst) {
+                    llm.record_stall_recovery();
+                    let _ = app_handle.emit(
+                        "pulse://llm-engine-phase",
+                        json!({
+                            "request_id": req_id_str,
+                            "phase": "recovering",
+                            "detail": "Watchdog caught stalled GPU stream — compacting & retrying...",
+                            "round": round_num,
+                            "max_rounds": MAX_ROUNDS
+                        }),
+                    );
+                    if stall_retries < 1 {
+                        stall_retries += 1;
+                        ctx_retries = ctx_retries.saturating_add(1);
+                        let _ = app_handle.emit(
+                            "pulse://llm-stream-reset",
+                            json!({ "request_id": req_id_str }),
+                        );
+                        enforce_context_budget(
+                            &mut messages,
+                            (ctx_size / 2).max(1600),
+                            active_tools_chars,
+                        );
+                        continue;
+                    }
+                    return Err(
+                        "GPU inference stream stalled with 0% progress (auto-stopped by Pulse Watchdog). Click **Restart GPU Engine** in the Neural Cockpit above to reset the VRAM slot instantly."
+                            .to_string(),
+                    );
+                }
+
+                if let Some(err_msg) = sse_error {
+                    if is_tool_json_parse_error(&err_msg) && parse_retries < 2 && !cancel.load(Ordering::SeqCst) {
+                        parse_retries += 1;
+                        messages.push(json!({
+                            "role": "user",
+                            "content": "[System Recovery] Your previous tool call JSON was truncated or repeated and failed to parse. Retry with VALID, concise JSON (keep each string field under 100 chars, no repeated clauses)."
+                        }));
+                        continue;
+                    }
+                    return Err(sanitize_llm_error_message(500, &err_msg));
+                }
+
+                // Recover inline <tool_call> XML/JSON emitted into `acc_content` instead of structured tool_calls!
+                if tool_acc.is_empty() && allow_tools_this_round && !cancel.load(Ordering::SeqCst) {
+                    let recovered = extract_inline_tool_calls(&acc_content);
+                    for (idx, (fn_name, raw_args)) in recovered.into_iter().enumerate() {
+                        tool_acc.insert(idx, (format!("inline_call_{round}_{idx}"), fn_name, raw_args));
+                    }
+                }
+
+                // Mandatory Action-Verification & Unfinished-Narration Guard:
+                // NEVER exit with unexecuted promises ("let me pull each task...", "Done!") when ZERO mutating tools ran!
+                let unfinished_narration = looks_like_unexecuted_intent(&acc_content);
+                if tool_acc.is_empty()
+                    && allow_tools_this_round
+                    && !has_mutated
+                    && action_retries < 2
+                    && !cancel.load(Ordering::SeqCst)
+                    && (requires_mutation || unfinished_narration)
+                {
+                    action_retries += 1;
+                    // Lock out inspect_pulse on retries so the model MUST execute the real mutation/action tool!
+                    if inspect_calls_this_turn >= 1 || requires_mutation {
+                        suppress_inspect_tool = true;
+                    }
+                    llm.set_inference_phase(
+                        "enforcing_action",
+                        "Enforcing live Pulse action tool execution...",
+                        round_num,
+                        None,
+                        Some(last_prompt_tokens_est),
+                    );
+                    let _ = app_handle.emit(
+                        "pulse://llm-engine-phase",
+                        json!({
+                            "request_id": req_id_str,
+                            "phase": "enforcing_action",
+                            "detail": "Enforcing real Pulse tool call (preventing stalled narration)...",
+                            "round": round_num,
+                            "max_rounds": MAX_ROUNDS
+                        }),
+                    );
+                    let _ = app_handle.emit(
+                        "pulse://llm-stream-reset",
+                        json!({ "request_id": req_id_str }),
+                    );
+                    messages.push(json!({
+                        "role": "assistant",
+                        "content": strip_stray_tool_call_tags(&acc_content)
+                    }));
+                    messages.push(json!({
+                        "role": "user",
+                        "content": "[System Enforcement] STOP: You only narrated an intention or read data — ZERO changes have been executed in Pulse's SQLite database yet! Do NOT output text saying 'let me pull...', 'let me check...', or 'Done'. Immediately call the required action tool RIGHT NOW (`pulse_bulk_tasks` to clear/delete/complete/move multiple tasks across today/week/month/inbox/all in ONE call, or `pulse_create_task`, `pulse_create_schedule`, `pulse_update_task`, `pulse_delete_task`, `pulse_control_focus`, `pulse_create_note`, `pulse_create_content_draft`, `pulse_generate_storyboard`, or `execute_pulse_tool`)."
+                    }));
+                    continue;
+                }
+
+                if !tool_acc.is_empty() && !cancel.load(Ordering::SeqCst) {
+                    // Validate every tool call's JSON BEFORE pushing into `messages` so we NEVER poison
+                    // llama-server's Jinja template with malformed historical tool arguments!
+                    let mut validated_calls: Vec<(String, String, Value, String)> = Vec::new();
+                    let mut bad_json_err: Option<String> = None;
+                    for (call_id, fn_name, raw_args) in tool_acc.into_values() {
+                        match parse_tool_arguments_strict(&raw_args) {
+                            Ok(val) => {
+                                let clean_str =
+                                    serde_json::to_string(&val).unwrap_or_else(|_| "{}".to_string());
+                                validated_calls.push((call_id, fn_name, val, clean_str));
+                            }
+                            Err(e) => {
+                                bad_json_err = Some(format!("Tool `{fn_name}` JSON invalid: {e}"));
+                                break;
+                            }
+                        }
+                    }
+
+                    if let Some(err_reason) = bad_json_err {
+                        if parse_retries < 2 {
+                            parse_retries += 1;
+                            messages.push(json!({
+                                "role": "user",
+                                "content": format!(
+                                    "[System Recovery] {err_reason}. Retry with strictly valid, concise JSON arguments (under 100 chars per string field, no repeated clauses)."
+                                )
+                            }));
+                            continue;
+                        }
+                        return Err(sanitize_llm_error_message(500, &err_reason));
+                    }
+
+                    let calls_json: Vec<Value> = validated_calls
+                        .iter()
+                        .map(|(id, name, _, clean_args)| {
+                            json!({
+                                "id": id,
+                                "type": "function",
+                                "function": { "name": name, "arguments": clean_args }
+                            })
+                        })
+                        .collect();
+                    messages.push(json!({
+                        "role": "assistant",
+                        "content": acc_content,
+                        "tool_calls": calls_json
+                    }));
+                    for (call_id, fn_name, args_val, clean_args) in validated_calls {
+                        if fn_name == "inspect_pulse" {
+                            inspect_calls_this_turn = inspect_calls_this_turn.saturating_add(1);
+                        }
+                        let dedup_key = format!("{fn_name}::{clean_args}");
+                        if !seen_tool_calls.insert(dedup_key) {
+                            if fn_name == "inspect_pulse" && requires_mutation && !has_mutated {
+                                suppress_inspect_tool = true;
+                                messages.push(json!({
+                                    "role": "tool",
+                                    "tool_call_id": call_id,
+                                    "content": r#"{"note":"Already inspected with identical args. `inspect_pulse` is now locked — invoke the required mutation tool (`pulse_bulk_tasks`, `pulse_delete_task`, `execute_pulse_tool`, etc.) immediately!"}"#
+                                }));
+                            } else {
+                                force_final_answer = true;
+                                messages.push(json!({
+                                    "role": "tool",
+                                    "tool_call_id": call_id,
+                                    "content": r#"{"note":"Already called with identical arguments in this turn. Stop calling tools and write your final concise Markdown answer for the user now."}"#
+                                }));
+                            }
+                            continue;
+                        }
+                        let tool_detail = format!("Executing `{fn_name}`...");
+                        llm.set_inference_phase(
+                            "running_tool",
+                            tool_detail.clone(),
+                            round_num,
+                            Some(fn_name.clone()),
+                            Some(last_prompt_tokens_est),
+                        );
+                        let _ = app_handle.emit(
+                            "pulse://llm-engine-phase",
+                            json!({
+                                "request_id": req_id_str,
+                                "phase": "running_tool",
+                                "detail": tool_detail,
+                                "active_tool": fn_name,
+                                "round": round_num,
+                                "max_rounds": MAX_ROUNDS
+                            }),
+                        );
+                        let trace = invoke_dispatched_tool(db, mcp, tools, &fn_name, args_val).await;
+                        llm.record_tool_executed(&trace.tool_name);
+                        let result_str = compact_tool_result_for_llm(&trace.result, 3600);
+                        if let Some(ui_act) = trace.result.get("ui_action") {
+                            let _ = app_handle.emit("pulse://ai-ui-action", ui_act.clone());
+                        }
+                        if let Some(cop_ui) = trace.result.get("copilot_ui") {
+                            let _ = app_handle.emit("pulse:copilot_ui", cop_ui.clone());
+                        }
+                        let _ = app_handle.emit(
+                            "pulse://llm-stream-tool",
+                            json!({ "request_id": req_id_str, "trace": trace }),
+                        );
+                        let _ = app_handle.emit("pulse://external-data-mutated", ());
+                        let _ = app_handle.emit("pulse://storyboard-updated", ());
+                        let _ = app_handle.emit("pulse://automations-changed", ());
+                        traces.push(trace);
+                        messages.push(json!({
+                            "role": "tool",
+                            "tool_call_id": call_id,
+                            "content": result_str
+                        }));
+                    }
+                    // Anti-Loop Breaker: after 2 `inspect_pulse` calls:
+                    // - If a mutation is still pending, lock out ONLY `inspect_pulse` so the model MUST execute the mutation!
+                    // - Otherwise stop inspecting and answer cleanly!
+                    let has_mutated_after = traces
+                        .iter()
+                        .any(|t| !t.is_error && is_mutating_pulse_tool(&t.tool_name, &t.arguments));
+                    if inspect_calls_this_turn >= 2 {
+                        if requires_mutation && !has_mutated_after {
+                            if !suppress_inspect_tool {
+                                suppress_inspect_tool = true;
+                                messages.push(json!({
+                                    "role": "user",
+                                    "content": "[System] You already inspected live Pulse data — `inspect_pulse` is now disabled. Execute the requested mutation tool RIGHT NOW (use `pulse_bulk_tasks` to clear/delete/complete/move multiple tasks in ONE call)."
+                                }));
+                            }
+                        } else {
+                            force_final_answer = true;
+                        }
+                    }
+                    if round + 2 == MAX_ROUNDS {
+                        force_final_answer = true;
+                    }
+                    continue;
+                }
+
+                let clean_acc_content = strip_stray_tool_call_tags(&acc_content);
+                let visible_answer = strip_think_blocks_completely(&clean_acc_content);
+
+                // Guaranteed Non-Empty Answer Guard: if Deep Think hit max_tokens inside <think> without producing
+                // ANY visible reply or tool call, run an immediate fast-finish pass (thinking OFF) to synthesize the reply!
+                if visible_answer.trim().is_empty()
+                    && !cancel.load(Ordering::SeqCst)
+                    && think_finish_retries < 1
+                {
+                    think_finish_retries += 1;
+                    force_fast_finish = true;
+                    let thought_src = if !acc_reasoning.trim().is_empty() {
+                        acc_reasoning.trim().to_string()
+                    } else {
+                        extract_think_inner(&clean_acc_content)
+                    };
+                    let thought_snip: String = thought_src.chars().take(700).collect();
+                    let _ = app_handle.emit("pulse://llm-stream-reset", json!({ "request_id": req_id_str }));
+                    llm.set_inference_phase(
+                        "streaming",
+                        "Synthesizing final answer from reasoning...".to_string(),
+                        round_num,
+                        None,
+                        Some(last_prompt_tokens_est),
+                    );
+                    let _ = app_handle.emit(
+                        "pulse://llm-engine-phase",
+                        json!({
+                            "request_id": req_id_str,
+                            "phase": "streaming",
+                            "detail": "Synthesizing final answer from reasoning...",
+                            "round": round_num,
+                            "max_rounds": MAX_ROUNDS
+                        }),
+                    );
+                    messages.push(json!({
+                        "role": "user",
+                        "content": format!(
+                            "[System] Your previous Deep Think step ran out of tokens before emitting a visible reply or tool call.\n\
+                             Reasoning notes: {}\n\
+                             Respond DIRECTLY to the user right now (or invoke the exact tool needed) in crisp Markdown — NO <think> tags.",
+                            if thought_snip.is_empty() { "(none)" } else { thought_snip.as_str() }
+                        )
+                    }));
+                    continue;
+                }
+
+                let final_content = if !acc_reasoning.trim().is_empty() && !fast_mode && !force_fast_finish {
+                    format!(
+                        "<think>\n{}\n</think>\n\n{}",
+                        acc_reasoning.trim(),
+                        visible_answer
+                    )
+                } else if visible_answer.trim().is_empty() {
+                    if cancel.load(Ordering::SeqCst) {
+                        "(Generation stopped)".to_string()
+                    } else {
+                        "Done.".to_string()
+                    }
+                } else {
+                    clean_acc_content
+                };
+
+                let elapsed_s = total_started.elapsed().as_secs_f64().max(0.05);
+                let final_tps = if reported_tps > 0.0 {
+                    reported_tps
+                } else {
+                    ((total_gen_tokens as f64 / elapsed_s) * 10.0).round() / 10.0
+                };
+
+                let msg = AiChatMessage {
+                    role: "assistant".to_string(),
+                    content: final_content,
+                    tool_calls: if traces.is_empty() { None } else { Some(traces) },
+                    timestamp: Utc::now().to_rfc3339(),
+                };
+                let _ = app_handle.emit(
+                    "pulse://llm-stream-done",
+                    json!({
+                        "request_id": req_id_str,
+                        "message": msg,
+                        "stats": {
+                            "ttft_ms": first_token_ms.unwrap_or(0),
+                            "tok_per_sec": final_tps,
+                            "tokens": total_gen_tokens,
+                            "prompt_tokens_est": last_prompt_tokens_est,
+                            "ctx_size": ctx_size
+                        }
+                    }),
+                );
+                return Ok(msg);
+            } else {
+                // Non-streaming JSON mode (for Quick-Capture bar / sync callers)
+                let val: Value = resp
+                    .json()
+                    .await
+                    .map_err(|e| format!("Invalid Local LLM JSON response: {e}"))?;
+                let msg = val
+                    .pointer("/choices/0/message")
+                    .cloned()
+                    .ok_or_else(|| format!("Unexpected Local LLM response shape: {val}"))?;
+                let raw_text = msg
+                    .get("content")
+                    .and_then(|c| c.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let mut raw_calls: Vec<(String, String, String)> = msg
+                    .get("tool_calls")
+                    .and_then(|c| c.as_array())
+                    .map(|calls| {
+                        calls
+                            .iter()
+                            .enumerate()
+                            .map(|(i, call)| {
+                                (
+                                    call.get("id")
+                                        .and_then(|v| v.as_str())
+                                        .map(|s| s.to_string())
+                                        .unwrap_or_else(|| format!("call_{round}_{i}")),
+                                    call.pointer("/function/name")
+                                        .and_then(|v| v.as_str())
+                                        .unwrap_or("")
+                                        .to_string(),
+                                    call.pointer("/function/arguments")
+                                        .and_then(|v| v.as_str())
+                                        .unwrap_or("{}")
+                                        .to_string(),
+                                )
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                if raw_calls.is_empty() && allow_tools_this_round {
+                    for (idx, (fn_name, raw_args)) in extract_inline_tool_calls(&raw_text).into_iter().enumerate() {
+                        raw_calls.push((format!("inline_call_{round}_{idx}"), fn_name, raw_args));
+                    }
+                }
+                if raw_calls.is_empty()
+                    && allow_tools_this_round
+                    && !has_mutated
+                    && action_retries < 2
+                    && (requires_mutation || looks_like_unexecuted_intent(&raw_text))
+                {
+                    action_retries += 1;
+                    if inspect_calls_this_turn >= 1 || requires_mutation {
+                        suppress_inspect_tool = true;
+                    }
+                    messages.push(json!({
+                        "role": "assistant",
+                        "content": strip_stray_tool_call_tags(&raw_text)
+                    }));
+                    messages.push(json!({
+                        "role": "user",
+                        "content": "[System Enforcement] STOP: ZERO changes have been executed in Pulse yet! Immediately call the required action tool RIGHT NOW (`pulse_bulk_tasks` for bulk clear/delete/complete/move across horizons, or `pulse_create_task`, `pulse_update_task`, `pulse_delete_task`, `execute_pulse_tool`)."
+                    }));
+                    continue;
+                }
+                if !raw_calls.is_empty() {
+                    let mut validated_calls: Vec<(String, String, Value, String)> = Vec::new();
+                    let mut bad_json_err: Option<String> = None;
+                    for (call_id, fn_name, raw_args) in raw_calls {
+                        match parse_tool_arguments_strict(&raw_args) {
+                            Ok(v) => {
+                                let clean_str =
+                                    serde_json::to_string(&v).unwrap_or_else(|_| "{}".to_string());
+                                validated_calls.push((call_id, fn_name, v, clean_str));
+                            }
+                            Err(e) => {
+                                bad_json_err = Some(format!("Tool `{fn_name}` JSON invalid: {e}"));
+                                break;
+                            }
+                        }
+                    }
+                    if let Some(err_reason) = bad_json_err {
+                        if parse_retries < 2 {
+                            parse_retries += 1;
+                            messages.push(json!({
+                                "role": "user",
+                                "content": format!("[System Recovery] {err_reason}. Retry with concise, valid JSON arguments.")
+                            }));
+                            continue;
+                        }
+                        return Err(sanitize_llm_error_message(500, &err_reason));
+                    }
+                    let calls_json: Vec<Value> = validated_calls
+                        .iter()
+                        .map(|(id, name, _, clean_args)| {
+                            json!({
+                                "id": id,
+                                "type": "function",
+                                "function": { "name": name, "arguments": clean_args }
+                            })
+                        })
+                        .collect();
+                    messages.push(json!({
+                        "role": "assistant",
+                        "content": raw_text,
+                        "tool_calls": calls_json
+                    }));
+                    for (call_id, fn_name, args_val, clean_args) in validated_calls {
+                        if fn_name == "inspect_pulse" {
+                            inspect_calls_this_turn = inspect_calls_this_turn.saturating_add(1);
+                        }
+                        let dedup_key = format!("{fn_name}::{clean_args}");
+                        if !seen_tool_calls.insert(dedup_key) {
+                            if fn_name == "inspect_pulse" && requires_mutation && !has_mutated {
+                                suppress_inspect_tool = true;
+                                messages.push(json!({
+                                    "role": "tool",
+                                    "tool_call_id": call_id,
+                                    "content": r#"{"note":"Already inspected. Execute the mutation tool immediately."}"#
+                                }));
+                            } else {
+                                force_final_answer = true;
+                                messages.push(json!({
+                                    "role": "tool",
+                                    "tool_call_id": call_id,
+                                    "content": r#"{"note":"Already called with identical arguments. Stop calling tools and write your final answer now."}"#
+                                }));
+                            }
+                            continue;
+                        }
+                        let trace = invoke_dispatched_tool(db, mcp, tools, &fn_name, args_val).await;
+                        let result_str = compact_tool_result_for_llm(&trace.result, 3600);
+                        traces.push(trace);
+                        messages.push(json!({
+                            "role": "tool",
+                            "tool_call_id": call_id,
+                            "content": result_str
+                        }));
+                    }
+                    let has_mutated_after = traces
+                        .iter()
+                        .any(|t| !t.is_error && is_mutating_pulse_tool(&t.tool_name, &t.arguments));
+                    if inspect_calls_this_turn >= 2 {
+                        if requires_mutation && !has_mutated_after {
+                            suppress_inspect_tool = true;
+                        } else {
+                            force_final_answer = true;
+                        }
+                    }
+                    if round + 2 == MAX_ROUNDS {
+                        force_final_answer = true;
+                    }
+                    continue;
+                }
+                let text = strip_stray_tool_call_tags(&raw_text);
+                return Ok(AiChatMessage {
+                    role: "assistant".to_string(),
+                    content: if text.is_empty() { "Done.".to_string() } else { text },
+                    tool_calls: if traces.is_empty() { None } else { Some(traces) },
+                    timestamp: Utc::now().to_rfc3339(),
+                });
+            }
+        }
+
+        let fallback_msg = AiChatMessage {
+            role: "assistant".to_string(),
+            content: if traces.is_empty() {
+                "Done.".to_string()
+            } else {
+                format!(
+                    "Completed {} Pulse tool action(s): {}.",
+                    traces.len(),
+                    traces
+                        .iter()
+                        .map(|t| format!("`{}`", t.tool_name))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
+            },
+            tool_calls: if traces.is_empty() { None } else { Some(traces) },
+            timestamp: Utc::now().to_rfc3339(),
+        };
+        if let Some(app_handle) = app {
+            let elapsed_s = total_started.elapsed().as_secs_f64().max(0.05);
+            let final_tps = ((total_gen_tokens as f64 / elapsed_s) * 10.0).round() / 10.0;
+            let _ = app_handle.emit(
+                "pulse://llm-stream-done",
+                json!({
+                    "request_id": req_id_str,
+                    "message": fallback_msg,
+                    "stats": {
+                        "ttft_ms": first_token_ms.unwrap_or(0),
+                        "tok_per_sec": final_tps,
+                        "tokens": total_gen_tokens,
+                        "prompt_tokens_est": last_prompt_tokens_est,
+                        "ctx_size": ctx_size
+                    }
+                }),
+            );
+        }
+        Ok(fallback_msg)
+    }
+    .await;
+
+    llm.set_stream_cancel(None);
+    llm.finish_inference();
+    if let Some(app_handle) = app {
+        let _ = app_handle.emit(
+            "pulse://llm-engine-phase",
+            json!({
+                "request_id": req_id_str,
+                "phase": "idle",
+                "detail": "GPU Ready · Waiting for prompt",
+                "round": 0,
+                "max_rounds": 8
+            }),
+        );
+    }
+    result
+}
+
+fn contains_any(haystack: &str, needles: &[&str]) -> bool {
+    needles.iter().any(|n| haystack.contains(n))
+}
+
+fn default_model_for(provider: &str) -> &'static str {
+    match provider {
+        "local" => "Ornith-1.5 9B",
+        "gemini" => "gemini-2.5-flash",
+        "anthropic" => "claude-sonnet-4-20250514",
+        "openrouter" => "anthropic/claude-sonnet-4",
+        "deepseek" => "deepseek-chat",
+        "groq" => "llama-3.3-70b-versatile",
+        "ollama" => "llama3.2",
+        "custom" => "gpt-4.1-mini",
+        _ => "gpt-4.1-mini",
+    }
+}
+
+fn default_endpoint_for(provider: &str, custom_endpoint: &str) -> String {
+    let custom = custom_endpoint.trim();
+    match provider {
+        "openrouter" => "https://openrouter.ai/api/v1/chat/completions".to_string(),
+        "deepseek" => "https://api.deepseek.com/v1/chat/completions".to_string(),
+        "groq" => "https://api.groq.com/openai/v1/chat/completions".to_string(),
+        "ollama" => {
+            if !custom.is_empty() && custom.contains("11434") {
+                custom.to_string()
+            } else {
+                "http://127.0.0.1:11434/v1/chat/completions".to_string()
+            }
+        }
+        "custom" => {
+            if !custom.is_empty() {
+                custom.to_string()
+            } else {
+                "https://api.openai.com/v1/chat/completions".to_string()
+            }
+        }
+        _ => "https://api.openai.com/v1/chat/completions".to_string(),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn dispatch_provider_turn(
+    app: Option<&AppHandle>,
+    request_id: Option<&str>,
+    db: &Database,
+    mcp: &McpManager,
+    llm: &LocalLlmManager,
+    provider: &str,
+    api_key: &str,
+    model: &str,
+    custom_endpoint: &str,
+    system_prompt: &str,
+    history: &[AiChatMessage],
+    tools: &[DispatchTool],
+    llm_cfg: &crate::models::LocalLlmConfig,
+    fast_mode: bool,
+    local_active: Option<(String, String)>,
+) -> Result<AiChatMessage, String> {
+    match provider {
+        "local" => {
+            let (endpoint, local_model) =
+                local_active.ok_or_else(|| "No local GPU model is currently loaded.".to_string())?;
+            run_local_compat_loop(
+                app,
+                db,
+                mcp,
+                llm,
+                &endpoint,
+                &local_model,
+                system_prompt,
+                history,
+                tools,
+                llm_cfg.temperature,
+                llm_cfg.max_tokens,
+                fast_mode,
+                request_id,
+            )
+            .await
+        }
+        "gemini" => {
+            run_gemini_loop(app, request_id, db, mcp, api_key, model, system_prompt, history, tools)
+                .await
+        }
+        "anthropic" => {
+            run_anthropic_loop(app, request_id, db, mcp, api_key, model, system_prompt, history, tools)
+                .await
+        }
+        "ollama" | "openrouter" | "deepseek" | "groq" | "custom" | "openai" => {
+            let endpoint = default_endpoint_for(provider, custom_endpoint);
+            let effective_key = if provider == "ollama" && api_key.is_empty() {
+                "ollama"
+            } else {
+                api_key
+            };
+            run_openai_compat_loop(
+                app,
+                request_id,
+                db,
+                mcp,
+                provider,
+                &endpoint,
+                effective_key,
+                model,
+                system_prompt,
+                history,
+                tools,
+            )
+            .await
+        }
+        other => {
+            let endpoint = default_endpoint_for(other, custom_endpoint);
+            run_openai_compat_loop(
+                app,
+                request_id,
+                db,
+                mcp,
+                other,
+                &endpoint,
+                api_key,
+                model,
+                system_prompt,
+                history,
+                tools,
+            )
+            .await
+        }
+    }
+}
+
+/// Live connection verifier for Settings → AI & Cloud APIs ("Test Connection" button).
+pub async fn test_provider_connection(
+    db: &Database,
+    provider: &str,
+    model_opt: Option<&str>,
+    endpoint_opt: Option<&str>,
+) -> Result<String, String> {
+    let p = provider.trim().to_ascii_lowercase();
+    let settings = db.get_app_settings(false)?;
+    let key = load_provider_api_key(&p).unwrap_or_default();
+    if !matches!(p.as_str(), "ollama" | "custom" | "local") && key.is_empty() {
+        return Err(format!("No API key saved for `{p}` yet. Paste & save your key first."));
+    }
+    let model = model_opt
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| default_model_for(&p));
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(20))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let t0 = Instant::now();
+
+    match p.as_str() {
+        "gemini" => {
+            let url = format!(
+                "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={key}"
+            );
+            let resp = client
+                .post(&url)
+                .json(&json!({
+                    "contents": [{ "role": "user", "parts": [{ "text": "Reply with OK" }] }],
+                    "generationConfig": { "maxOutputTokens": 8 }
+                }))
+                .send()
+                .await
+                .map_err(|e| format!("Gemini unreachable: {e}"))?;
+            let status = resp.status();
+            let val: Value = resp.json().await.map_err(|e| e.to_string())?;
+            if !status.is_success() {
+                return Err(format!("Gemini error ({status}): {}", val.pointer("/error/message").and_then(|v| v.as_str()).unwrap_or("request failed")));
+            }
+            Ok(format!("Connected to Google Gemini `{model}` ({}ms)", t0.elapsed().as_millis()))
+        }
+        "anthropic" => {
+            let resp = client
+                .post("https://api.anthropic.com/v1/messages")
+                .header("x-api-key", &key)
+                .header("anthropic-version", "2023-06-01")
+                .json(&json!({
+                    "model": model,
+                    "max_tokens": 12,
+                    "messages": [{ "role": "user", "content": "Reply OK" }]
+                }))
+                .send()
+                .await
+                .map_err(|e| format!("Anthropic unreachable: {e}"))?;
+            let status = resp.status();
+            let val: Value = resp.json().await.map_err(|e| e.to_string())?;
+            if !status.is_success() {
+                return Err(format!("Anthropic error ({status}): {}", val.pointer("/error/message").and_then(|v| v.as_str()).unwrap_or("request failed")));
+            }
+            Ok(format!("Connected to Anthropic Claude `{model}` ({}ms)", t0.elapsed().as_millis()))
+        }
+        _ => {
+            let ep = default_endpoint_for(&p, endpoint_opt.unwrap_or(&settings.ai_endpoint));
+            let mut req_builder = client.post(&ep).json(&json!({
+                "model": model,
+                "max_tokens": 12,
+                "messages": [{ "role": "user", "content": "Reply OK" }]
+            }));
+            if !key.is_empty() {
+                req_builder = req_builder.bearer_auth(&key);
+            } else if p == "ollama" {
+                req_builder = req_builder.bearer_auth("ollama");
+            }
+            if p == "openrouter" {
+                req_builder = req_builder
+                    .header("HTTP-Referer", "https://pulse-command.local")
+                    .header("X-Title", "Pulse Command OS");
+            }
+            let resp = req_builder
+                .send()
+                .await
+                .map_err(|e| format!("{p} unreachable at {ep}: {e}"))?;
+            let status = resp.status();
+            let val: Value = resp.json().await.map_err(|e| e.to_string())?;
+            if !status.is_success() {
+                return Err(format!(
+                    "{p} error ({status}): {}",
+                    val.pointer("/error/message")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("request failed")
+                ));
+            }
+            Ok(format!("Connected to {} `{model}` ({}ms)", p.to_uppercase(), t0.elapsed().as_millis()))
+        }
+    }
+}
+
+async fn invoke_dispatched_tool(
+    db: &Database,
+    mcp: &McpManager,
+    tools: &[DispatchTool],
+    exposed_name: &str,
+    args: Value,
+) -> AiToolCallTrace {
+    let Some(t) = tools.iter().find(|t| t.exposed_name == exposed_name) else {
+        return AiToolCallTrace {
+            server_name: "Unknown".to_string(),
+            tool_name: exposed_name.to_string(),
+            arguments: args,
+            result: json!({ "error": format!("Tool not found: {exposed_name}") }),
+            is_error: true,
+        };
+    };
+
+    let res = match &t.server_id {
+        None => {
+            if let Some(live) = execute_live_cognitive_tool(db, mcp, &t.raw_name, &args).await {
+                live
+            } else {
+                execute_builtin_tool(db, &t.raw_name, &args)
+            }
+        }
+        Some(sid) => mcp.call_tool(sid, &t.raw_name, args.clone()).await,
+    };
+
+    match res {
+        Ok(v) => {
+            if t.server_id.is_none() {
+                if record_tool_mutation_to_ledger(db, "local_ai", &t.raw_name, &args, &v) {
+                    mcp.emit_event("pulse://action-ledger-updated", Value::Null)
+                        .await;
+                }
+                // Real-time UI sync across ALL AI providers (streaming, non-streaming, AI Drawer, Cloud, Ollama)
+                if is_mutating_pulse_tool(&t.raw_name, &args) {
+                    mcp.emit_event(
+                        "pulse://sync",
+                        json!({ "domain": "all", "source": "ai", "tool": t.raw_name }),
+                    )
+                    .await;
+                    mcp.emit_event(
+                        "pulse://external-data-mutated",
+                        json!({ "source": "ai", "tool": t.raw_name }),
+                    )
+                    .await;
+                }
+            }
+            AiToolCallTrace {
+                server_name: t.server_name.clone(),
+                tool_name: t.raw_name.clone(),
+                arguments: args,
+                result: v,
+                is_error: false,
+            }
+        }
+        Err(e) => AiToolCallTrace {
+            server_name: t.server_name.clone(),
+            tool_name: t.raw_name.clone(),
+            arguments: args,
+            result: json!({ "error": e }),
+            is_error: true,
+        },
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_openai_compat_loop(
+    app: Option<&AppHandle>,
+    request_id: Option<&str>,
+    db: &Database,
+    mcp: &McpManager,
+    provider_name: &str,
+    endpoint: &str,
+    api_key: &str,
+    model: &str,
+    system_prompt: &str,
+    history: &[AiChatMessage],
+    tools: &[DispatchTool],
+) -> Result<AiChatMessage, String> {
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(120))
+        .build()
+        .map_err(|e| e.to_string())?;
+
+    let mut messages: Vec<Value> = vec![json!({ "role": "system", "content": system_prompt })];
+    for m in history {
+        if m.role == "user" || m.role == "assistant" {
+            messages.push(json!({ "role": m.role, "content": m.content }));
+        }
+    }
+
+    let tool_specs: Vec<Value> = tools
+        .iter()
+        .map(|t| {
+            json!({
+                "type": "function",
+                "function": {
+                    "name": t.exposed_name,
+                    "description": t.description,
+                    "parameters": t.schema
+                }
+            })
+        })
+        .collect();
+
+    let mut traces: Vec<AiToolCallTrace> = Vec::new();
+    let req_id_str = request_id.unwrap_or("cloud");
+
+    for round in 0..10 {
+        let mut body = json!({
+            "model": model,
+            "messages": messages
+        });
+        if !tool_specs.is_empty() {
+            body["tools"] = json!(tool_specs);
+        }
+
+        let mut req_builder = client.post(endpoint).json(&body);
+        if !api_key.is_empty() {
+            req_builder = req_builder.bearer_auth(api_key);
+        }
+        if provider_name == "openrouter" {
+            req_builder = req_builder
+                .header("HTTP-Referer", "https://pulse-command.local")
+                .header("X-Title", "Pulse Command OS");
+        }
+        let resp = req_builder
+            .send()
+            .await
+            .map_err(|e| format!("LLM request failed: {e}"))?;
+
+        let status = resp.status();
+        let val: Value = resp
+            .json()
+            .await
+            .map_err(|e| format!("Invalid LLM JSON response: {e}"))?;
+        if !status.is_success() {
+            return Err(format!("LLM API error ({status}): {val}"));
+        }
+
+        let msg = val
+            .pointer("/choices/0/message")
+            .cloned()
+            .ok_or_else(|| format!("Unexpected OpenAI response shape: {val}"))?;
+
+        if let Some(calls) = msg.get("tool_calls").and_then(|c| c.as_array()) {
+            if !calls.is_empty() {
+                messages.push(msg.clone());
+                for call in calls {
+                    let call_id = call.get("id").and_then(|v| v.as_str()).unwrap_or("call_1");
+                    let fn_name = call
+                        .pointer("/function/name")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    let raw_args = call
+                        .pointer("/function/arguments")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("{}");
+                    let args_val: Value =
+                        serde_json::from_str(raw_args).unwrap_or_else(|_| json!({}));
+                    if let Some(app_h) = app {
+                        let _ = app_h.emit(
+                            "pulse://llm-engine-phase",
+                            json!({
+                                "request_id": req_id_str,
+                                "phase": "running_tool",
+                                "detail": format!("{} executing `{fn_name}`...", provider_name.to_uppercase()),
+                                "active_tool": fn_name,
+                                "round": round + 1,
+                                "max_rounds": 10
+                            }),
+                        );
+                    }
+                    let trace = invoke_dispatched_tool(db, mcp, tools, fn_name, args_val).await;
+                    if let Some(app_h) = app {
+                        emit_live_tool_events(app_h, req_id_str, &trace);
+                    }
+                    let result_str = serde_json::to_string(&trace.result).unwrap_or_default();
+                    traces.push(trace);
+                    messages.push(json!({
+                        "role": "tool",
+                        "tool_call_id": call_id,
+                        "content": result_str
+                    }));
+                }
+                continue;
+            }
+        }
+
+        let text = msg
+            .get("content")
+            .and_then(|c| c.as_str())
+            .unwrap_or("Done.")
+            .to_string();
+        return Ok(AiChatMessage {
+            role: "assistant".to_string(),
+            content: text,
+            tool_calls: if traces.is_empty() { None } else { Some(traces) },
+            timestamp: Utc::now().to_rfc3339(),
+        });
+    }
+
+    Ok(AiChatMessage {
+        role: "assistant".to_string(),
+        content: "Completed tool execution steps.".to_string(),
+        tool_calls: if traces.is_empty() { None } else { Some(traces) },
+        timestamp: Utc::now().to_rfc3339(),
+    })
+}
+
+fn emit_live_tool_events(app_h: &AppHandle, req_id_str: &str, trace: &AiToolCallTrace) {
+    if let Some(ui_act) = trace.result.get("ui_action") {
+        let _ = app_h.emit("pulse://ai-ui-action", ui_act.clone());
+    }
+    if let Some(cop_ui) = trace.result.get("copilot_ui") {
+        let _ = app_h.emit("pulse:copilot_ui", cop_ui.clone());
+    }
+    let _ = app_h.emit(
+        "pulse://llm-stream-tool",
+        json!({ "request_id": req_id_str, "trace": trace }),
+    );
+    let _ = app_h.emit("pulse://external-data-mutated", ());
+    let _ = app_h.emit("pulse://storyboard-updated", ());
+    let _ = app_h.emit("pulse://automations-changed", ());
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_gemini_loop(
+    app: Option<&AppHandle>,
+    request_id: Option<&str>,
+    db: &Database,
+    mcp: &McpManager,
+    api_key: &str,
+    model: &str,
+    system_prompt: &str,
+    history: &[AiChatMessage],
+    tools: &[DispatchTool],
+) -> Result<AiChatMessage, String> {
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(120))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let url = format!(
+        "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
+    );
+
+    let mut contents: Vec<Value> = history
+        .iter()
+        .filter(|m| m.role == "user" || m.role == "assistant")
+        .map(|m| {
+            json!({
+                "role": if m.role == "assistant" { "model" } else { "user" },
+                "parts": [{ "text": m.content }]
+            })
+        })
+        .collect();
+
+    let fn_decls: Vec<Value> = tools
+        .iter()
+        .map(|t| {
+            json!({
+                "name": t.exposed_name,
+                "description": t.description,
+                "parameters": sanitize_gemini_schema(&t.schema)
+            })
+        })
+        .collect();
+
+    let mut traces: Vec<AiToolCallTrace> = Vec::new();
+    let req_id_str = request_id.unwrap_or("gemini");
+
+    for round in 0..10 {
+        let mut body = json!({
+            "systemInstruction": { "parts": [{ "text": system_prompt }] },
+            "contents": contents
+        });
+        if !fn_decls.is_empty() {
+            body["tools"] = json!([{ "functionDeclarations": fn_decls }]);
+        }
+
+        let resp = client
+            .post(&url)
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| format!("Gemini request failed: {e}"))?;
+        let status = resp.status();
+        let val: Value = resp.json().await.map_err(|e| e.to_string())?;
+        if !status.is_success() {
+            return Err(format!("Gemini API error ({status}): {val}"));
+        }
+
+        let candidate_content = val
+            .pointer("/candidates/0/content")
+            .cloned()
+            .ok_or_else(|| format!("Unexpected Gemini response: {val}"))?;
+        let parts = candidate_content
+            .get("parts")
+            .and_then(|p| p.as_array())
+            .cloned()
+            .unwrap_or_default();
+
+        let fn_calls: Vec<&Value> = parts
+            .iter()
+            .filter(|p| p.get("functionCall").is_some())
+            .collect();
+
+        if !fn_calls.is_empty() {
+            contents.push(candidate_content.clone());
+            let mut response_parts = Vec::new();
+            for p in fn_calls {
+                let fc = &p["functionCall"];
+                let fn_name = fc.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                let fn_args = fc.get("args").cloned().unwrap_or_else(|| json!({}));
+                if let Some(app_h) = app {
+                    let _ = app_h.emit(
+                        "pulse://llm-engine-phase",
+                        json!({
+                            "request_id": req_id_str,
+                            "phase": "running_tool",
+                            "detail": format!("GEMINI executing `{fn_name}`..."),
+                            "active_tool": fn_name,
+                            "round": round + 1,
+                            "max_rounds": 10
+                        }),
+                    );
+                }
+                let trace = invoke_dispatched_tool(db, mcp, tools, fn_name, fn_args).await;
+                if let Some(app_h) = app {
+                    emit_live_tool_events(app_h, req_id_str, &trace);
+                }
+                let res_payload = trace.result.clone();
+                traces.push(trace);
+                response_parts.push(json!({
+                    "functionResponse": {
+                        "name": fn_name,
+                        "response": { "result": res_payload }
+                    }
+                }));
+            }
+            contents.push(json!({ "role": "user", "parts": response_parts }));
+            continue;
+        }
+
+        let text = parts
+            .iter()
+            .filter_map(|p| p.get("text").and_then(|t| t.as_str()))
+            .collect::<Vec<_>>()
+            .join("\n");
+        return Ok(AiChatMessage {
+            role: "assistant".to_string(),
+            content: if text.is_empty() { "Done.".to_string() } else { text },
+            tool_calls: if traces.is_empty() { None } else { Some(traces) },
+            timestamp: Utc::now().to_rfc3339(),
+        });
+    }
+
+    Ok(AiChatMessage {
+        role: "assistant".to_string(),
+        content: "Completed MCP tool actions.".to_string(),
+        tool_calls: if traces.is_empty() { None } else { Some(traces) },
+        timestamp: Utc::now().to_rfc3339(),
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_anthropic_loop(
+    app: Option<&AppHandle>,
+    request_id: Option<&str>,
+    db: &Database,
+    mcp: &McpManager,
+    api_key: &str,
+    model: &str,
+    system_prompt: &str,
+    history: &[AiChatMessage],
+    tools: &[DispatchTool],
+) -> Result<AiChatMessage, String> {
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(120))
+        .build()
+        .map_err(|e| e.to_string())?;
+
+    let mut messages: Vec<Value> = history
+        .iter()
+        .filter(|m| m.role == "user" || m.role == "assistant")
+        .map(|m| json!({ "role": m.role, "content": m.content }))
+        .collect();
+
+    let tool_specs: Vec<Value> = tools
+        .iter()
+        .map(|t| {
+            json!({
+                "name": t.exposed_name,
+                "description": t.description,
+                "input_schema": t.schema
+            })
+        })
+        .collect();
+
+    let mut traces: Vec<AiToolCallTrace> = Vec::new();
+    let req_id_str = request_id.unwrap_or("anthropic");
+
+    for round in 0..10 {
+        let mut body = json!({
+            "model": model,
+            "max_tokens": 4096,
+            "system": system_prompt,
+            "messages": messages
+        });
+        if !tool_specs.is_empty() {
+            body["tools"] = json!(tool_specs);
+        }
+
+        let resp = client
+            .post("https://api.anthropic.com/v1/messages")
+            .header("x-api-key", api_key)
+            .header("anthropic-version", "2023-06-01")
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| format!("Anthropic request failed: {e}"))?;
+        let status = resp.status();
+        let val: Value = resp.json().await.map_err(|e| e.to_string())?;
+        if !status.is_success() {
+            return Err(format!("Anthropic API error ({status}): {val}"));
+        }
+
+        let blocks = val
+            .get("content")
+            .and_then(|c| c.as_array())
+            .cloned()
+            .unwrap_or_default();
+        let tool_uses: Vec<&Value> = blocks
+            .iter()
+            .filter(|b| b.get("type").and_then(|t| t.as_str()) == Some("tool_use"))
+            .collect();
+
+        if !tool_uses.is_empty() {
+            messages.push(json!({ "role": "assistant", "content": blocks }));
+            let mut results = Vec::new();
+            for tu in tool_uses {
+                let id = tu.get("id").and_then(|v| v.as_str()).unwrap_or("tu_1");
+                let name = tu.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                let input = tu.get("input").cloned().unwrap_or_else(|| json!({}));
+                if let Some(app_h) = app {
+                    let _ = app_h.emit(
+                        "pulse://llm-engine-phase",
+                        json!({
+                            "request_id": req_id_str,
+                            "phase": "running_tool",
+                            "detail": format!("CLAUDE executing `{name}`..."),
+                            "active_tool": name,
+                            "round": round + 1,
+                            "max_rounds": 10
+                        }),
+                    );
+                }
+                let trace = invoke_dispatched_tool(db, mcp, tools, name, input).await;
+                if let Some(app_h) = app {
+                    emit_live_tool_events(app_h, req_id_str, &trace);
+                }
+                let res_str = serde_json::to_string(&trace.result).unwrap_or_default();
+                traces.push(trace);
+                results.push(json!({
+                    "type": "tool_result",
+                    "tool_use_id": id,
+                    "content": res_str
+                }));
+            }
+            messages.push(json!({ "role": "user", "content": results }));
+            continue;
+        }
+
+        let text = blocks
+            .iter()
+            .filter_map(|b| {
+                if b.get("type").and_then(|t| t.as_str()) == Some("text") {
+                    b.get("text").and_then(|t| t.as_str())
+                } else {
+                    None
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+
+        return Ok(AiChatMessage {
+            role: "assistant".to_string(),
+            content: if text.is_empty() { "Done.".to_string() } else { text },
+            tool_calls: if traces.is_empty() { None } else { Some(traces) },
+            timestamp: Utc::now().to_rfc3339(),
+        });
+    }
+
+    Ok(AiChatMessage {
+        role: "assistant".to_string(),
+        content: "Completed tool steps.".to_string(),
+        tool_calls: if traces.is_empty() { None } else { Some(traces) },
+        timestamp: Utc::now().to_rfc3339(),
+    })
+}
+
+fn sanitize_gemini_schema(schema: &Value) -> Value {
+    // Strip JSON schema keywords Gemini rejects (like $schema, additionalProperties)
+    match schema {
+        Value::Object(map) => {
+            let mut clean = serde_json::Map::new();
+            for (k, v) in map {
+                if matches!(k.as_str(), "$schema" | "additionalProperties" | "title" | "default") {
+                    continue;
+                }
+                clean.insert(k.clone(), sanitize_gemini_schema(v));
+            }
+            if !clean.contains_key("type") {
+                clean.insert("type".to_string(), json!("object"));
+            }
+            Value::Object(clean)
+        }
+        Value::Array(arr) => Value::Array(arr.iter().map(sanitize_gemini_schema).collect()),
+        other => other.clone(),
+    }
+}
+
+fn try_offline_command(db: &Database, prompt: &str) -> Option<AiChatMessage> {
+    let trimmed = prompt.trim();
+    if trimmed.eq_ignore_ascii_case("/plan") {
+        let tasks = db.list_tasks().ok()?;
+        let active: Vec<_> = tasks
+            .into_iter()
+            .filter(|t| t.status != "done" && t.status != "archived")
+            .collect();
+        let today_str = chrono::Local::now().format("%Y-%m-%d").to_string();
+        let overdue: Vec<_> = active
+            .iter()
+            .filter(|t| t.due_date.as_deref().map(|d| d < today_str.as_str()).unwrap_or(false))
+            .collect();
+        let today: Vec<_> = active.iter().filter(|t| t.horizon == "today").collect();
+
+        let mut out = String::from("### Pulse Local Execution Plan\n\n");
+        if !overdue.is_empty() {
+            out.push_str("**1. Clear Overdue First**\n");
+            for t in &overdue {
+                out.push_str(&format!("- `{}` — due {}\n", t.title, t.due_date.as_deref().unwrap_or("")));
+            }
+            out.push('\n');
+        }
+        out.push_str("**2. Today's Priority Stack**\n");
+        if today.is_empty() {
+            out.push_str("- No open tasks in Today. Pull 3 high-impact items from Inbox or This Week.\n");
+        } else {
+            for t in &today {
+                let block = match (&t.time_block_start, &t.time_block_end) {
+                    (Some(s), Some(e)) => format!(" ({s}–{e})"),
+                    _ => String::new(),
+                };
+                out.push_str(&format!("- [P{}] **{}**{}\n", 4 - t.priority.clamp(1, 3), t.title, block));
+            }
+        }
+        return Some(AiChatMessage {
+            role: "assistant".to_string(),
+            content: out,
+            tool_calls: Some(vec![AiToolCallTrace {
+                server_name: "Pulse Engine".to_string(),
+                tool_name: "pulse_list_tasks".to_string(),
+                arguments: json!({ "include_done": false }),
+                result: json!({ "overdue": overdue.len(), "today": today.len() }),
+                is_error: false,
+            }]),
+            timestamp: Utc::now().to_rfc3339(),
+        });
+    }
+
+    if trimmed.eq_ignore_ascii_case("/overdue") {
+        let today_str = chrono::Local::now().format("%Y-%m-%d").to_string();
+        let overdue: Vec<_> = db
+            .list_tasks()
+            .ok()?
+            .into_iter()
+            .filter(|t| {
+                t.status != "done"
+                    && t.status != "archived"
+                    && t.due_date.as_deref().map(|d| d < today_str.as_str()).unwrap_or(false)
+            })
+            .collect();
+        let content = if overdue.is_empty() {
+            "Zero overdue tasks. Your horizon is completely clear.".to_string()
+        } else {
+            let lines: Vec<String> = overdue
+                .iter()
+                .map(|t| format!("- **{}** (due `{}`)", t.title, t.due_date.as_deref().unwrap_or("?")))
+                .collect();
+            format!("### Overdue Tasks ({})\n\n{}", overdue.len(), lines.join("\n"))
+        };
+        return Some(AiChatMessage {
+            role: "assistant".to_string(),
+            content,
+            tool_calls: None,
+            timestamp: Utc::now().to_rfc3339(),
+        });
+    }
+
+    if trimmed.eq_ignore_ascii_case("/stats") {
+        let a = db.get_analytics().ok()?;
+        let content = format!(
+            "### Live Productivity Telemetry\n\n- **Completed Today:** {}\n- **Completed This Week:** {}\n- **Overdue:** {}\n- **Focus Logged Today:** {} min ({:.1} hrs)\n- **Focus Logged This Week:** {} min ({:.1} hrs)",
+            a.completed_today,
+            a.completed_this_week,
+            a.overdue_count,
+            a.focus_mins_today,
+            a.focus_mins_today as f64 / 60.0,
+            a.focus_mins_week,
+            a.focus_mins_week as f64 / 60.0
+        );
+        return Some(AiChatMessage {
+            role: "assistant".to_string(),
+            content,
+            tool_calls: Some(vec![AiToolCallTrace {
+                server_name: "Pulse Engine".to_string(),
+                tool_name: "pulse_get_analytics".to_string(),
+                arguments: json!({}),
+                result: serde_json::to_value(&a).unwrap_or(Value::Null),
+                is_error: false,
+            }]),
+            timestamp: Utc::now().to_rfc3339(),
+        });
+    }
+
+    if let Some(rest) = trimmed.strip_prefix("/add ") {
+        let res = execute_builtin_tool(db, "pulse_create_task", &json!({ "quick_capture": rest })).ok()?;
+        let title = res.get("title").and_then(|v| v.as_str()).unwrap_or(rest);
+        let horizon = res.get("horizon").and_then(|v| v.as_str()).unwrap_or("inbox");
+        return Some(AiChatMessage {
+            role: "assistant".to_string(),
+            content: format!("Captured **\"{title}\"** directly into **{horizon}**."),
+            tool_calls: Some(vec![AiToolCallTrace {
+                server_name: "Pulse Engine".to_string(),
+                tool_name: "pulse_create_task".to_string(),
+                arguments: json!({ "quick_capture": rest }),
+                result: res,
+                is_error: false,
+            }]),
+            timestamp: Utc::now().to_rfc3339(),
+        });
+    }
+
+    None
+}
+
+/// Dedicated Local GPU 9B Automation Runner (RTX 5060 8GB / Ornith-1.5 9B optimized).
+/// Talks exclusively to 127.0.0.1 llama-server — zero external network calls possible.
+/// Enforces tight 9B prompts, optional strict JSON Schema (GBNF), max 3–6 scoped tools,
+/// and Thinking OFF by default (toggleable).
+#[allow(clippy::too_many_arguments)]
+pub async fn run_local_gpu_automation_prompt(
+    db: &Database,
+    mcp: &McpManager,
+    llm: &LocalLlmManager,
+    prompt: &str,
+    system_override: Option<&str>,
+    strict_json: bool,
+    json_schema: Option<&Value>,
+    thinking_mode: bool,
+    max_tools: usize,
+    scoped_tools: &[String],
+    allow_external_mcp: bool,
+) -> Result<Value, String> {
+    let (endpoint, model) = llm
+        .active_endpoint_and_model()
+        .ok_or_else(|| "LOCAL_GPU_OFFLINE".to_string())?;
+    let llm_cfg = llm.get_config(db);
+
+    let capped_max_tools = max_tools.min(6);
+    let all_tools = if capped_max_tools > 0 {
+        collect_dispatch_tools(mcp, allow_external_mcp).await
+    } else {
+        Vec::new()
+    };
+
+    // Filter to scoped allowlist (if set) and strictly cap to max 3-6 tools for 9B KV efficiency
+    let filtered_tools: Vec<DispatchTool> = all_tools
+        .into_iter()
+        .filter(|t| {
+            if !allow_external_mcp && t.server_id.is_some() {
+                return false;
+            }
+            if !scoped_tools.is_empty() {
+                let qualified = match &t.server_id {
+                    Some(sid) => format!("{sid}::{}", t.raw_name),
+                    None => t.raw_name.clone(),
+                };
+                return scoped_tools
+                    .iter()
+                    .any(|s| s == &qualified || s == &t.raw_name);
+            }
+            // Default compact core toolset for 9B reliability
+            t.server_id.is_some()
+                || matches!(
+                    t.raw_name.as_str(),
+                    "pulse_list_tasks"
+                        | "pulse_create_task"
+                        | "pulse_create_note"
+                        | "pulse_create_content_draft"
+                        | "pulse_list_clipboard"
+                        | "pulse_get_analytics"
+                )
+        })
+        .take(capped_max_tools)
+        .collect();
+
+    let tool_specs: Vec<Value> = filtered_tools
+        .iter()
+        .map(|t| {
+            json!({
+                "type": "function",
+                "function": {
+                    "name": t.exposed_name,
+                    "description": t.description,
+                    "parameters": t.schema
+                }
+            })
+        })
+        .collect();
+
+    let mut sys = system_override
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| {
+            format!(
+                "You are Pulse's Local 9B GPU Automation Engine. Today is {}. Execute instructions directly, concisely, and deterministically.",
+                chrono::Local::now().format("%Y-%m-%d")
+            )
+        });
+    if strict_json || json_schema.is_some() {
+        sys.push_str(" Return ONLY valid JSON matching the requested schema with no markdown fences or extra commentary.");
+    }
+
+    let client = reqwest::Client::builder()
+        .connect_timeout(std::time::Duration::from_secs(10))
+        .timeout(std::time::Duration::from_secs(180))
+        .build()
+        .map_err(|e| e.to_string())?;
+
+    let mut messages: Vec<Value> = vec![
+        json!({ "role": "system", "content": sys }),
+        json!({ "role": "user", "content": prompt }),
+    ];
+    let mut traces: Vec<AiToolCallTrace> = Vec::new();
+    let mut final_content = String::new();
+
+    let mut parse_retries: u8 = 0;
+    for _round in 0..4 {
+        let mut body = json!({
+            "model": model,
+            "messages": messages,
+            "temperature": if strict_json || json_schema.is_some() { 0.15 } else { llm_cfg.temperature.min(0.6) },
+            "repeat_penalty": if parse_retries > 0 { 1.18 } else { 1.12 },
+            "repeat_last_n": 128,
+            "presence_penalty": if parse_retries > 0 { 0.70 } else { 0.45 },
+            "frequency_penalty": 0.15,
+            "dry_multiplier": if parse_retries > 0 { 1.0 } else { 0.8 },
+            "dry_base": 1.75,
+            "dry_allowed_length": 2,
+            "max_tokens": llm_cfg.max_tokens.min(1024),
+            "stream": false,
+            "cache_prompt": true,
+            "chat_template_kwargs": { "enable_thinking": thinking_mode }
+        });
+
+        if !tool_specs.is_empty() && traces.len() < 3 {
+            body["tools"] = Value::Array(tool_specs.clone());
+            body["tool_choice"] = json!("auto");
+        } else if let Some(schema) = json_schema.filter(|v| v.is_object()) {
+            body["response_format"] = json!({
+                "type": "json_schema",
+                "json_schema": {
+                    "name": "pulse_step_output",
+                    "strict": true,
+                    "schema": schema
+                }
+            });
+        } else if strict_json {
+            body["response_format"] = json!({ "type": "json_object" });
+        }
+
+        let resp = client
+            .post(&endpoint)
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| format!("Local GPU server unreachable: {e}"))?;
+        let status = resp.status();
+        let raw_body = resp.text().await.unwrap_or_default();
+        if !status.is_success() {
+            if is_tool_json_parse_error(&raw_body) && parse_retries < 2 {
+                parse_retries += 1;
+                messages.push(json!({
+                    "role": "user",
+                    "content": "[System Recovery] Previous tool JSON failed to parse. Retry with valid, concise JSON fields."
+                }));
+                continue;
+            }
+            return Err(sanitize_llm_error_message(status.as_u16(), &raw_body));
+        }
+        let data: Value = serde_json::from_str(&raw_body)
+            .map_err(|e| format!("Invalid Local GPU JSON response: {e}"))?;
+
+        let msg = &data["choices"][0]["message"];
+        let raw_content = msg["content"].as_str().unwrap_or("").to_string();
+        let cleaned = strip_think_tags(&raw_content);
+
+        if let Some(tcs) = msg["tool_calls"].as_array().filter(|a| !a.is_empty()) {
+            let mut validated_calls: Vec<(String, String, Value, String)> = Vec::new();
+            let mut bad_json_err: Option<String> = None;
+            for tc in tcs {
+                let tc_id = tc["id"].as_str().unwrap_or("call_local").to_string();
+                let fn_name = tc["function"]["name"].as_str().unwrap_or("").to_string();
+                let arg_raw = tc["function"]["arguments"].as_str().unwrap_or("{}");
+                match parse_tool_arguments_strict(arg_raw) {
+                    Ok(v) => {
+                        let clean_str =
+                            serde_json::to_string(&v).unwrap_or_else(|_| "{}".to_string());
+                        validated_calls.push((tc_id, fn_name, v, clean_str));
+                    }
+                    Err(e) => {
+                        bad_json_err = Some(format!("Tool `{fn_name}` JSON invalid: {e}"));
+                        break;
+                    }
+                }
+            }
+            if let Some(err_reason) = bad_json_err {
+                if parse_retries < 2 {
+                    parse_retries += 1;
+                    messages.push(json!({
+                        "role": "user",
+                        "content": format!("[System Recovery] {err_reason}. Retry with concise, valid JSON arguments.")
+                    }));
+                    continue;
+                }
+                return Err(sanitize_llm_error_message(500, &err_reason));
+            }
+            let calls_json: Vec<Value> = validated_calls
+                .iter()
+                .map(|(id, name, _, clean_args)| {
+                    json!({
+                        "id": id,
+                        "type": "function",
+                        "function": { "name": name, "arguments": clean_args }
+                    })
+                })
+                .collect();
+            messages.push(json!({
+                "role": "assistant",
+                "content": raw_content,
+                "tool_calls": calls_json
+            }));
+            for (tc_id, fn_name, args_val, _) in validated_calls {
+                let trace = invoke_dispatched_tool(db, mcp, &filtered_tools, &fn_name, args_val).await;
+                let result_text = compact_tool_result_for_llm(&trace.result, 1600);
+                traces.push(trace);
+                messages.push(json!({
+                    "role": "tool",
+                    "tool_call_id": tc_id,
+                    "content": result_text
+                }));
+            }
+            continue;
+        }
+
+        final_content = cleaned;
+        break;
+    }
+
+    let parsed_json = serde_json::from_str::<Value>(final_content.trim()).ok();
+    Ok(json!({
+        "content": final_content,
+        "parsed_json": parsed_json,
+        "model": model,
+        "lane": "local_gpu",
+        "thinking_mode": thinking_mode,
+        "tools_exposed": tool_specs.len(),
+        "tool_calls": traces,
+    }))
+}
+
+/// Dedicated External / Cloud LLM Automation Runner (Gemini / OpenAI / Anthropic).
+/// Executes strictly on the External/Cloud Network Lane with timeout & offline detection.
+pub async fn run_cloud_automation_prompt(
+    db: &Database,
+    mcp: &McpManager,
+    prompt: &str,
+    provider_override: Option<&str>,
+    model_override: Option<&str>,
+    enable_mcp_tools: bool,
+    timeout_secs: u64,
+) -> Result<Value, String> {
+    let settings = db.get_app_settings(false)?;
+    let provider = provider_override
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty() && *s != "auto")
+        .unwrap_or_else(|| {
+            if settings.ai_provider == "local" || settings.ai_provider == "ollama" {
+                "gemini"
+            } else {
+                settings.ai_provider.as_str()
+            }
+        });
+    let api_key = load_provider_api_key(provider).ok_or_else(|| {
+        format!(
+            "No Cloud API key stored for `{provider}`. Configure Gemini / Claude / OpenAI / OpenRouter / DeepSeek / Groq in Settings → AI & Cloud APIs."
+        )
+    })?;
+    let model = model_override
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| {
+            if !settings.ai_model.trim().is_empty() && provider == settings.ai_provider {
+                settings.ai_model.clone()
+            } else {
+                default_model_for(provider).to_string()
+            }
+        });
+
+    let dispatch_tools = collect_dispatch_tools(mcp, enable_mcp_tools).await;
+    let system_prompt = format!(
+        "You are Pulse Cloud AI executing a step inside a user automation workflow. Today is {}. Respond accurately and concisely.",
+        chrono::Local::now().format("%Y-%m-%d")
+    );
+    let history = vec![AiChatMessage {
+        role: "user".to_string(),
+        content: prompt.to_string(),
+        tool_calls: None,
+        timestamp: Utc::now().to_rfc3339(),
+    }];
+
+    let fut = async {
+        match provider {
+            "gemini" => {
+                run_gemini_loop(None, None, db, mcp, &api_key, &model, &system_prompt, &history, &dispatch_tools)
+                    .await
+            }
+            "anthropic" => {
+                run_anthropic_loop(None, None, db, mcp, &api_key, &model, &system_prompt, &history, &dispatch_tools)
+                    .await
+            }
+            _ => {
+                let endpoint = default_endpoint_for(provider, &settings.ai_endpoint);
+                run_openai_compat_loop(
+                    None,
+                    None,
+                    db,
+                    mcp,
+                    provider,
+                    &endpoint,
+                    &api_key,
+                    &model,
+                    &system_prompt,
+                    &history,
+                    &dispatch_tools,
+                )
+                .await
+            }
+        }
+    };
+
+    let msg = tokio::time::timeout(std::time::Duration::from_secs(timeout_secs.clamp(5, 180)), fut)
+        .await
+        .map_err(|_| format!("Cloud AI request timed out after {timeout_secs}s"))??;
+
+    let parsed_json = serde_json::from_str::<Value>(msg.content.trim()).ok();
+    Ok(json!({
+        "content": msg.content,
+        "parsed_json": parsed_json,
+        "provider": provider,
+        "model": model,
+        "lane": "external_cloud",
+        "tool_calls": msg.tool_calls.unwrap_or_default(),
+    }))
+}
+
+fn strip_think_tags(s: &str) -> String {
+    let mut out = s.to_string();
+    while let Some(start) = out.find("<think>") {
+        if let Some(end) = out[start..].find("</think>") {
+            out.replace_range(start..start + end + 8, "");
+        } else {
+            break;
+        }
+    }
+    out.trim().to_string()
+}
+
+/// Remove any raw `<tool_call>...</tool_call>` XML emitted when a local model tries to emit a tool call on a non-tool final summary turn.
+fn strip_stray_tool_call_tags(s: &str) -> String {
+    let mut out = s.to_string();
+    while let Some(start) = out.find("<tool_call>") {
+        if let Some(end) = out[start..].find("</tool_call>") {
+            out.replace_range(start..start + end + 12, "");
+        } else {
+            out.truncate(start);
+            break;
+        }
+    }
+    out.trim().to_string()
+}
+
+/// Recover tool calls if a local model emits `<tool_call>...</tool_call>` inside message text
+/// instead of structured OpenAI `delta.tool_calls` (supports both JSON and Qwen3/Ornith XML parameter syntax).
+fn extract_inline_tool_calls(content: &str) -> Vec<(String, String)> {
+    let mut found = Vec::new();
+    let mut rest = content;
+    while let Some(start) = rest.find("<tool_call>") {
+        let after_open = &rest[start + 11..];
+        let Some(end) = after_open.find("</tool_call>") else {
+            break;
+        };
+        let inner = after_open[..end].trim();
+        rest = &after_open[end + 12..];
+
+        // Format 1: JSON {"name": "pulse_create_task", "arguments": {...}}
+        if let Ok(v) = serde_json::from_str::<Value>(inner) {
+            if let Some(name) = v.get("name").and_then(|n| n.as_str()) {
+                let args = v
+                    .get("arguments")
+                    .or_else(|| v.get("parameters"))
+                    .cloned()
+                    .unwrap_or_else(|| json!({}));
+                let args_str = match args {
+                    Value::String(s) => s,
+                    other => serde_json::to_string(&other).unwrap_or_else(|_| "{}".to_string()),
+                };
+                found.push((name.trim().to_string(), args_str));
+                continue;
+            }
+        }
+
+        // Format 2: Qwen3/Ornith XML <function=NAME><parameter=KEY>VAL</parameter></function>
+        if let Some(fn_pos) = inner.find("<function=") {
+            let after_fn = &inner[fn_pos + 10..];
+            if let Some(gt) = after_fn.find('>') {
+                let fn_name = after_fn[..gt].trim().to_string();
+                let mut params_body = &after_fn[gt + 1..];
+                let mut map = serde_json::Map::new();
+                while let Some(p_pos) = params_body.find("<parameter=") {
+                    let after_p = &params_body[p_pos + 11..];
+                    let Some(p_gt) = after_p.find('>') else { break };
+                    let key = after_p[..p_gt].trim().to_string();
+                    let val_start = &after_p[p_gt + 1..];
+                    let Some(p_end) = val_start.find("</parameter>") else { break };
+                    let raw_val = val_start[..p_end].trim();
+                    let parsed_val = serde_json::from_str::<Value>(raw_val)
+                        .unwrap_or_else(|_| Value::String(raw_val.to_string()));
+                    map.insert(key, parsed_val);
+                    params_body = &val_start[p_end + 12..];
+                }
+                if !fn_name.is_empty() {
+                    found.push((
+                        fn_name,
+                        serde_json::to_string(&Value::Object(map)).unwrap_or_else(|_| "{}".to_string()),
+                    ));
+                }
+            }
+        }
+    }
+    found
+}
+
+/// Returns true when the user's latest prompt explicitly asks Pulse to create, schedule, update,
+/// move, complete, delete, or trigger something in the workspace (prevents silent hallucinated "Done!").
+fn prompt_requires_mutation_tool(lower_prompt: &str) -> bool {
+    let p = lower_prompt.trim();
+    if p.len() < 6 {
+        return false;
+    }
+    // Pure read/question queries should NOT force a mutation tool
+    if (p.starts_with("what ") || p.starts_with("show ") || p.starts_with("list ") || p.starts_with("who ") || p.starts_with("why ") || p.starts_with("how "))
+        && !contains_any(p, &["make ", "create ", "add ", "set ", "schedule ", "delete ", "remove ", "move ", "reschedule ", "remind me"])
+    {
+        return false;
+    }
+    let has_verb = contains_any(
+        p,
+        &[
+            "make ",
+            "create ",
+            "add ",
+            "set a ",
+            "set an ",
+            "remind me",
+            "schedule ",
+            "plan ",
+            "book ",
+            "move ",
+            "reschedule ",
+            "shift ",
+            "postpone ",
+            "change ",
+            "update ",
+            "edit ",
+            "rename ",
+            "delete ",
+            "remove ",
+            "clear ",
+            "wipe ",
+            "clean ",
+            "empty ",
+            "purge ",
+            "archive ",
+            "complete ",
+            "mark ",
+            "finish ",
+            "check off",
+            "draft ",
+            "write a note",
+            "save a note",
+            "generate ",
+            "build ",
+            "start a ",
+            "start focus",
+            "turn on focus",
+            "enable focus",
+            "run ",
+            "trigger ",
+            "execute ",
+            "open ",
+            "switch to ",
+        ],
+    );
+    let has_target = contains_any(
+        p,
+        &[
+            "reminder",
+            "task",
+            "todo",
+            "to-do",
+            "schedule",
+            "calendar",
+            "appointment",
+            "meeting",
+            "event",
+            "note",
+            "scratchpad",
+            "goal",
+            "okr",
+            "draft",
+            "caption",
+            "post",
+            "account",
+            "profile",
+            "social",
+            "tiktok",
+            "instagram",
+            "storyboard",
+            "scene",
+            "automation",
+            "workflow",
+            "focus",
+            "pomodoro",
+            "shield",
+            "this week",
+            "this month",
+            "inbox",
+            "backlog",
+            "overdue",
+            "all of my",
+            "tomorrow",
+            "today",
+            "monday",
+            "tuesday",
+            "wednesday",
+            "thursday",
+            "friday",
+            "saturday",
+            "sunday",
+            "january",
+            "february",
+            "march",
+            "april",
+            "may",
+            "june",
+            "july",
+            "august",
+            "september",
+            "october",
+            "november",
+            "december",
+            "pm",
+            "am",
+        ],
+    );
+    has_verb && has_target
+}
+
+fn looks_like_unexecuted_intent(content: &str) -> bool {
+    let lower = content.trim().to_ascii_lowercase();
+    if lower.is_empty() {
+        return false;
+    }
+    contains_any(
+        &lower,
+        &[
+            "let me pull",
+            "let me check",
+            "let me fetch",
+            "let me grab",
+            "let me delete",
+            "let me clear",
+            "let me remove",
+            "let me update",
+            "let me list",
+            "let me inspect",
+            "first let me",
+            "before acting",
+            "full list is compacted",
+            "list is compacted",
+            "i'll pull each",
+            "i will pull each",
+            "i'll check the",
+            "i will now delete",
+            "i'll now delete",
+            "i will now clear",
+            "i'll now clear",
+        ],
+    )
+}
+
+fn is_mutating_pulse_tool(tool_name: &str, args: &Value) -> bool {
+    if tool_name == "execute_pulse_tool" {
+        let a = args
+            .get("action")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        return !matches!(a.as_str(), "list" | "get" | "read" | "show" | "search" | "stats");
+    }
+    !matches!(
+        tool_name,
+        "inspect_pulse"
+            | "pulse_list_tasks"
+            | "pulse_list_goals"
+            | "pulse_list_notes"
+            | "pulse_list_storyboards"
+            | "pulse_list_drafts"
+            | "pulse_list_clipboard"
+            | "pulse_list_automations"
+            | "pulse_get_analytics"
+            | "pulse_search"
+    )
+}
+
+fn parse_tool_arguments_strict(raw: &str) -> Result<Value, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(json!({}));
+    }
+    if let Ok(v) = serde_json::from_str::<Value>(trimmed) {
+        return Ok(v);
+    }
+    // Strip accidental markdown ```json fences if a local model wrapped tool arguments
+    let unfenced = trimmed
+        .strip_prefix("```json")
+        .or_else(|| trimmed.strip_prefix("```"))
+        .map(|s| s.trim())
+        .and_then(|s| s.strip_suffix("```"))
+        .map(|s| s.trim());
+    if let Some(clean) = unfenced {
+        if let Ok(v) = serde_json::from_str::<Value>(clean) {
+            return Ok(v);
+        }
+    }
+    Err(format!(
+        "malformed JSON ({} chars): {}",
+        trimmed.len(),
+        trimmed.chars().take(120).collect::<String>()
+    ))
+}
+
+fn is_tool_json_parse_error(err_body: &str) -> bool {
+    let lower = err_body.to_ascii_lowercase();
+    lower.contains("failed to parse tool call arguments")
+        || lower.contains("json.exception.parse_error")
+        || lower.contains("missing closing quote")
+        || lower.contains("unexpected end of input")
+}
+
+fn is_context_overflow_error(err_body: &str) -> bool {
+    let lower = err_body.to_ascii_lowercase();
+    lower.contains("exceed_context_size_error")
+        || lower.contains("exceeds the available context size")
+        || lower.contains("context length exceeded")
+}
+
+fn sanitize_llm_error_message(status_code: u16, raw: &str) -> String {
+    if is_context_overflow_error(raw) {
+        return "Prompt exceeded the active GPU context window even after auto-compaction. Click **+ New Chat** or increase **Context Window** in **Settings → AI & Cloud APIs → Local Engine**.".to_string();
+    }
+    if is_tool_json_parse_error(raw) {
+        return "Local model generated truncated/repeated JSON during a tool call (even after auto-retry). Try asking for fewer items at once or switch to **Deep Think** mode.".to_string();
+    }
+    let compact: String = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    let clipped: String = compact.chars().take(360).collect();
+    if compact.len() > 360 {
+        format!("Local LLM error (HTTP {status_code}): {clipped}...")
+    } else {
+        format!("Local LLM error (HTTP {status_code}): {clipped}")
+    }
+}
+
+/// Compress tool descriptions/schemas sent to local 9B models (saves ~800-1200 KV tokens per turn).
+fn compress_tool_for_local_9b(t: &DispatchTool) -> Value {
+    let desc: String = t.description.chars().take(125).collect();
+    let mut schema = t.schema.clone();
+    if let Some(props) = schema.get_mut("properties").and_then(|v| v.as_object_mut()) {
+        for (_k, v) in props.iter_mut() {
+            if let Some(obj) = v.as_object_mut() {
+                if let Some(d) = obj.get("description").and_then(|x| x.as_str()) {
+                    if d.len() > 78 {
+                        let short: String = d.chars().take(75).collect();
+                        obj.insert("description".to_string(), json!(format!("{short}...")));
+                    }
+                }
+            }
+        }
+    }
+    json!({
+        "type": "function",
+        "function": {
+            "name": t.exposed_name,
+            "description": desc,
+            "parameters": schema
+        }
+    })
+}
+
+/// Strip noisy/bloated fields from any tool output before appending `role: "tool"` into 9B context.
+/// The full uncompacted result is still emitted to the frontend for rich Action Cards!
+fn compact_tool_result_for_llm(value: &Value, max_chars: usize) -> String {
+    fn prune(v: &Value, depth: usize) -> Value {
+        if depth > 4 {
+            return json!("...");
+        }
+        match v {
+            Value::Null | Value::Bool(_) | Value::Number(_) => v.clone(),
+            Value::String(s) => {
+                if s.starts_with("data:image/") || s.starts_with("data:video/") {
+                    return json!("[binary media omitted]");
+                }
+                if s.chars().count() > 220 {
+                    let cut: String = s.chars().take(215).collect();
+                    json!(format!("{cut}..."))
+                } else {
+                    Value::String(s.clone())
+                }
+            }
+            Value::Array(arr) => {
+                let cap = if depth <= 1 { 32 } else { 12 };
+                let mut out: Vec<Value> = arr.iter().take(cap).map(|x| prune(x, depth + 1)).collect();
+                if arr.len() > cap {
+                    out.push(json!(format!("... (+{} more items)", arr.len() - cap)));
+                }
+                Value::Array(out)
+            }
+            Value::Object(map) => {
+                const DROP_KEYS: &[&str] = &[
+                    "annotations_json",
+                    "thumb_url",
+                    "media_url",
+                    "thumb_path",
+                    "file_path",
+                    "asset_hash",
+                    "data_url",
+                    "action_card",
+                    "ui_action",
+                    "copilot_ui",
+                    "resolved_input",
+                    "created_at",
+                    "updated_at",
+                    "x",
+                    "y",
+                    "width",
+                    "height",
+                    "z_index",
+                ];
+                let mut out = serde_json::Map::new();
+                for (k, val) in map {
+                    if DROP_KEYS.contains(&k.as_str()) {
+                        continue;
+                    }
+                    out.insert(k.clone(), prune(val, depth + 1));
+                }
+                Value::Object(out)
+            }
+        }
+    }
+
+    let pruned = prune(value, 0);
+    let s = serde_json::to_string(&pruned).unwrap_or_else(|_| "{}".to_string());
+    if s.chars().count() <= max_chars {
+        s
+    } else {
+        let cut: String = s.chars().take(max_chars.saturating_sub(32)).collect();
+        format!(r#"{{"truncated_summary":{}}}"#, serde_json::to_string(&cut).unwrap_or_else(|_| "\"...\"".into()))
+    }
+}
+
+/// Active Context Budget Governor: conservatively estimates token count (`chars / 3.0`) and trims
+/// older tool outputs & oldest prior-conversation turns WITHOUT EVER erasing the active user prompt!
+fn enforce_context_budget(
+    messages: &mut Vec<Value>,
+    max_prompt_tokens: usize,
+    tools_json_chars: usize,
+) -> usize {
+    let estimate = |msgs: &[Value]| -> usize {
+        let msg_chars: usize = msgs
+            .iter()
+            .map(|m| serde_json::to_string(m).map(|s| s.len()).unwrap_or(0) + 16)
+            .sum();
+        (msg_chars + tools_json_chars) / 3 + 64
+    };
+
+    if estimate(messages) <= max_prompt_tokens {
+        return estimate(messages);
+    }
+
+    let is_real_user_prompt = |m: &Value| -> bool {
+        if m.get("role").and_then(|r| r.as_str()) != Some("user") {
+            return false;
+        }
+        let c = m.get("content").and_then(|v| v.as_str()).unwrap_or("");
+        !c.starts_with("[System")
+    };
+
+    // Pin the user's active request so multi-round tool loops NEVER forget what the user asked!
+    let mut active_user_idx = messages
+        .iter()
+        .rposition(is_real_user_prompt)
+        .unwrap_or(1.min(messages.len().saturating_sub(1)));
+
+    // Pass 1: Compact older `role: "tool"` messages first (keep latest 4 messages intact)
+    let len = messages.len();
+    for m in messages.iter_mut().take(len.saturating_sub(4)) {
+        if m.get("role").and_then(|r| r.as_str()) == Some("tool") {
+            if let Some(c) = m.get("content").and_then(|v| v.as_str()) {
+                if c.len() > 700 {
+                    let cut: String = c.chars().take(660).collect();
+                    m["content"] = json!(format!("{cut}... [compacted]"));
+                }
+            }
+        }
+    }
+    if estimate(messages) <= max_prompt_tokens {
+        return estimate(messages);
+    }
+
+    // Pass 2: Drop ONLY prior-conversation messages BEFORE `active_user_idx` (NEVER delete `active_user_idx`!)
+    while active_user_idx > 1 && estimate(messages) > max_prompt_tokens {
+        messages.remove(1);
+        active_user_idx -= 1;
+    }
+    if estimate(messages) <= max_prompt_tokens {
+        return estimate(messages);
+    }
+
+    // Pass 3: Trim long `role: "tool"` outputs (still NEVER touching the active user prompt!)
+    for (idx, m) in messages.iter_mut().enumerate().skip(1) {
+        if idx == active_user_idx {
+            continue;
+        }
+        if m.get("role").and_then(|r| r.as_str()) == Some("tool") {
+            if let Some(c) = m.get("content").and_then(|v| v.as_str()) {
+                if c.len() > 900 {
+                    let cut: String = c.chars().take(860).collect();
+                    m["content"] = json!(format!("{cut}... [compacted]"));
+                }
+            }
+        }
+    }
+    if estimate(messages) <= max_prompt_tokens {
+        return estimate(messages);
+    }
+
+    // Pass 4: Drop oldest intermediate assistant/tool pair AFTER `active_user_idx` while keeping latest 2 messages
+    while messages.len() > active_user_idx + 3 && estimate(messages) > max_prompt_tokens {
+        messages.remove(active_user_idx + 1);
+    }
+
+    // Pass 5: As last resort, clip system[0] tail (memories/timeline) to fit cleanly
+    if estimate(messages) > max_prompt_tokens {
+        if let Some(sys) = messages.first_mut() {
+            if let Some(c) = sys.get("content").and_then(|v| v.as_str()) {
+                let target_chars = max_prompt_tokens.saturating_mul(2).max(1200);
+                if c.len() > target_chars {
+                    let cut: String = c.chars().take(target_chars).collect();
+                    sys["content"] = json!(cut);
+                }
+            }
+        }
+    }
+
+    estimate(messages)
+}
+
+/// Zero-Round-Trip Intent Pre-Hydration: automatically attaches a compact live digest
+/// on Round 0 for Tasks and/or Automations so 9B executes in 1 GPU pass without inspect_pulse loops!
+fn build_auto_context_digest(db: &Database, lower_prompt: &str) -> Option<String> {
+    let mut blocks: Vec<String> = Vec::new();
+
+    if contains_any(
+        lower_prompt,
+        &[
+            "task",
+            "tasks",
+            "todo",
+            "to-do",
+            "reminder",
+            "today",
+            "this week",
+            "this month",
+            "inbox",
+            "overdue",
+            "clear",
+            "delete",
+            "complete",
+            "schedule",
+        ],
+    ) {
+        if let Ok(all_tasks) = db.list_tasks() {
+            let today = chrono::Local::now().date_naive();
+            let counts = crate::mcp::server::summarize_task_horizon_counts(&all_tasks, today);
+            let open: Vec<_> = all_tasks
+                .iter()
+                .filter(|t| t.status != "done" && t.status != "archived")
+                .collect();
+            let lines: Vec<String> = open
+                .iter()
+                .take(30)
+                .map(|t| {
+                    let d = t
+                        .scheduled_date
+                        .as_deref()
+                        .or(t.due_date.as_deref())
+                        .unwrap_or("unscheduled");
+                    format!(
+                        "- [id:{}|{}|{}|P{}] {}",
+                        t.id,
+                        t.horizon,
+                        d,
+                        t.priority,
+                        t.title.chars().take(58).collect::<String>()
+                    )
+                })
+                .collect();
+            blocks.push(format!(
+                "[Auto-Loaded Live Open Tasks ({} total · inbox:{}, today:{}, week:{}, month:{}, overdue:{}) — DO NOT call inspect_pulse; use `pulse_bulk_tasks` to delete/complete/move multiple tasks across horizons in ONE call!]\n{}",
+                open.len(),
+                counts["inbox"],
+                counts["today"],
+                counts["week"],
+                counts["month"],
+                counts["overdue"],
+                if lines.is_empty() {
+                    "(no open tasks)".to_string()
+                } else {
+                    lines.join("\n")
+                }
+            ));
+        }
+    }
+
+    if contains_any(lower_prompt, &["storyboard", "board", "scene", "scenes"]) {
+        if let Ok(boards) = db.list_storyboards() {
+            let lines: Vec<String> = boards
+                .iter()
+                .take(10)
+                .enumerate()
+                .map(|(i, b)| {
+                    let cards = db.list_storyboard_cards(&b.id).unwrap_or_default();
+                    format!(
+                        "- {} [board_id:{}|{}|{} cards|{:.0}s]{}",
+                        b.name,
+                        b.id,
+                        b.aspect_ratio,
+                        cards.len(),
+                        b.total_duration_secs,
+                        if i == 0 { " (default/most recent)" } else { "" }
+                    )
+                })
+                .collect();
+            blocks.push(format!(
+                "[Auto-Loaded Live Storyboards ({} total) — Use `pulse_delete_storyboard` with `board_id` (or `\"current\"`) to delete a storyboard directly in 1 call!]\n{}",
+                boards.len(),
+                if lines.is_empty() {
+                    "(no storyboards)".to_string()
+                } else {
+                    lines.join("\n")
+                }
+            ));
+        }
+    }
+
+    if contains_any(lower_prompt, &["automation", "automations", "workflow", "workflows"]) {
+        if let Ok(autos) = db.list_automations() {
+            if !autos.is_empty() {
+                let lines: Vec<String> = autos
+                    .into_iter()
+                    .take(8)
+                    .map(|a| {
+                        let trig = a
+                            .trigger
+                            .get("type")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("manual");
+                        let trig_extra = a
+                            .trigger
+                            .get("cron")
+                            .or_else(|| a.trigger.get("event"))
+                            .or_else(|| a.trigger.get("pattern"))
+                            .and_then(|v| v.as_str())
+                            .map(|s| format!(":{s}"))
+                            .unwrap_or_default();
+                        let steps: Vec<String> = a
+                            .nodes
+                            .iter()
+                            .enumerate()
+                            .map(|(i, n)| {
+                                format!(
+                                    "{}.[{}]{}({})",
+                                    i + 1,
+                                    crate::automations::classify_node_lane(&n.node_type),
+                                    n.label,
+                                    n.node_type
+                                )
+                            })
+                            .collect();
+                        format!(
+                            "- {} [id:{}|{}|{}{}{}] -> {}",
+                            a.name,
+                            a.id,
+                            if a.enabled { "ON" } else { "OFF" },
+                            trig,
+                            trig_extra,
+                            if a.strict_local { "|STRICT_LOCAL" } else { "" },
+                            if steps.is_empty() {
+                                "no steps".to_string()
+                            } else {
+                                steps.join(" -> ")
+                            }
+                        )
+                    })
+                    .collect();
+                blocks.push(format!(
+                    "[Auto-Loaded Live Automations Detail ({} workflows — answer directly without redundant inspect_pulse calls)]\n{}",
+                    lines.len(),
+                    lines.join("\n")
+                ));
+            }
+        }
+    }
+
+    if blocks.is_empty() {
+        None
+    } else {
+        Some(blocks.join("\n\n"))
+    }
+}
+
+/// Precision `@Context` Pin Injector: when user writes or clicks `@tasks`, `@storyboard`, `@drafts`,
+/// `@clipboard`, `@automations`, `@notes`, or `@goals`, attach a tight live snapshot on Round 0.
+fn build_at_context_pins(db: &Database, lower_prompt: &str) -> Option<String> {
+    if !lower_prompt.contains('@') {
+        return None;
+    }
+    let mut parts: Vec<String> = Vec::new();
+
+    if lower_prompt.contains("@tasks") || lower_prompt.contains("@today") {
+        if let Ok(tasks) = db.list_tasks() {
+            let lines: Vec<String> = tasks
+                .into_iter()
+                .filter(|t| t.status != "done")
+                .take(10)
+                .map(|t| {
+                    format!(
+                        "- [{}|P{}|{}] {}",
+                        t.horizon,
+                        t.priority,
+                        t.scheduled_date.as_deref().unwrap_or("unscheduled"),
+                        t.title.chars().take(65).collect::<String>()
+                    )
+                })
+                .collect();
+            parts.push(format!(
+                "[Pinned @Tasks ({})]\n{}",
+                lines.len(),
+                if lines.is_empty() { "(none open)".to_string() } else { lines.join("\n") }
+            ));
+        }
+    }
+    if lower_prompt.contains("@storyboard") || lower_prompt.contains("@board") {
+        if let Ok(boards) = db.list_storyboards() {
+            if let Some(b) = boards.first() {
+                let cards = db.list_storyboard_cards(&b.id).unwrap_or_default();
+                let card_lines: Vec<String> = cards
+                    .iter()
+                    .take(8)
+                    .enumerate()
+                    .map(|(i, c)| format!("  {}. [id:{}|{}|{}s] {}", i + 1, c.id, c.card_type, c.duration_secs, c.title))
+                    .collect();
+                parts.push(format!(
+                    "[Pinned @Storyboard: {} ({}, {} cards)]\n{}",
+                    b.name,
+                    b.aspect_ratio,
+                    cards.len(),
+                    card_lines.join("\n")
+                ));
+            }
+        }
+    }
+    if lower_prompt.contains("@drafts") || lower_prompt.contains("@captions") {
+        if let Ok(drafts) = db.list_content_drafts() {
+            let lines: Vec<String> = drafts
+                .into_iter()
+                .take(6)
+                .map(|d| {
+                    format!(
+                        "- [{}|{}] {}: {}",
+                        d.platform,
+                        d.status,
+                        d.title,
+                        d.hook.chars().take(70).collect::<String>()
+                    )
+                })
+                .collect();
+            parts.push(format!(
+                "[Pinned @CaptionVault ({})]\n{}",
+                lines.len(),
+                if lines.is_empty() { "(no drafts yet)".to_string() } else { lines.join("\n") }
+            ));
+        }
+    }
+    if lower_prompt.contains("@clipboard") {
+        if let Ok(clips) = db.list_clipboard_items(6) {
+            let lines: Vec<String> = clips
+                .into_iter()
+                .map(|c| {
+                    format!(
+                        "- [{}] {}",
+                        c.kind,
+                        c.content.replace('\n', " ").chars().take(90).collect::<String>()
+                    )
+                })
+                .collect();
+            parts.push(format!("[Pinned @Clipboard (latest 6)]\n{}", lines.join("\n")));
+        }
+    }
+    if lower_prompt.contains("@automations") || lower_prompt.contains("@flows") {
+        if let Ok(autos) = db.list_automations() {
+            let lines: Vec<String> = autos
+                .into_iter()
+                .take(8)
+                .map(|a| {
+                    format!(
+                        "- [id:{}|{}|{}] {} ({} steps)",
+                        a.id,
+                        if a.enabled { "ON" } else { "OFF" },
+                        if a.strict_local { "LOCAL" } else { "HYBRID" },
+                        a.name,
+                        a.nodes.len()
+                    )
+                })
+                .collect();
+            parts.push(format!("[Pinned @Automations ({})]\n{}", lines.len(), lines.join("\n")));
+        }
+    }
+    if lower_prompt.contains("@goals") {
+        if let Ok(goals) = db.list_goals() {
+            let lines: Vec<String> = goals
+                .into_iter()
+                .take(6)
+                .map(|g| format!("- [{}|{:.0}%] {}", g.horizon, g.progress_pct, g.title))
+                .collect();
+            parts.push(format!("[Pinned @Goals]\n{}", lines.join("\n")));
+        }
+    }
+    if lower_prompt.contains("@notes") {
+        if let Ok(notes) = db.list_notes() {
+            let lines: Vec<String> = notes
+                .into_iter()
+                .take(5)
+                .map(|n| {
+                    format!(
+                        "- {}: {}",
+                        n.title,
+                        n.content_md.replace('\n', " ").chars().take(80).collect::<String>()
+                    )
+                })
+                .collect();
+            parts.push(format!("[Pinned @Notes]\n{}", lines.join("\n")));
+        }
+    }
+
+    if parts.is_empty() {
+        None
+    } else {
+        let joined = parts.join("\n");
+        let clipped: String = joined.chars().take(1800).collect();
+        Some(clipped)
+    }
+}
+
+fn strip_think_blocks_completely(raw: &str) -> String {
+    let mut s = raw.to_string();
+    loop {
+        let lower = s.to_ascii_lowercase();
+        let Some(start) = lower.find("<think>") else {
+            break;
+        };
+        if let Some(rel_end) = lower[start..].find("</think>") {
+            let end = start + rel_end + "</think>".len();
+            s.replace_range(start..end, "");
+        } else {
+            // Unclosed <think> block (truncated before </think>) -> strip remainder
+            s.truncate(start);
+            break;
+        }
+    }
+    s.trim().to_string()
+}
+
+fn extract_think_inner(raw: &str) -> String {
+    let lower = raw.to_ascii_lowercase();
+    let Some(start) = lower.find("<think>") else {
+        return String::new();
+    };
+    let inner_start = start + "<think>".len();
+    if let Some(rel_end) = lower[inner_start..].find("</think>") {
+        raw[inner_start..inner_start + rel_end].trim().to_string()
+    } else {
+        raw[inner_start..].trim().to_string()
+    }
+}
+
+fn is_casual_chat_prompt(prompt: &str) -> bool {
+    let trimmed = prompt.trim().to_ascii_lowercase();
+    if trimmed.is_empty() || trimmed.len() > 48 || trimmed.contains('@') {
+        return false;
+    }
+    let cleaned: String = trimmed
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c.is_whitespace() { c } else { ' ' })
+        .collect();
+    let norm = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+    matches!(
+        norm.as_str(),
+        "hi" | "hey"
+            | "hello"
+            | "yo"
+            | "sup"
+            | "hiya"
+            | "heya"
+            | "good morning"
+            | "good afternoon"
+            | "good evening"
+            | "how are you"
+            | "how are you doing"
+            | "whats up"
+            | "what s up"
+            | "thanks"
+            | "thank you"
+            | "thanks so much"
+            | "thx"
+            | "ty"
+            | "ok"
+            | "okay"
+            | "cool"
+            | "nice"
+            | "great"
+            | "awesome"
+            | "test"
+            | "ping"
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validates_and_rejects_truncated_tool_call_json() {
+        assert_eq!(parse_tool_arguments_strict("").unwrap(), json!({}));
+        assert_eq!(
+            parse_tool_arguments_strict(r#"{"name":"Launch Reel","scenes":[]}"#).unwrap()["name"],
+            "Launch Reel"
+        );
+        assert_eq!(
+            parse_tool_arguments_strict("```json\n{\"ok\":true}\n```").unwrap()["ok"],
+            true
+        );
+        let truncated = r#"{"visual":"Dark UI glow | shot_type: Hook | shot_type: Hook"#;
+        assert!(parse_tool_arguments_strict(truncated).is_err());
+    }
+
+    #[test]
+    fn recognizes_and_sanitizes_llama_server_tool_parse_500() {
+        let wall = format!(
+            r#"{{"error":{{"code":500,"message":"Failed to parse tool call arguments as JSON: [json.exception.parse_error.101] missing closing quote {}"}}}}"#,
+            "repeat ".repeat(1200)
+        );
+        assert!(is_tool_json_parse_error(&wall));
+        let clean = sanitize_llm_error_message(500, &wall);
+        assert!(clean.len() < 300);
+        assert!(clean.contains("auto-retry"));
+    }
+
+    #[test]
+    fn compacts_bloated_tool_results_for_9b_context() {
+        let huge = json!({
+            "items": (0..30).map(|i| json!({
+                "id": format!("clip-{i}"),
+                "content": "x".repeat(1500),
+                "annotations_json": [{"points": [1,2,3]}],
+                "data_url": "data:image/png;base64,AAAA..."
+            })).collect::<Vec<_>>()
+        });
+        let compacted = compact_tool_result_for_llm(&huge, 1800);
+        assert!(compacted.len() <= 1900);
+        assert!(!compacted.contains("annotations_json"));
+        assert!(!compacted.contains("data:image/png"));
+    }
+
+    #[test]
+    fn enforces_8k_context_budget_without_overflow() {
+        let mut msgs = vec![
+            json!({"role": "system", "content": "sys ".repeat(300)}),
+            json!({"role": "user", "content": "old ".repeat(2000)}),
+            json!({"role": "tool", "tool_call_id": "c1", "content": "huge ".repeat(3000)}),
+            json!({"role": "assistant", "content": "mid ".repeat(1500)}),
+            json!({"role": "user", "content": "draft a launch post"}),
+        ];
+        let est = enforce_context_budget(&mut msgs, 4500, 1800);
+        assert!(est <= 4600);
+        assert_eq!(msgs[0]["role"], "system");
+        assert_eq!(msgs.last().unwrap()["content"], "draft a launch post");
+    }
+
+    #[test]
+    fn never_erases_active_user_prompt_during_multi_round_compaction() {
+        let mut msgs = vec![
+            json!({"role": "system", "content": "sys ".repeat(400)}),
+            json!({"role": "user", "content": "can you delete my current storyboard"}),
+            json!({"role": "assistant", "content": "", "tool_calls": [{"id": "c1"}]}),
+            json!({"role": "tool", "tool_call_id": "c1", "content": "payload ".repeat(2500)}),
+            json!({"role": "assistant", "content": "", "tool_calls": [{"id": "c2"}]}),
+            json!({"role": "tool", "tool_call_id": "c2", "content": "payload2 ".repeat(2500)}),
+            json!({"role": "user", "content": "[System] Execute the tool now."}),
+        ];
+        let est = enforce_context_budget(&mut msgs, 3200, 1500);
+        assert!(est <= 3600);
+        assert!(
+            msgs.iter().any(|m| m["content"] == "can you delete my current storyboard"),
+            "Active user prompt MUST NEVER be erased during context compaction!"
+        );
+    }
+
+    #[test]
+    fn recognizes_exceed_context_size_http_400() {
+        let err = r#"{"error":{"code":400,"message":"request (11586 tokens) exceeds the available context size (8192 tokens)","type":"exceed_context_size_error"}}"#;
+        assert!(is_context_overflow_error(err));
+        let clean = sanitize_llm_error_message(400, err);
+        assert!(clean.contains("auto-compaction"));
+    }
+
+    #[test]
+    fn strips_stray_tool_call_xml_tags_cleanly() {
+        let leaked = "Here is the update.\n<tool_call>\n<function=execute_pulse_tool>\n</tool_call>";
+        assert_eq!(strip_stray_tool_call_tags(leaked), "Here is the update.");
+        let unclosed = "Summary text <tool_call><function=foo>";
+        assert_eq!(strip_stray_tool_call_tags(unclosed), "Summary text");
+    }
+
+    #[test]
+    fn extracts_inline_json_and_xml_tool_calls() {
+        let xml = r#"Sure!<tool_call><function=pulse_create_task><parameter=title>Wash my new car</parameter><parameter=date>2026-12-30</parameter><parameter=time_block_start>15:00</parameter></function></tool_call>"#;
+        let parsed = extract_inline_tool_calls(xml);
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].0, "pulse_create_task");
+        let args: Value = serde_json::from_str(&parsed[0].1).unwrap();
+        assert_eq!(args["title"], "Wash my new car");
+        assert_eq!(args["date"], "2026-12-30");
+        assert_eq!(args["time_block_start"], "15:00");
+
+        let js = r#"<tool_call>{"name":"pulse_delete_task","arguments":{"task_id":"task-123"}}</tool_call>"#;
+        let parsed2 = extract_inline_tool_calls(js);
+        assert_eq!(parsed2.len(), 1);
+        assert_eq!(parsed2[0].0, "pulse_delete_task");
+    }
+
+    #[test]
+    fn detects_mutation_prompts_accurately() {
+        assert!(prompt_requires_mutation_tool(
+            "make a reminder for december 30 at 3:00pm to wash my new car"
+        ));
+        assert!(prompt_requires_mutation_tool("delete my water the plants task"));
+        assert!(prompt_requires_mutation_tool("move my car wash reminder to tomorrow"));
+        assert!(prompt_requires_mutation_tool(
+            r#"can you clear all of my tasks in "this week, this month, and today""#
+        ));
+        assert!(prompt_requires_mutation_tool("wipe my inbox and complete overdue tasks"));
+        assert!(!prompt_requires_mutation_tool("what do i have to do today?"));
+        assert!(!prompt_requires_mutation_tool("hi"));
+    }
+
+    #[test]
+    fn detects_stalled_unexecuted_narration_and_mutating_tools() {
+        assert!(looks_like_unexecuted_intent(
+            "The full list is compacted, so let me pull each task individually to be precise about what I'm deleting — plus check the other views for context before acting."
+        ));
+        assert!(looks_like_unexecuted_intent("Let me check your tasks first before deleting."));
+        assert!(!looks_like_unexecuted_intent("Done! I cleared 11 tasks across Today, This Week, and This Month."));
+        assert!(is_mutating_pulse_tool("pulse_bulk_tasks", &json!({"operation":"delete"})));
+        assert!(!is_mutating_pulse_tool("inspect_pulse", &json!({"scope":"tasks"})));
+    }
+
+    #[test]
+    fn detects_casual_greetings_without_false_positives() {
+        assert!(is_casual_chat_prompt("hi"));
+        assert!(is_casual_chat_prompt("Hello!"));
+        assert!(is_casual_chat_prompt("thanks so much"));
+        assert!(is_casual_chat_prompt("good morning"));
+        assert!(!is_casual_chat_prompt("hi delete my current storyboard"));
+        assert!(!is_casual_chat_prompt("what do i have today"));
+        assert!(!is_casual_chat_prompt("make a reminder for 3pm"));
+        assert!(!is_casual_chat_prompt("show my tasks"));
+    }
+
+    #[test]
+    fn strips_closed_and_unclosed_think_blocks_for_empty_answer_guard() {
+        assert_eq!(
+            strip_think_blocks_completely("<think>planning step 1\nstep 2</think>\n\nHello!"),
+            "Hello!"
+        );
+        assert_eq!(
+            strip_think_blocks_completely("<think>cut off mid-sentence if I had execute_pulse_tool"),
+            ""
+        );
+        assert!(extract_think_inner("<think>cut off mid-sentence").contains("cut off"));
+    }
+}

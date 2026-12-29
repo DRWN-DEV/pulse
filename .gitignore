@@ -1,0 +1,38 @@
+# Dependencies
+node_modules/
+
+# Frontend build outputs
+dist/
+tsconfig.tsbuildinfo
+*.local
+
+# Rust / Tauri build artifacts & local machine toolchain overrides
+src-tauri/target/
+src-tauri/gen/
+src-tauri/.cargo/config.toml
+
+# Staged installer binaries (downloaded/staged at release time via scripts/stage-ffmpeg.ps1)
+src-tauri/resources/bin/*.exe
+src-tauri/resources/bin/*.dll
+
+# Local runtime databases, caches & secrets (NEVER commit!)
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.gguf
+*.bin
+.env
+.env.*
+*.pem
+*.key
+*.pfx
+*.p12
+
+# OS / Editor files
+.DS_Store
+Thumbs.db
+.vscode/*
+!.vscode/extensions.json
+.idea/
+*.log
