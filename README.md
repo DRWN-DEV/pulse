@@ -5,7 +5,7 @@
 <br />
 <br />
 
-[![Release](https://img.shields.io/badge/Release-v1.0.3-6366F1?style=for-the-badge&logo=github)](https://github.com/DRWN-DEV/pulse/releases/latest)
+[![Release](https://img.shields.io/badge/Release-v1.0.4-6366F1?style=for-the-badge&logo=github)](https://github.com/DRWN-DEV/pulse/releases/latest)
 [![Built With Rust](https://img.shields.io/badge/Rust-Tauri_v2-F97316?style=for-the-badge&logo=rust&logoColor=white)](https://tauri.app/)
 [![RAM Footprint](https://img.shields.io/badge/Idle_RAM-~40_MB-10B981?style=for-the-badge)](#why-pulse)
 [![MCP Protocol](https://img.shields.io/badge/MCP-48_Native_Tools-06B6D4?style=for-the-badge)](#bidirectional-mcp-ecosystem)
@@ -105,8 +105,8 @@ Pulse organizes everything around **Four Chambers** in a sleek, low-density Obsi
 
 Download the latest self-contained Windows installer from [**GitHub Releases**](https://github.com/DRWN-DEV/pulse/releases/latest):
 
-- **`Pulse_1.0.3_x64-setup.exe`** *(Recommended — NSIS Installer with Ed25519 Auto-Updates)*
-- **`Pulse_1.0.3_x64_en-US.msi`** *(Enterprise / MSI Installer)*
+- **`Pulse_1.0.4_x64-setup.exe`** *(Recommended — NSIS Installer with Ed25519 Auto-Updates)*
+- **`Pulse_1.0.4_x64_en-US.msi`** *(Enterprise / MSI Installer)*
 
 ### Everything Included Out-of-the-Box
 | Dependency | How Pulse Handles It |

@@ -35,6 +35,7 @@ export const NotesView: React.FC<{ compact?: boolean }> = ({ compact }) => {
   const [preview, setPreview] = useState(false);
   const [title, setTitle] = useState("");
   const [content, setContent] = useState("");
+  const [creating, setCreating] = useState(false);
 
   const activeNote = notes.find((n) => n.id === selectedId) ?? notes[0] ?? null;
 
@@ -47,22 +48,34 @@ export const NotesView: React.FC<{ compact?: boolean }> = ({ compact }) => {
   }, [activeNote?.id]);
 
   const handleNew = async () => {
-    const created = await api.createNote({
-      title: "Untitled Draft",
-      content_md: "# Draft\n\nWrite ideas, post hooks, or meeting notes...",
-    });
-    await refreshProductivity();
-    setSelectedId(created.id);
-    setTitle(created.title);
-    setContent(created.content_md);
-    setPreview(false);
+    if (creating) return;
+    setCreating(true);
+    try {
+      const created = await api.createNote({
+        title: "Untitled Draft",
+        content_md: "# Draft\n\nWrite ideas, post hooks, or meeting notes...",
+      });
+      await refreshProductivity();
+      setSelectedId(created.id);
+      setTitle(created.title);
+      setContent(created.content_md);
+      setPreview(false);
+    } catch (err) {
+      pushToast(`Could not create note: ${String(err)}`, "error");
+    } finally {
+      setCreating(false);
+    }
   };
 
   const commitSave = async () => {
     if (!activeNote) return;
     if (title !== activeNote.title || content !== activeNote.content_md) {
-      await api.updateNote({ id: activeNote.id, title: title.trim() || "Untitled", content_md: content });
-      await refreshProductivity();
+      try {
+        await api.updateNote({ id: activeNote.id, title: title.trim() || "Untitled", content_md: content });
+        await refreshProductivity();
+      } catch (err) {
+        pushToast(`Could not save note: ${String(err)}`, "error");
+      }
     }
   };
 
@@ -92,11 +105,13 @@ export const NotesView: React.FC<{ compact?: boolean }> = ({ compact }) => {
             Scratchpad ({notes.length})
           </span>
           <button
+            type="button"
+            disabled={creating}
             onClick={() => void handleNew()}
-            className="flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium text-white cursor-pointer"
+            className="flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium text-white cursor-pointer disabled:opacity-50"
             style={{ backgroundColor: "var(--accent)" }}
           >
-            <Plus className="w-3 h-3" /> New
+            <Plus className="w-3 h-3" /> {creating ? "..." : "New"}
           </button>
         </div>
 

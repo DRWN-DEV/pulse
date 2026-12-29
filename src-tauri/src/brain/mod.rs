@@ -53,6 +53,7 @@ pub struct BrainManager {
     telemetry: Arc<TelemetryState>,
     events: Arc<Mutex<VecDeque<TimelineEvent>>>,
     ui_context: Arc<Mutex<UiContextSnapshot>>,
+    reindex_lock: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl BrainManager {
@@ -73,6 +74,7 @@ impl BrainManager {
             telemetry,
             events: Arc::new(Mutex::new(VecDeque::with_capacity(MAX_TIMELINE_EVENTS))),
             ui_context: Arc::new(Mutex::new(UiContextSnapshot::default())),
+            reindex_lock: Arc::new(tokio::sync::Mutex::new(())),
         }
     }
 
@@ -621,6 +623,7 @@ impl BrainManager {
     /// Re-index Scratchpad notes, Clipboard Vault, Caption Vault, Storyboard cards, Automations,
     /// and connected MCP tools/resources/prompts into `memory_items` + `memory_fts` + `memory_vec`.
     pub async fn reindex_all_memories(&self) -> Result<usize, String> {
+        let _guard = self.reindex_lock.lock().await;
         let mut docs: Vec<(String, String, String, String, String, Value)> = Vec::new();
 
         for n in self.db.list_notes().unwrap_or_default() {
@@ -1165,9 +1168,18 @@ pub fn compute_local_embedding(text: &str) -> [f32; EMBEDDING_DIM] {
         let idx = (h as usize) % EMBEDDING_DIM;
         let sign = if (h >> 8) & 1 == 0 { 1.0 } else { -1.0 };
         vec[idx] += sign * 2.2;
-        // Stemmed prefix for morphological matching (e.g., automate / automation / automating)
-        if token.len() >= 5 {
-            let stem = &token[..token.len().min(5)];
+        // Stemmed prefix for morphological matching (e.g., automate / automation / automating).
+        // MUST slice strictly at a Unicode char boundary so CJK / accented / multi-byte UTF-8
+        // tokens can NEVER panic!
+        let stem_end = token.char_indices().nth(5).map(|(b_idx, _)| b_idx);
+        let stem = if let Some(end) = stem_end {
+            Some(&token[..end])
+        } else if token.chars().count() == 5 {
+            Some(token)
+        } else {
+            None
+        };
+        if let Some(stem) = stem {
             let hs = fnv1a_hash(stem.as_bytes());
             let idxs = (hs as usize) % EMBEDDING_DIM;
             let signs = if (hs >> 8) & 1 == 0 { 1.0 } else { -1.0 };
@@ -1323,5 +1335,22 @@ mod tests {
         assert_eq!(validated.trigger["event"], json!("focus_timer_started"));
         assert!(validated.trigger.get("config").is_none());
         assert_eq!(validated.nodes[0].node_type, "analyze_video");
+    }
+
+    #[test]
+    fn compute_local_embedding_handles_multibyte_unicode_without_panicking() {
+        let samples = [
+            "哆啦A梦vs一拳超人 日本語テスト 한국어테스트",
+            "mañana éclair über façade naïve résumé",
+            "Привет мир тестирование العربية تجربة 🚀🔥✨",
+            "中文字符长度测试",
+            "ab",
+        ];
+        for sample in samples {
+            let emb = compute_local_embedding(sample);
+            let norm: f32 = emb.iter().map(|v| v * v).sum::<f32>().sqrt();
+            assert!(norm.is_finite(), "embedding norm should be finite for {sample}");
+            assert!(norm > 0.99 && norm < 1.01, "expected unit norm for {sample}, got {norm}");
+        }
     }
 }

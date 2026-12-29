@@ -420,7 +420,8 @@ pub fn probe_and_extract_video(
     let contact_sheet_jpeg = build_contact_sheet_jpeg(&keyframe_jpegs, &aspect_ratio);
     let mut contact_sheet_url: Option<String> = None;
     if let Some(ref sheet_bytes) = contact_sheet_jpeg {
-        let sheet_name = format!("sheet_{}.jpg", &asset.hash[..10]);
+        let hash_prefix = asset.hash.get(..10).unwrap_or(&asset.hash);
+        let sheet_name = format!("sheet_{hash_prefix}.jpg");
         if let Ok(sheet_asset) = vault.ingest_bytes(db, sheet_bytes, &sheet_name, Some("image/jpeg")) {
             contact_sheet_url = Some(sheet_asset.media_url);
         }
@@ -686,15 +687,16 @@ async fn synthesize_video_intelligence(
             } else if extract.keyframe_jpegs.len() > 2 {
                 // Fallback: send midpoint + closing frame
                 let mid = &extract.keyframe_jpegs[extract.keyframe_jpegs.len() / 2];
-                let last = extract.keyframe_jpegs.last().unwrap();
                 parts.push(json!({
                     "type": "image_url",
                     "image_url": { "url": format!("data:image/jpeg;base64,{}", base64_encode(mid)) }
                 }));
-                parts.push(json!({
-                    "type": "image_url",
-                    "image_url": { "url": format!("data:image/jpeg;base64,{}", base64_encode(last)) }
-                }));
+                if let Some(last) = extract.keyframe_jpegs.last() {
+                    parts.push(json!({
+                        "type": "image_url",
+                        "image_url": { "url": format!("data:image/jpeg;base64,{}", base64_encode(last)) }
+                    }));
+                }
             }
             Value::Array(parts)
         } else {

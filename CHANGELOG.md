@@ -3,6 +3,13 @@
 All notable changes to **Pulse** will be documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.4] - 2026-12-29
+
+### Fixed
+- **Critical UTF-8 Startup & Scratchpad Crash (`0xc0000409`):** Fixed a UTF-8 byte-boundary slicing panic in `compute_local_embedding` (`src-tauri/src/brain/mod.rs`) whenever Clipboard Vault, Scratchpad notes, captions, or storyboards contained multi-byte Unicode text (CJK, accented characters, Cyrillic, Arabic, emoji) and triggered `reindex_all_memories` on `+ New` or app boot.
+- **Full Codebase Panic & Slice Hardening:** Eliminated remaining unsafe UTF-8 byte slices and production `.unwrap()` calls across `nlp.rs` (`normalize_iso_date`, `normalize_hhmm`), `mcp/client.rs`, `mcp/mod.rs`, and `video/mod.rs`.
+- **Crash Isolation & Diagnostics:** Switched release builds from `panic = "abort"` to `panic = "unwind"` so any unexpected panic on a background Tokio worker is caught cleanly instead of terminating the desktop app, installed a persistent `%LOCALAPPDATA%\com.pulse.command\crash.log` panic hook, serialized concurrent Brain memory reindexes, and added error/double-click guards in Scratchpad (`NotesView.tsx`).
+
 ## [1.0.3] - 2026-12-29
 
 ### Fixed

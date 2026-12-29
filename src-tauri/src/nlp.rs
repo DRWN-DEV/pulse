@@ -461,7 +461,7 @@ pub fn normalize_hhmm(raw: &str) -> Option<String> {
         && trimmed.as_bytes().get(7) == Some(&b'-')
         && trimmed.as_bytes().get(10) == Some(&b' ')
     {
-        &trimmed[11..]
+        trimmed.get(11..).unwrap_or(trimmed)
     } else {
         trimmed
     };
@@ -500,7 +500,7 @@ pub fn normalize_iso_date(raw: &str) -> Option<String> {
     if trimmed.is_empty() {
         return None;
     }
-    let head = if trimmed.len() >= 10 { &trimmed[..10] } else { trimmed };
+    let head = trimmed.get(..10).unwrap_or(trimmed);
     if let Ok(d) = NaiveDate::parse_from_str(head, "%Y-%m-%d") {
         return Some(d.format("%Y-%m-%d").to_string());
     }
@@ -630,5 +630,13 @@ mod tests {
         assert_eq!(normalize_iso_date("2026-12:29").as_deref(), Some("2026-12-29"));
         assert_eq!(normalize_iso_date("2026/1/8").as_deref(), Some("2026-01-08"));
         assert_eq!(normalize_iso_date("2026.12.30T15:00:00Z").as_deref(), Some("2026-12-30"));
+    }
+
+    #[test]
+    fn normalize_iso_date_and_time_handle_multibyte_unicode_safely() {
+        // Multi-byte UTF-8 strings where byte index 10 or 11 lands mid-codepoint must never panic
+        assert_eq!(normalize_iso_date("明天下午三点开会提醒"), None);
+        assert_eq!(normalize_iso_date("mañana por la tarde"), None);
+        assert_eq!(normalize_hhmm("明天下午三点半测试时间"), None);
     }
 }

@@ -508,8 +508,10 @@ fn build_stdio_command(
 }
 
 fn parse_jsonrpc_envelope(raw: &str) -> Result<Value, String> {
-    let val: Value = serde_json::from_str(raw.trim())
-        .map_err(|e| format!("Invalid JSON-RPC response: {e} (body: {})", &raw[..raw.len().min(200)]))?;
+    let val: Value = serde_json::from_str(raw.trim()).map_err(|e| {
+        let preview: String = raw.chars().take(200).collect();
+        format!("Invalid JSON-RPC response: {e} (body: {preview})")
+    })?;
     if let Some(err) = val.get("error") {
         let msg = err
             .get("message")

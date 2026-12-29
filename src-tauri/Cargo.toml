@@ -1,6 +1,6 @@
 [package]
 name = "pulse"
-version = "1.0.3"
+version = "1.0.4"
 description = "Pulse — Ultra-Fast Rust Social & Productivity Command OS"
 authors = ["DRWN (DRWN-DEV)"]
 repository = "https://github.com/DRWN-DEV/pulse"
@@ -63,7 +63,7 @@ windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Gd
 custom-protocol = ["tauri/custom-protocol"]
 
 [profile.release]
-panic = "abort"
+panic = "unwind"
 codegen-units = 1
 lto = true
 opt-level = "s"

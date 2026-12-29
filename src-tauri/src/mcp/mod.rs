@@ -318,7 +318,13 @@ impl McpManager {
                         let _ = brain.reindex_all_memories().await;
                     });
                 }
-                let updated = self.enrich_servers(vec![cfg]).await.into_iter().next().unwrap();
+                let fallback = cfg.clone();
+                let updated = self
+                    .enrich_servers(vec![cfg])
+                    .await
+                    .into_iter()
+                    .next()
+                    .unwrap_or(fallback);
                 Ok((updated, Some(conn_arc)))
             }
             Err(err) => {
