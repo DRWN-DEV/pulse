@@ -42,6 +42,7 @@ import type {
   CreateTaskInput,
   Goal,
   Habit,
+  Horizon,
   LocalLlmModel,
   LocalLlmStatus,
   McpElicitationRequest,
@@ -71,6 +72,14 @@ export interface ToastItem {
   tone?: "info" | "success" | "warning" | "error";
   undoAction?: () => Promise<void> | void;
   actionLabel?: string;
+}
+
+export interface FlowThread {
+  id: string;
+  label: string;
+  actionLabel: string;
+  accent: string;
+  run: () => void;
 }
 
 export interface FocusTimerState {
@@ -116,8 +125,43 @@ interface PulseContextValue {
   workspacePresets: WorkspacePreset[];
   activePresetId: string | null;
   contentDrafts: ContentDraft[];
+  activeDraftId: string | null;
+  setActiveDraftId: (id: string | null) => void;
   mcpMacros: McpMacro[];
   backups: BackupInfo[];
+  flowThread: FlowThread | null;
+  publishFlowThread: (thread: Omit<FlowThread, "id">) => void;
+  dismissFlowThread: () => void;
+  openSocialSplitView: (opts: {
+    accountId?: string | null;
+    platform?: string;
+    splitMode: "tasks" | "notes" | "drafts";
+    copyText?: string;
+  }) => Promise<boolean>;
+  handoffToStoryboard: (opts: {
+    title: string;
+    body?: string;
+    cardType?: StoryboardCard["card_type"];
+    assetHash?: string | null;
+    dataJson?: Record<string, unknown>;
+    openBoard?: boolean;
+  }) => Promise<void>;
+  handoffToCaptionDraft: (opts: {
+    title: string;
+    platform?: string;
+    socialAccountId?: string | null;
+    hook?: string;
+    caption?: string;
+    hashtags?: string[];
+    openVault?: boolean;
+  }) => Promise<ContentDraft | null>;
+  handoffToTask: (opts: {
+    title: string;
+    notesMd?: string;
+    socialAccountId?: string | null;
+    horizon?: Horizon;
+    tagNames?: string[];
+  }) => Promise<Task | null>;
   applyPreset: (preset: WorkspacePreset) => Promise<void>;
 
   // Modals & drawers
@@ -308,6 +352,9 @@ export const PulseProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [workspacePresets, setWorkspacePresets] = useState<WorkspacePreset[]>([]);
   const [activePresetId, setActivePresetId] = useState<string | null>(null);
   const [contentDrafts, setContentDrafts] = useState<ContentDraft[]>([]);
+  const [activeDraftId, setActiveDraftId] = useState<string | null>(null);
+  const [flowThread, setFlowThread] = useState<FlowThread | null>(null);
+  const flowThreadTimerRef = useRef<number | null>(null);
   const [mcpMacros, setMcpMacros] = useState<McpMacro[]>([]);
   const [backups, setBackups] = useState<BackupInfo[]>([]);
 
@@ -376,7 +423,7 @@ export const PulseProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [brainStatus, setBrainStatus] = useState<BrainStatus | null>(null);
   const [pendingAiPrompt, setPendingAiPrompt] = useState<string | null>(null);
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
-  const [appVersion, setAppVersion] = useState<string>("1.0.1");
+  const [appVersion, setAppVersion] = useState<string>("1.0.2");
   const [updateInfo, setUpdateInfo] = useState<AppUpdateInfo | null>(null);
   const [updateChecking, setUpdateChecking] = useState(false);
   const [updateInstalling, setUpdateInstalling] = useState(false);
@@ -399,8 +446,32 @@ export const PulseProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   settingsRef.current = settings;
   const activeBoardRef = useRef(activeBoardId);
   activeBoardRef.current = activeBoardId;
+  const storyboardsRef = useRef(storyboards);
+  storyboardsRef.current = storyboards;
+  const socialAccountsRef = useRef(socialAccounts);
+  socialAccountsRef.current = socialAccounts;
   const tasksRef = useRef(tasks);
   tasksRef.current = tasks;
+
+  const publishFlowThread = useCallback((thread: Omit<FlowThread, "id">) => {
+    if (flowThreadTimerRef.current !== null) {
+      window.clearTimeout(flowThreadTimerRef.current);
+    }
+    const id = `flow-${Date.now()}`;
+    setFlowThread({ ...thread, id });
+    flowThreadTimerRef.current = window.setTimeout(() => {
+      setFlowThread((prev) => (prev?.id === id ? null : prev));
+      flowThreadTimerRef.current = null;
+    }, 32000);
+  }, []);
+
+  const dismissFlowThread = useCallback(() => {
+    if (flowThreadTimerRef.current !== null) {
+      window.clearTimeout(flowThreadTimerRef.current);
+      flowThreadTimerRef.current = null;
+    }
+    setFlowThread(null);
+  }, []);
 
   const pushToast = useCallback(
     (
@@ -650,6 +721,7 @@ export const PulseProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     triageDeckOpen ||
     aiDrawerOpen ||
     updateModalOpen ||
+    pendingElicitation !== null ||
     activeReviewRunId !== null ||
     selectedTaskId !== null;
 
@@ -739,6 +811,13 @@ export const PulseProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           setUpdateInstalling(false);
         }
       }),
+      api.onEvent("pulse://check-updates", () => {
+        setUpdateModalOpen(true);
+        void api
+          .checkForUpdates(false)
+          .then((info) => setUpdateInfo(info))
+          .catch(() => {});
+      }),
     ];
 
     void api.getAppVersion().then(setAppVersion).catch(() => {});
@@ -752,7 +831,12 @@ export const PulseProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     let syncTimer: number | null = null;
     let pendingDomain: "productivity" | "all" = "productivity";
     function scheduleLiveSync(domain: string) {
-      if (domain === "all" || domain === "studio" || domain === "automations") {
+      if (
+        domain === "all" ||
+        domain === "studio" ||
+        domain === "storyboard" ||
+        domain === "automations"
+      ) {
         pendingDomain = "all";
       }
       if (syncTimer !== null) return;
@@ -1577,6 +1661,209 @@ export const PulseProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }
   }, [pushToast]);
 
+  const openSocialSplitView = useCallback(
+    async (opts: {
+      accountId?: string | null;
+      platform?: string;
+      splitMode: "tasks" | "notes" | "drafts";
+      copyText?: string;
+    }) => {
+      const list = socialAccountsRef.current;
+      const target =
+        (opts.accountId ? list.find((a) => a.id === opts.accountId) : null) ??
+        (opts.platform
+          ? list.find(
+              (a) =>
+                a.platform.toLowerCase() === opts.platform!.toLowerCase() ||
+                a.name.toLowerCase().includes(opts.platform!.toLowerCase())
+            )
+          : null) ??
+        list[0] ??
+        null;
+
+      if (!target) {
+        pushToast("Add a Social Space first to launch Split-View", "warning");
+        setAddSocialOpen(true);
+        return false;
+      }
+
+      if (opts.copyText && opts.copyText.trim()) {
+        await api.copyTextToClipboard(opts.copyText).catch(() => {});
+      }
+      setSplitViewMode(opts.splitMode);
+      selectSocialAccount(target.id);
+      pushToast(
+        opts.copyText
+          ? `Copied & opened ${target.name} beside ${opts.splitMode}`
+          : `Opened ${target.name} with ${opts.splitMode} Split-View`,
+        "success"
+      );
+      return true;
+    },
+    [pushToast, selectSocialAccount, setAddSocialOpen]
+  );
+
+  const handoffToStoryboard = useCallback(
+    async (opts: {
+      title: string;
+      body?: string;
+      cardType?: StoryboardCard["card_type"];
+      assetHash?: string | null;
+      dataJson?: Record<string, unknown>;
+      openBoard?: boolean;
+    }) => {
+      try {
+        let boardId = activeBoardRef.current || storyboardsRef.current[0]?.id || null;
+        if (!boardId) {
+          const createdBoard = await api.createStoryboard(
+            "Pulse Production Board",
+            "Auto-created from cross-chamber workflow handoff"
+          );
+          boardId = createdBoard.id;
+          setActiveBoardId(boardId);
+        }
+        await api.createStoryboardCard({
+          board_id: boardId,
+          card_type: opts.cardType ?? "note",
+          title: opts.title.trim().slice(0, 64) || "Untitled Beat",
+          asset_hash: opts.assetHash ?? null,
+          data_json: opts.dataJson ?? { body: opts.body ?? "" },
+        });
+        await refreshStudio(boardId);
+        if (opts.openBoard !== false) {
+          setSection("storyboard");
+          pushToast(`Added "${opts.title.slice(0, 36)}" to Storyboard`, "success");
+          publishFlowThread({
+            label: "Card pinned on Storyboard",
+            actionLabel: "Sync beats → Today",
+            accent: "#22D3EE",
+            run: () => {
+              dismissFlowThread();
+              setSection("storyboard");
+            },
+          });
+        } else {
+          pushToast(
+            `Pinned "${opts.title.slice(0, 36)}" to Storyboard`,
+            "success",
+            () => setSection("storyboard"),
+            "Open Board"
+          );
+          publishFlowThread({
+            label: `Pinned "${opts.title.slice(0, 28)}"`,
+            actionLabel: "Open Storyboard →",
+            accent: "#22D3EE",
+            run: () => {
+              dismissFlowThread();
+              setSection("storyboard");
+            },
+          });
+        }
+      } catch (e) {
+        pushToast(`Storyboard handoff failed: ${String(e)}`, "error");
+      }
+    },
+    [dismissFlowThread, publishFlowThread, pushToast, refreshStudio, setSection]
+  );
+
+  const handoffToCaptionDraft = useCallback(
+    async (opts: {
+      title: string;
+      platform?: string;
+      socialAccountId?: string | null;
+      hook?: string;
+      caption?: string;
+      hashtags?: string[];
+      openVault?: boolean;
+    }) => {
+      try {
+        const platform = (opts.platform || "tiktok").toLowerCase();
+        const created = await api.upsertContentDraft({
+          title: opts.title.trim().slice(0, 72) || "New Post Draft",
+          platform,
+          social_account_id: opts.socialAccountId ?? null,
+          hook: opts.hook ?? opts.title.trim().slice(0, 120),
+          caption: opts.caption ?? "",
+          hashtags: opts.hashtags ?? ["#creator", "#workflow"],
+          checklist: [
+            { id: `ck-${Date.now()}-1`, label: "Opening hook tightened", done: false },
+            { id: `ck-${Date.now()}-2`, label: "CTA & hashtags ready", done: false },
+          ],
+          status: "drafting",
+        });
+        await refreshStudio();
+        setActiveDraftId(created.id);
+        if (opts.openVault !== false) {
+          setSection("drafts");
+        }
+        pushToast(`Created ${platform.toUpperCase()} draft in Caption Vault`, "success");
+        publishFlowThread({
+          label: `Draft ready (${platform})`,
+          actionLabel: `Open ${platform} Split-View →`,
+          accent: "#EC4899",
+          run: () => {
+            dismissFlowThread();
+            void openSocialSplitView({
+              accountId: opts.socialAccountId,
+              platform,
+              splitMode: "drafts",
+            });
+          },
+        });
+        return created;
+      } catch (e) {
+        pushToast(`Caption draft handoff failed: ${String(e)}`, "error");
+        return null;
+      }
+    },
+    [dismissFlowThread, openSocialSplitView, publishFlowThread, pushToast, refreshStudio, setSection]
+  );
+
+  const handoffToTask = useCallback(
+    async (opts: {
+      title: string;
+      notesMd?: string;
+      socialAccountId?: string | null;
+      horizon?: Horizon;
+      tagNames?: string[];
+    }) => {
+      try {
+        const horizon = opts.horizon ?? "today";
+        const created = await api.createTask({
+          title: opts.title.trim().slice(0, 120) || "Follow-up Task",
+          notes_md: opts.notesMd ?? "",
+          horizon,
+          priority: 2,
+          scheduled_date: horizon === "today" ? todayISO() : null,
+          social_account_id: opts.socialAccountId ?? null,
+          tag_names: opts.tagNames ?? ["workflow"],
+        });
+        await refreshProductivity();
+        pushToast(
+          `Scheduled "${created.title.slice(0, 38)}" in ${horizon === "today" ? "Today" : horizon}`,
+          "success",
+          () => pinpointTask(created),
+          "View Task"
+        );
+        publishFlowThread({
+          label: `Task queued: ${created.title.slice(0, 26)}`,
+          actionLabel: "Start Focus Block →",
+          accent: "#10B981",
+          run: () => {
+            dismissFlowThread();
+            startFocusTimer({ taskId: created.id });
+            setSection("today");
+          },
+        });
+        return created;
+      } catch (e) {
+        pushToast(`Task handoff failed: ${String(e)}`, "error");
+        return null;
+      }
+    },
+    [dismissFlowThread, pinpointTask, publishFlowThread, pushToast, refreshProductivity, setSection, startFocusTimer]
+  );
+
   const updateSettings = useCallback(
     async (patch: Partial<Omit<AppSettings, "has_api_key">>) => {
       try {
@@ -1621,8 +1908,17 @@ export const PulseProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       workspacePresets,
       activePresetId,
       contentDrafts,
+      activeDraftId,
+      setActiveDraftId,
       mcpMacros,
       backups,
+      flowThread,
+      publishFlowThread,
+      dismissFlowThread,
+      openSocialSplitView,
+      handoffToStoryboard,
+      handoffToCaptionDraft,
+      handoffToTask,
       applyPreset,
       commandPaletteOpen,
       setCommandPaletteOpen,
@@ -1738,8 +2034,16 @@ export const PulseProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       workspacePresets,
       activePresetId,
       contentDrafts,
+      activeDraftId,
       mcpMacros,
       backups,
+      flowThread,
+      publishFlowThread,
+      dismissFlowThread,
+      openSocialSplitView,
+      handoffToStoryboard,
+      handoffToCaptionDraft,
+      handoffToTask,
       applyPreset,
       commandPaletteOpen,
       settingsOpen,

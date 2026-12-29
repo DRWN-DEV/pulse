@@ -278,14 +278,15 @@ impl BrainManager {
             .collect();
 
         format!(
-            "=== PULSE OS MANIFESTO (Live @ {}) ===\n\
+            "=== PULSE OS v{} MANIFESTO (Live @ {}) ===\n\
              Calendar Reference (COPY EXACT YYYY-MM-DD — NEVER GUESS YEAR): {}\n\
-             Modules: Inbox, Today, Week, Month, Goals/OKRs, Scratchpad, Analytics, Storyboard ({}), Caption Vault, Clipboard Vault, Social Spaces, Automations (3 lanes: LOCAL parallel | GPU 9B c=1 | CLOUD POOL retry/backoff), Local AI Studio, MCP Hub.\n\
+             Modules: Inbox, Today, Week, Month, Goals/OKRs, Scratchpad, Analytics, Storyboard ({}), Caption Vault, Clipboard Vault, Social Spaces, Automations (3 lanes: LOCAL parallel | LOCAL AI c=1 | CLOUD POOL retry/backoff), Local AI Studio, MCP Hub, Signed Auto-Updater.\n\
              Automation Triggers: manual, schedule (cron/interval/daily/weekly), pulse_event, folder_watch, clipboard_pattern, webhook, mcp_trigger.\n\
-             Automation Actions: create_task, create_note, create_caption_draft, add_storyboard_card, pulse_tool, local_ai_prompt, cloud_ai_prompt, mcp_tool, focus_shield, social_action, switch_workspace, notify, local_shell, http_request, condition, delay, approval_gate.\n\
+             Automation Actions: create_task, create_note, create_caption_draft, add_storyboard_card, analyze_video, pulse_tool, local_ai_prompt, cloud_ai_prompt, mcp_tool, focus_shield, social_action, switch_workspace, notify, local_shell, http_request, condition, delay, approval_gate.\n\
              Live State: tab=`{}` | storyboard=`{}` | focus_timer={} | focus_shield={} | social_warm=[{}] | automations={}/{} enabled | mcp_connected=[{}] | ram={} | vram={}.\n\
              Active Automations: {}\n\
              Tasks Summary ({} open, {} overdue):\n{}",
+            env!("CARGO_PKG_VERSION"),
             now_local.format("%Y-%m-%d %H:%M %A"),
             calendar_ref.join(" | "),
             boards.len(),
@@ -899,6 +900,34 @@ pub fn validate_automation_spec(spec: &Value) -> Result<crate::models::UpsertAut
             obj.insert("type".to_string(), json!(ttype));
         }
     }
+    // Flatten optional nested `trigger.config` object and normalize legacy field/event aliases
+    if let Some(obj) = trigger.as_object_mut() {
+        if let Some(nested) = obj.remove("config").and_then(|v| v.as_object().cloned()) {
+            for (k, v) in nested {
+                obj.entry(k).or_insert(v);
+            }
+        }
+        if !obj.contains_key("event") {
+            if let Some(ev) = obj.remove("event_type") {
+                obj.insert("event".to_string(), ev);
+            }
+        }
+        if let Some(ev_str) = obj.get("event").and_then(|v| v.as_str()).map(|s| s.to_string()) {
+            let normalized = match ev_str.as_str() {
+                "focus_started" => "focus_timer_started",
+                "focus_finished" => "focus_timer_finished",
+                other => other,
+            };
+            if normalized != ev_str {
+                obj.insert("event".to_string(), json!(normalized));
+            }
+        }
+        if !obj.contains_key("pattern") {
+            if let Some(re) = obj.remove("regex") {
+                obj.insert("pattern".to_string(), re);
+            }
+        }
+    }
     const VALID_TRIGGERS: &[&str] = &[
         "manual",
         "schedule",
@@ -926,6 +955,7 @@ pub fn validate_automation_spec(spec: &Value) -> Result<crate::models::UpsertAut
         "create_note",
         "create_caption_draft",
         "add_storyboard_card",
+        "analyze_video",
         "local_shell",
         "local_ai_prompt",
         "cloud_ai_prompt",
@@ -1278,5 +1308,20 @@ mod tests {
         assert_eq!(validated.nodes.len(), 2);
         assert_eq!(validated.edges.len(), 1);
         assert_eq!(validated.strict_local, Some(true));
+    }
+
+    #[test]
+    fn normalizes_nested_trigger_config_and_focus_event_aliases() {
+        let spec = json!({
+            "name": "Focus Lock",
+            "trigger": { "type": "pulse_event", "config": { "event_type": "focus_started" } },
+            "nodes": [
+                { "id": "s1", "node_type": "analyze_video", "label": "Analyze", "config": {} }
+            ]
+        });
+        let validated = validate_automation_spec(&spec).expect("valid normalized spec");
+        assert_eq!(validated.trigger["event"], json!("focus_timer_started"));
+        assert!(validated.trigger.get("config").is_none());
+        assert_eq!(validated.nodes[0].node_type, "analyze_video");
     }
 }

@@ -1438,6 +1438,8 @@ pub async fn analyze_video_asset(
             allow_cloud.unwrap_or(true),
         )
         .await?;
+    let _ = app.emit("pulse://storyboard-updated", ());
+    let _ = app.emit("pulse://external-data-mutated", ());
     emit_sync(&app, "storyboard", "video_analyzed");
     Ok(result)
 }
@@ -2349,9 +2351,9 @@ fn compile_prompt_to_automation_spec(prompt: &str, existing: Option<&Automation>
         } else {
             ".+"
         };
-        json!({ "type": "clipboard_pattern", "config": { "regex": pattern } })
+        json!({ "type": "clipboard_pattern", "pattern": pattern, "media_kind": "any" })
     } else if lower.contains("folder") || lower.contains("file") || lower.contains("drop") || lower.contains("download") {
-        json!({ "type": "folder_watch", "config": { "path": "", "extensions": ["mp4", "png", "jpg", "md"] } })
+        json!({ "type": "folder_watch", "path": "", "extensions": ["mp4", "png", "jpg", "md"] })
     } else if lower.contains("every morning") || lower.contains("daily") || lower.contains("every day") {
         let time = if lower.contains("7am") || lower.contains("07:00") {
             "07:00"
@@ -2362,20 +2364,20 @@ fn compile_prompt_to_automation_spec(prompt: &str, existing: Option<&Automation>
         } else {
             "09:00"
         };
-        json!({ "type": "schedule", "config": { "mode": "daily", "time": time } })
+        json!({ "type": "schedule", "mode": "daily", "time": time })
     } else if lower.contains("every hour") || lower.contains("hourly") {
-        json!({ "type": "schedule", "config": { "mode": "interval", "interval_mins": 60 } })
+        json!({ "type": "schedule", "mode": "interval", "interval_mins": 60 })
     } else if lower.contains("webhook") || lower.contains("http trigger") {
-        json!({ "type": "webhook", "config": { "secret": "" } })
+        json!({ "type": "webhook", "secret": "" })
     } else if lower.contains("focus") && (lower.contains("start") || lower.contains("finish") || lower.contains("end")) {
-        let ev = if lower.contains("start") { "focus_started" } else { "focus_finished" };
-        json!({ "type": "pulse_event", "config": { "event_type": ev } })
+        let ev = if lower.contains("start") { "focus_timer_started" } else { "focus_timer_finished" };
+        json!({ "type": "pulse_event", "event": ev })
     } else if lower.contains("task completed") || lower.contains("complete a task") {
-        json!({ "type": "pulse_event", "config": { "event_type": "task_completed" } })
+        json!({ "type": "pulse_event", "event": "task_completed" })
     } else if lower.contains("task created") || lower.contains("new task") {
-        json!({ "type": "pulse_event", "config": { "event_type": "task_created" } })
+        json!({ "type": "pulse_event", "event": "task_created" })
     } else {
-        json!({ "type": "manual", "config": {} })
+        json!({ "type": "manual" })
     };
 
     // 2. Infer action steps
@@ -2409,10 +2411,9 @@ fn compile_prompt_to_automation_spec(prompt: &str, existing: Option<&Automation>
         push_node(
             &mut nodes,
             "Enable Focus Shield",
-            "pulse_tool",
+            "focus_shield",
             json!({
-                "tool": "pulse_toggle_focus_shield",
-                "args": { "active": !lower.contains("disable") && !lower.contains("turn off") }
+                "enabled": !lower.contains("disable") && !lower.contains("turn off")
             }),
         );
     }
@@ -2437,12 +2438,12 @@ fn compile_prompt_to_automation_spec(prompt: &str, existing: Option<&Automation>
             "Save to Caption Vault",
             "pulse_tool",
             json!({
-                "tool": "pulse_create_content_draft",
-                "args": {
+                "tool_name": "pulse_create_content_draft",
+                "arguments": {
                     "platform": platform,
                     "title": format!("Auto Draft: {}", prompt.chars().take(42).collect::<String>()),
-                    "body": body_tpl,
-                    "hashtags": "#pulse #content"
+                    "caption": body_tpl,
+                    "hashtags": ["#pulse", "#content"]
                 }
             }),
         );
@@ -2455,10 +2456,10 @@ fn compile_prompt_to_automation_spec(prompt: &str, existing: Option<&Automation>
             "Create Storyboard Card",
             "pulse_tool",
             json!({
-                "tool": "pulse_create_note",
-                "args": {
+                "tool_name": "pulse_create_note",
+                "arguments": {
                     "title": format!("Storyboard Beat: {}", prompt.chars().take(40).collect::<String>()),
-                    "content": content_tpl
+                    "content_md": content_tpl
                 }
             }),
         );
@@ -2471,12 +2472,12 @@ fn compile_prompt_to_automation_spec(prompt: &str, existing: Option<&Automation>
             "Create Today Task",
             "pulse_tool",
             json!({
-                "tool": "pulse_create_task",
-                "args": {
+                "tool_name": "pulse_create_task",
+                "arguments": {
                     "title": format!("Flow: {}", prompt.chars().take(64).collect::<String>()),
                     "horizon": "today",
-                    "priority": if lower.contains("urgent") || lower.contains("high") { 1 } else { 2 },
-                    "notes": notes_tpl
+                    "priority": if lower.contains("urgent") || lower.contains("high") { 3 } else { 2 },
+                    "notes_md": notes_tpl
                 }
             }),
         );
@@ -2489,10 +2490,10 @@ fn compile_prompt_to_automation_spec(prompt: &str, existing: Option<&Automation>
             "Save Scratchpad Note",
             "pulse_tool",
             json!({
-                "tool": "pulse_create_note",
-                "args": {
+                "tool_name": "pulse_create_note",
+                "arguments": {
                     "title": format!("Auto Note: {}", prompt.chars().take(42).collect::<String>()),
-                    "content": content_tpl
+                    "content_md": content_tpl
                 }
             }),
         );

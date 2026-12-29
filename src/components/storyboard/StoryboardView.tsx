@@ -75,6 +75,8 @@ export const StoryboardView: React.FC = () => {
     refreshAutomations,
     setSection,
     pushToast,
+    publishFlowThread,
+    dismissFlowThread,
   } = usePulse();
 
   // Big-Studio Director Controls
@@ -253,10 +255,22 @@ export const StoryboardView: React.FC = () => {
         window.setTimeout(() => setPulsingEdgeIds([]), 2600);
       }
       await refreshProductivity();
+      await refreshStudio();
       pushToast(
         `Executed ${res.steps_executed} storyboard beat(s) → saved Director's Treatment & Launch Caption!`,
-        "success"
+        "success",
+        () => setSection("drafts"),
+        "Open Drafts"
       );
+      publishFlowThread({
+        label: `Board executed (${res.steps_executed} beats)`,
+        actionLabel: "Open Caption Vault →",
+        accent: "#EC4899",
+        run: () => {
+          dismissFlowThread();
+          setSection("drafts");
+        },
+      });
     } catch (e) {
       pushToast(`Board run failed: ${String(e)}`, "error");
     } finally {
@@ -883,8 +897,21 @@ export const StoryboardView: React.FC = () => {
                 created.length > 0
                   ? `Synced ${created.length} storyboard beat(s) into Today tasks!`
                   : "All cards on this board are already synced to tasks.",
-                "success"
+                "success",
+                created.length > 0 ? () => setSection("today") : undefined,
+                created.length > 0 ? "Open Today" : undefined
               );
+              if (created.length > 0) {
+                publishFlowThread({
+                  label: `${created.length} beat(s) synced to Today`,
+                  actionLabel: "Open Today →",
+                  accent: "#10B981",
+                  run: () => {
+                    dismissFlowThread();
+                    setSection("today");
+                  },
+                });
+              }
             }}
             className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-[11px] font-medium cursor-pointer hover:bg-emerald-500/15 hover:text-emerald-400"
             style={{ borderColor: "var(--border-subtle)", color: "var(--text-secondary)" }}

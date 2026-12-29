@@ -1,8 +1,10 @@
 import React, { useMemo, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import {
+  Brain,
   ClipboardList,
   Copy,
+  FilePenLine,
   Image as ImageIcon,
   Layers,
   Link2,
@@ -21,11 +23,12 @@ import type { ClipboardItem } from "../../types";
 export const ClipboardVaultView: React.FC = () => {
   const {
     clipboardItems,
-    activeBoardId,
-    storyboards,
     refreshStudio,
     quickCapture,
     pushToast,
+    handoffToStoryboard,
+    handoffToCaptionDraft,
+    launchAiPrompt,
   } = usePulse();
   const [filter, setFilter] = useState<"all" | "text" | "link" | "hex" | "image" | "pinned">("all");
   const [query, setQuery] = useState("");
@@ -41,11 +44,6 @@ export const ClipboardVaultView: React.FC = () => {
   }, [clipboardItems, filter, query]);
 
   const sendToStoryboard = async (item: ClipboardItem) => {
-    const boardId = activeBoardId || storyboards[0]?.id;
-    if (!boardId) {
-      pushToast("Create a Storyboard first", "warning");
-      return;
-    }
     const cardType =
       item.kind === "image"
         ? "image"
@@ -54,25 +52,23 @@ export const ClipboardVaultView: React.FC = () => {
           : item.kind === "link"
             ? "web"
             : "note";
-    await api.createStoryboardCard({
-      board_id: boardId,
-      card_type: cardType,
+    await handoffToStoryboard({
+      cardType,
       title:
         item.kind === "image"
           ? item.content
           : item.kind === "hex"
             ? `Color ${item.content}`
-            : item.content.slice(0, 32),
-      asset_hash: item.asset_hash,
-      data_json:
+            : item.content.slice(0, 36),
+      assetHash: item.asset_hash,
+      dataJson:
         item.kind === "hex"
           ? { swatches: [item.content] }
           : item.kind === "link"
             ? { url: item.content }
             : { body: item.content },
+      openBoard: false,
     });
-    await refreshStudio(boardId);
-    pushToast("Dropped clipboard item straight into active Storyboard!", "success");
   };
 
   return (
@@ -244,13 +240,48 @@ export const ClipboardVaultView: React.FC = () => {
                     <Layers className="w-3 h-3" /> Board
                   </button>
                   {item.kind !== "image" && (
-                    <button
-                      onClick={() => void quickCapture(item.content.slice(0, 140))}
-                      className="p-1 rounded-lg hover:bg-white/10 cursor-pointer opacity-70 hover:opacity-100"
-                      title="Convert to Task"
-                    >
-                      <ListPlus className="w-3.5 h-3.5" />
-                    </button>
+                    <>
+                      <button
+                        onClick={() => void quickCapture(item.content.slice(0, 140))}
+                        className="p-1 rounded-lg hover:bg-white/10 cursor-pointer opacity-70 hover:opacity-100"
+                        title="Convert to Today Task"
+                      >
+                        <ListPlus className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        onClick={() => {
+                          const lower = item.content.toLowerCase();
+                          const plat = lower.includes("instagram")
+                            ? "instagram"
+                            : lower.includes("youtu")
+                              ? "youtube"
+                              : lower.includes("x.com") || lower.includes("twitter")
+                                ? "x"
+                                : "tiktok";
+                          void handoffToCaptionDraft({
+                            title: `Clip Draft · ${item.content.slice(0, 32)}`,
+                            platform: plat,
+                            hook: "",
+                            caption: item.content,
+                          });
+                        }}
+                        className="p-1 rounded-lg hover:bg-pink-500/15 hover:text-pink-300 cursor-pointer opacity-70 hover:opacity-100"
+                        title="Turn into Caption Vault Draft"
+                      >
+                        <FilePenLine className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        onClick={() =>
+                          launchAiPrompt(
+                            `Work with this clipboard snippet (turn it into actionable tasks, a social hook, or a summary as appropriate):\n\n${item.content}`
+                          )
+                        }
+                        className="p-1 rounded-lg hover:bg-indigo-500/15 hover:text-indigo-300 cursor-pointer opacity-70 hover:opacity-100"
+                        title="Send to AI Studio"
+                      >
+                        <Brain className="w-3.5 h-3.5" />
+                      </button>
+                    </>
                   )}
                 </div>
 

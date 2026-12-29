@@ -172,7 +172,6 @@ export const BUILTIN_PULSE_TOOLS = [
   "pulse_create_note",
   "pulse_list_goals",
   "pulse_create_goal",
-  "pulse_toggle_habit",
   "pulse_get_analytics",
   "pulse_search",
   "pulse_list_storyboards",
@@ -257,7 +256,7 @@ export const NODE_CATALOG: NodeMeta[] = [
     label: "Call Pulse Built-in Tool",
     lane: "native_local",
     category: "Pulse Productivity",
-    description: "Run any of Pulse's 25 internal tools (schedules, analytics, OKRs, habits, storyboards).",
+    description: "Run any of Pulse's 48 internal tools (tasks, schedules, analytics, OKRs, storyboards, video AI, socials).",
     color: "#4F46E5",
     defaultConfig: {
       tool_name: "pulse_list_tasks",

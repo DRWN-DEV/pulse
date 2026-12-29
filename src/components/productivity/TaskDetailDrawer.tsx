@@ -5,8 +5,11 @@ import {
   CalendarClock,
   Check,
   Clock,
+  ExternalLink,
+  FilePenLine,
   Globe,
   Hash,
+  Layers,
   LocateFixed,
   Play,
   Plus,
@@ -35,6 +38,9 @@ export const TaskDetailDrawer: React.FC = () => {
     pinpointTask,
     snoozeTask,
     launchAiPrompt,
+    openSocialSplitView,
+    handoffToStoryboard,
+    handoffToCaptionDraft,
   } = usePulse();
 
   const task = tasks.find((t) => t.id === selectedTaskId) ?? null;
@@ -217,6 +223,94 @@ export const TaskDetailDrawer: React.FC = () => {
               {opt.label}
             </button>
           ))}
+        </div>
+
+        {/* Cross-Chamber Flow Strip (Plan -> Studio / Social) */}
+        <div
+          className="px-4 py-1.5 border-b flex items-center gap-1.5 flex-wrap"
+          style={{ borderColor: "var(--border-subtle)", backgroundColor: "var(--bg-canvas)" }}
+        >
+          <span
+            className="text-[10px] font-semibold uppercase tracking-wider mr-1"
+            style={{ color: "var(--text-muted)" }}
+          >
+            Flow To:
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              setSelectedTaskId(null);
+              void handoffToStoryboard({
+                title: task.title,
+                body: task.notes_md || `Planned task (${task.horizon})`,
+                cardType: "script",
+                dataJson: {
+                  visual: task.notes_md || task.title,
+                  dialogue: "",
+                  status: "idea",
+                },
+              });
+            }}
+            className="flex items-center gap-1 px-2 py-0.5 rounded-lg border text-[10.5px] cursor-pointer hover:bg-cyan-500/15 hover:text-cyan-300 transition-colors"
+            style={{
+              backgroundColor: "var(--bg-surface)",
+              borderColor: "var(--border-subtle)",
+              color: "var(--text-secondary)",
+            }}
+            title="Send this task onto your active Storyboard canvas"
+          >
+            <Layers className="w-3 h-3 text-cyan-400" />
+            Storyboard
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              const linkedAcc = task.social_account_id
+                ? socialAccounts.find((a) => a.id === task.social_account_id)
+                : null;
+              setSelectedTaskId(null);
+              void handoffToCaptionDraft({
+                title: task.title,
+                platform: linkedAcc?.platform || "tiktok",
+                socialAccountId: task.social_account_id,
+                hook: task.title,
+                caption: task.notes_md,
+                hashtags: task.tags.length > 0 ? task.tags.map((t) => `#${t.name}`) : ["#creator"],
+              });
+            }}
+            className="flex items-center gap-1 px-2 py-0.5 rounded-lg border text-[10.5px] cursor-pointer hover:bg-pink-500/15 hover:text-pink-300 transition-colors"
+            style={{
+              backgroundColor: "var(--bg-surface)",
+              borderColor: "var(--border-subtle)",
+              color: "var(--text-secondary)",
+            }}
+            title="Turn this task into a Caption Vault post draft"
+          >
+            <FilePenLine className="w-3 h-3 text-pink-400" />
+            Caption Draft
+          </button>
+          {task.social_account_id && (
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedTaskId(null);
+                void openSocialSplitView({
+                  accountId: task.social_account_id,
+                  splitMode: "tasks",
+                });
+              }}
+              className="flex items-center gap-1 px-2 py-0.5 rounded-lg border text-[10.5px] cursor-pointer hover:bg-emerald-500/15 hover:text-emerald-300 transition-colors"
+              style={{
+                backgroundColor: "var(--bg-surface)",
+                borderColor: "rgba(16,185,129,0.35)",
+                color: "#34D399",
+              }}
+              title="Open the linked Social Space beside your Tasks Split-View"
+            >
+              <ExternalLink className="w-3 h-3" />
+              Open Social Split-View
+            </button>
+          )}
         </div>
 
         {/* Body */}

@@ -1,5 +1,16 @@
 import React, { useEffect, useState } from "react";
-import { Check, Copy, FilePenLine, Hash, Plus, Sparkles, Trash2 } from "lucide-react";
+import {
+  Brain,
+  CalendarPlus,
+  Check,
+  Copy,
+  ExternalLink,
+  FilePenLine,
+  Hash,
+  Plus,
+  Sparkles,
+  Trash2,
+} from "lucide-react";
 import { api } from "../../lib/tauri";
 import { usePulse } from "../../store/PulseContext";
 import type { DraftChecklistItem } from "../../types";
@@ -31,7 +42,17 @@ export const ContentDraftsView: React.FC<{
   filterAccountId,
   accountName,
 }) => {
-  const { contentDrafts, socialAccounts, refreshStudio, pushToast } = usePulse();
+  const {
+    contentDrafts,
+    activeDraftId,
+    setActiveDraftId,
+    socialAccounts,
+    refreshStudio,
+    pushToast,
+    openSocialSplitView,
+    handoffToTask,
+    launchAiPrompt,
+  } = usePulse();
   const [scopeMode, setScopeMode] = useState<"account" | "all">(filterAccountId ? "account" : "all");
   const visibleDrafts =
     filterAccountId && scopeMode === "account"
@@ -41,7 +62,9 @@ export const ContentDraftsView: React.FC<{
             (!d.social_account_id && filterPlatform && d.platform.toLowerCase() === filterPlatform.toLowerCase())
         )
       : contentDrafts;
-  const [selectedId, setSelectedId] = useState<string | null>(visibleDrafts[0]?.id ?? null);
+  const [selectedId, setSelectedId] = useState<string | null>(
+    activeDraftId ?? visibleDrafts[0]?.id ?? null
+  );
   const [title, setTitle] = useState("");
   const [platform, setPlatform] = useState(filterPlatform || "tiktok");
   const [status, setStatus] = useState<"idea" | "drafting" | "ready" | "posted">("drafting");
@@ -53,6 +76,13 @@ export const ContentDraftsView: React.FC<{
   const [newCheck, setNewCheck] = useState("");
 
   const active = visibleDrafts.find((d) => d.id === selectedId) ?? visibleDrafts[0] ?? null;
+
+  useEffect(() => {
+    if (activeDraftId && visibleDrafts.some((d) => d.id === activeDraftId)) {
+      setSelectedId(activeDraftId);
+      setActiveDraftId(null);
+    }
+  }, [activeDraftId, visibleDrafts, setActiveDraftId]);
 
   useEffect(() => {
     if (active) {
@@ -228,6 +258,65 @@ export const ContentDraftsView: React.FC<{
             >
               <Copy className="w-3 h-3" /> Copy Post
             </button>
+            {!compact && (
+              <>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await saveDraft();
+                    void openSocialSplitView({
+                      accountId: active.social_account_id,
+                      platform,
+                      splitMode: "drafts",
+                      copyText: fullCopy,
+                    });
+                  }}
+                  className="flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-medium cursor-pointer hover:bg-emerald-500/15"
+                  style={{
+                    borderColor: "rgba(16,185,129,0.4)",
+                    color: "#34D399",
+                  }}
+                  title="Copy caption & open the matching Social Space beside Caption Vault"
+                >
+                  <ExternalLink className="w-3 h-3" /> Publish Split-View
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const matchedAcc =
+                      (active.social_account_id
+                        ? socialAccounts.find((a) => a.id === active.social_account_id)
+                        : null) ??
+                      socialAccounts.find((a) => a.platform.toLowerCase() === platform.toLowerCase());
+                    void handoffToTask({
+                      title: `Post [${platform.toUpperCase()}]: ${title.trim() || active.title}`,
+                      notesMd: fullCopy,
+                      socialAccountId: matchedAcc?.id ?? null,
+                      horizon: "today",
+                      tagNames: ["content", platform.toLowerCase()],
+                    });
+                  }}
+                  className="flex items-center gap-1 px-2 py-1 rounded-lg border text-[11px] cursor-pointer hover:bg-white/10"
+                  style={{ borderColor: "var(--border-subtle)", color: "var(--text-secondary)" }}
+                  title="Create a linked Today publishing task for this draft"
+                >
+                  <CalendarPlus className="w-3 h-3 text-cyan-400" /> Schedule
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    launchAiPrompt(
+                      `Polish this ${platform.toUpperCase()} post draft (id: ${active.id}, title: "${title}"). Sharpen the 3-second opening hook, tighten the pacing, optimize hashtags, and save the improved version back to Caption Vault:\n\nHook: ${hook}\n\nCaption:\n${caption}\n\nHashtags: ${hashtags.join(" ")}`
+                    )
+                  }
+                  className="p-1.5 rounded-lg border cursor-pointer hover:bg-indigo-500/15"
+                  style={{ borderColor: "var(--border-subtle)", color: "var(--accent-hover)" }}
+                  title="Polish hook & copy in AI Studio"
+                >
+                  <Brain className="w-3.5 h-3.5" />
+                </button>
+              </>
+            )}
             <button
               onClick={async () => {
                 await api.deleteContentDraft(active.id);

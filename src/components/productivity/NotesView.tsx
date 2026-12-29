@@ -1,11 +1,36 @@
 import React, { useEffect, useState } from "react";
-import { Copy, Eye, FileText, Globe, PenLine, Pin, Plus, Trash2 } from "lucide-react";
+import {
+  Brain,
+  Copy,
+  ExternalLink,
+  Eye,
+  FilePenLine,
+  FileText,
+  Globe,
+  Layers,
+  ListPlus,
+  PenLine,
+  Pin,
+  Plus,
+  Trash2,
+} from "lucide-react";
 import { api } from "../../lib/tauri";
 import { usePulse } from "../../store/PulseContext";
 import { SynapseMargin } from "../common/SynapseMargin";
 
 export const NotesView: React.FC<{ compact?: boolean }> = ({ compact }) => {
-  const { notes, tasks, socialAccounts, refreshProductivity, pushToast } = usePulse();
+  const {
+    notes,
+    tasks,
+    socialAccounts,
+    refreshProductivity,
+    pushToast,
+    handoffToTask,
+    handoffToStoryboard,
+    handoffToCaptionDraft,
+    openSocialSplitView,
+    launchAiPrompt,
+  } = usePulse();
   const [selectedId, setSelectedId] = useState<string | null>(notes[0]?.id ?? null);
   const [preview, setPreview] = useState(false);
   const [title, setTitle] = useState("");
@@ -169,7 +194,7 @@ export const NotesView: React.FC<{ compact?: boolean }> = ({ compact }) => {
                 )}
                 <button
                   onClick={() => {
-                    void navigator.clipboard.writeText(content);
+                    void api.copyTextToClipboard(content);
                     pushToast("Copied draft to clipboard", "success");
                   }}
                   className="p-1.5 rounded-lg border hover:bg-white/5 cursor-pointer"
@@ -178,6 +203,90 @@ export const NotesView: React.FC<{ compact?: boolean }> = ({ compact }) => {
                 >
                   <Copy className="w-3.5 h-3.5" />
                 </button>
+                {!compact && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void handoffToTask({
+                          title: title.trim() || activeNote.title,
+                          notesMd: content,
+                          socialAccountId: activeNote.social_account_id,
+                          horizon: "today",
+                        })
+                      }
+                      className="p-1.5 rounded-lg border hover:bg-white/5 cursor-pointer"
+                      style={{ borderColor: "var(--border-subtle)", color: "var(--text-secondary)" }}
+                      title="Convert note into Today Task"
+                    >
+                      <ListPlus className="w-3.5 h-3.5 text-emerald-400" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void handoffToStoryboard({
+                          title: title.trim() || activeNote.title,
+                          body: content,
+                          cardType: "note",
+                        })
+                      }
+                      className="p-1.5 rounded-lg border hover:bg-white/5 cursor-pointer"
+                      style={{ borderColor: "var(--border-subtle)", color: "var(--text-secondary)" }}
+                      title="Pin note onto active Storyboard"
+                    >
+                      <Layers className="w-3.5 h-3.5 text-cyan-400" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const linkedAcc = activeNote.social_account_id
+                          ? socialAccounts.find((a) => a.id === activeNote.social_account_id)
+                          : null;
+                        void handoffToCaptionDraft({
+                          title: title.trim() || activeNote.title,
+                          platform: linkedAcc?.platform || "tiktok",
+                          socialAccountId: activeNote.social_account_id,
+                          hook: title.trim() || activeNote.title,
+                          caption: content,
+                        });
+                      }}
+                      className="p-1.5 rounded-lg border hover:bg-white/5 cursor-pointer"
+                      style={{ borderColor: "var(--border-subtle)", color: "var(--text-secondary)" }}
+                      title="Send note to Caption Vault"
+                    >
+                      <FilePenLine className="w-3.5 h-3.5 text-pink-400" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        launchAiPrompt(
+                          `Turn my Scratchpad note "${title.trim() || activeNote.title}" into an actionable plan, tasks, or social script:\n\n${content}`
+                        )
+                      }
+                      className="p-1.5 rounded-lg border hover:bg-white/5 cursor-pointer"
+                      style={{ borderColor: "var(--border-subtle)", color: "var(--accent-hover)" }}
+                      title="Send note to AI Studio"
+                    >
+                      <Brain className="w-3.5 h-3.5" />
+                    </button>
+                    {activeNote.social_account_id && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void openSocialSplitView({
+                            accountId: activeNote.social_account_id,
+                            splitMode: "notes",
+                          })
+                        }
+                        className="p-1.5 rounded-lg border hover:bg-emerald-500/15 cursor-pointer"
+                        style={{ borderColor: "rgba(16,185,129,0.4)", color: "#34D399" }}
+                        title="Open linked Social Space beside Scratchpad"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </>
+                )}
                 <button
                   onClick={async () => {
                     await api.updateNote({ id: activeNote.id, pinned: !activeNote.pinned });

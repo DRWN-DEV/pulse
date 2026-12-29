@@ -2,6 +2,7 @@ import React, { useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import {
   Activity,
+  ArrowRight,
   Cpu,
   Maximize2,
   Minimize2,
@@ -68,6 +69,8 @@ export const StatusDeck: React.FC = () => {
     pushToast,
     sidebarCollapsed,
     setSidebarCollapsed,
+    flowThread,
+    dismissFlowThread,
   } = usePulse();
 
   const [savingPreset, setSavingPreset] = useState(false);
@@ -187,8 +190,51 @@ export const StatusDeck: React.FC = () => {
         </AnimatePresence>
       </div>
 
-      {/* Center: Quiet Hardware & OS Telemetry */}
-      <StatusTelemetryChip />
+      {/* Center: Contextual Continue-Flow Pill (when active) + Quiet Hardware Telemetry */}
+      <div className="flex items-center gap-2 min-w-0">
+        <AnimatePresence mode="wait">
+          {flowThread && (
+            <motion.div
+              key={flowThread.id}
+              initial={{ opacity: 0, y: 4, scale: 0.96 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: 4, scale: 0.96 }}
+              transition={springs.snappy}
+              className="flex items-center gap-1.5 pl-2 pr-1 h-5 rounded-md border text-[10.5px] shrink-0"
+              style={{
+                backgroundColor: `${flowThread.accent}18`,
+                borderColor: `${flowThread.accent}55`,
+              }}
+            >
+              <span
+                className="w-1.5 h-1.5 rounded-full shrink-0"
+                style={{ backgroundColor: flowThread.accent }}
+              />
+              <span className="truncate max-w-[140px]" style={{ color: "var(--text-secondary)" }}>
+                {flowThread.label}
+              </span>
+              <button
+                type="button"
+                onClick={() => flowThread.run()}
+                className="inline-flex items-center gap-0.5 font-semibold px-1.5 rounded cursor-pointer hover:brightness-125 transition-all"
+                style={{ color: flowThread.accent }}
+              >
+                <span>{flowThread.actionLabel.replace(/\s*→\s*$/, "")}</span>
+                <ArrowRight className="w-2.5 h-2.5" />
+              </button>
+              <button
+                type="button"
+                onClick={dismissFlowThread}
+                className="p-0.5 opacity-55 hover:opacity-100 cursor-pointer"
+                aria-label="Dismiss flow suggestion"
+              >
+                <X className="w-2.5 h-2.5" />
+              </button>
+            </motion.div>
+          )}
+        </AnimatePresence>
+        <StatusTelemetryChip />
+      </div>
 
       {/* Right: Zen Stage Focus Toggle */}
       <div className="flex items-center gap-1.5 shrink-0">

@@ -317,6 +317,14 @@ pub fn setup_tray(app: &AppHandle) -> Result<(), String> {
         None::<&str>,
     )
     .map_err(|e| e.to_string())?;
+    let update_item = MenuItem::with_id(
+        app,
+        "tray_check_updates",
+        "Check for Signed Updates...",
+        true,
+        None::<&str>,
+    )
+    .map_err(|e| e.to_string())?;
     let sep = PredefinedMenuItem::separator(app).map_err(|e| e.to_string())?;
     let quit_item =
         MenuItem::with_id(app, "tray_quit", "Quit Pulse", true, None::<&str>).map_err(|e| e.to_string())?;
@@ -329,6 +337,7 @@ pub fn setup_tray(app: &AppHandle) -> Result<(), String> {
             &shield_item,
             &sleep_item,
             &unlock_popouts,
+            &update_item,
             &sep,
             &quit_item,
         ],
@@ -358,6 +367,10 @@ pub fn setup_tray(app: &AppHandle) -> Result<(), String> {
             }
             "tray_unlock_popouts" => {
                 let _ = crate::windows::restore_all_popouts_clickable(app);
+            }
+            "tray_check_updates" => {
+                bring_main_to_front(app);
+                let _ = app.emit("pulse://check-updates", ());
             }
             "tray_quit" => {
                 app.exit(0);

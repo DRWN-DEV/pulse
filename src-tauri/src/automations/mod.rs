@@ -431,17 +431,12 @@ impl AutomationManager {
                         for auto in autos.into_iter().filter(|a| a.enabled) {
                             let ttype = trigger_type(&auto.trigger);
                             if ttype == "pulse_event" {
-                                let wanted = auto
-                                    .trigger
-                                    .get("event")
-                                    .and_then(|v| v.as_str())
-                                    .unwrap_or("");
-                                if wanted == ev.event_type {
-                                    let tag_filter = auto
-                                        .trigger
-                                        .get("tag_filter")
-                                        .and_then(|v| v.as_str())
-                                        .unwrap_or("")
+                                let wanted = normalize_pulse_event_name(
+                                    trigger_str_field(&auto.trigger, &["event", "event_type"]),
+                                );
+                                let actual = normalize_pulse_event_name(&ev.event_type);
+                                if !wanted.is_empty() && wanted == actual {
+                                    let tag_filter = trigger_str_field(&auto.trigger, &["tag_filter"])
                                         .trim()
                                         .to_ascii_lowercase();
                                     if !tag_filter.is_empty() {
@@ -1207,10 +1202,12 @@ impl AutomationManager {
             "pulse_tool" => {
                 let tool_name = cfg
                     .get("tool_name")
+                    .or_else(|| cfg.get("tool"))
                     .and_then(|v| v.as_str())
                     .unwrap_or("pulse_list_tasks");
                 let arguments = cfg
                     .get("arguments")
+                    .or_else(|| cfg.get("args"))
                     .cloned()
                     .unwrap_or_else(|| json!({}));
                 let res = execute_builtin_tool(&self.db, tool_name, &arguments)?;
@@ -2678,11 +2675,39 @@ fn expand_user_path(raw: &str) -> PathBuf {
     PathBuf::from(trimmed)
 }
 
+fn normalize_pulse_event_name(raw: &str) -> &str {
+    match raw.trim() {
+        "focus_started" => "focus_timer_started",
+        "focus_finished" => "focus_timer_finished",
+        other => other,
+    }
+}
+
+fn trigger_str_field<'a>(trigger: &'a Value, keys: &[&str]) -> &'a str {
+    for key in keys {
+        if let Some(s) = trigger.get(*key).and_then(|v| v.as_str()) {
+            if !s.trim().is_empty() {
+                return s;
+            }
+        }
+        if let Some(s) = trigger
+            .get("config")
+            .and_then(|c| c.get(*key))
+            .and_then(|v| v.as_str())
+        {
+            if !s.trim().is_empty() {
+                return s;
+            }
+        }
+    }
+    ""
+}
+
 fn matches_clipboard_trigger(trigger: &Value, payload: &Value) -> bool {
-    let media_kind = trigger
-        .get("media_kind")
-        .and_then(|v| v.as_str())
-        .unwrap_or("any");
+    let media_kind = {
+        let m = trigger_str_field(trigger, &["media_kind"]);
+        if m.is_empty() { "any" } else { m }
+    };
     let kind = payload.get("kind").and_then(|v| v.as_str()).unwrap_or("text");
     if media_kind == "image" {
         return kind == "image";
@@ -2695,11 +2720,7 @@ fn matches_clipboard_trigger(trigger: &Value, payload: &Value) -> bool {
         .get("content")
         .and_then(|v| v.as_str())
         .unwrap_or("");
-    let pattern = trigger
-        .get("pattern")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .trim();
+    let pattern = trigger_str_field(trigger, &["pattern", "regex"]).trim();
     if pattern.is_empty() {
         return !content.is_empty();
     }
@@ -3034,5 +3055,24 @@ mod tests {
             "operator": "gt",
             "right": "10"
         })));
+    }
+
+    #[test]
+    fn normalizes_event_and_clipboard_trigger_variants() {
+        assert_eq!(normalize_pulse_event_name("focus_started"), "focus_timer_started");
+        assert_eq!(normalize_pulse_event_name("focus_finished"), "focus_timer_finished");
+        assert_eq!(normalize_pulse_event_name("task_completed"), "task_completed");
+
+        let nested_event = json!({ "type": "pulse_event", "config": { "event_type": "focus_started" } });
+        assert_eq!(
+            normalize_pulse_event_name(trigger_str_field(&nested_event, &["event", "event_type"])),
+            "focus_timer_started"
+        );
+
+        let nested_clip = json!({ "type": "clipboard_pattern", "config": { "regex": "tiktok\\.com" } });
+        assert!(matches_clipboard_trigger(
+            &nested_clip,
+            &json!({ "kind": "link", "content": "https://www.tiktok.com/@drwn/video/1" })
+        ));
     }
 }
