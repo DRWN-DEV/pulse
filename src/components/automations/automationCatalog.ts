@@ -45,6 +45,7 @@ export function getNodeLane(nodeType: string): AutomationLane {
   if (
     nodeType === "http_request" ||
     nodeType === "scrape_url" ||
+    nodeType === "run_trend_pulse" ||
     nodeType === "mcp_tool" ||
     nodeType === "cloud_ai_prompt"
   ) {
@@ -459,6 +460,35 @@ export const NODE_CATALOG: NodeMeta[] = [
       url: "https://news.ycombinator.com",
       selector: "",
       recipe_name: "Scheduled Trend Monitor",
+    },
+  },
+  {
+    type: "run_trend_pulse",
+    label: "Autonomous Trend Sweep + AI",
+    lane: "external_cloud",
+    category: "AI & MCP",
+    description:
+      "Concurrently sweep all enabled Trend Collectors (Google Trends, HN, GitHub, Reddit, RSS), cluster breakouts, run Local/Cloud AI strategist synthesis, and feed DARWIN.",
+    color: "#22D3EE",
+    defaultConfig: {
+      run_ai_synthesis: true,
+      absorb_darwin: true,
+      ai_engine: "auto",
+    },
+  },
+  {
+    type: "darwin_absorb",
+    label: "Absorb Star → DARWIN Brain",
+    lane: "native_local",
+    category: "AI & MCP",
+    description:
+      "Absorb dynamic workflow output directly into DARWIN's evolving Constellation Brain with automatic semantic synapses and optional evolution.",
+    color: "#34D399",
+    defaultConfig: {
+      title: "Automated Insight: {{trigger.title}}",
+      content: "{{steps.step_1.output}}",
+      kind: "thought",
+      evolve: true,
     },
   },
   {

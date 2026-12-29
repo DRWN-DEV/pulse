@@ -99,6 +99,16 @@ const SocialViewport = lazy(() =>
 const BrowserView = lazy(() =>
   import("./components/browser/BrowserView").then((m) => ({ default: m.BrowserView }))
 );
+const TrendsDashboardView = lazy(() =>
+  import("./components/trends/TrendsDashboardView").then((m) => ({
+    default: m.TrendsDashboardView,
+  }))
+);
+const DarwinBrainView = lazy(() =>
+  import("./components/darwin/DarwinBrainView").then((m) => ({
+    default: m.DarwinBrainView,
+  }))
+);
 const StoryboardView = lazy(() =>
   import("./components/storyboard/StoryboardView").then((m) => ({ default: m.StoryboardView }))
 );
@@ -253,6 +263,14 @@ const PulseShell: React.FC = () => {
         case "G":
           setSection("browser");
           break;
+        case "y":
+        case "Y":
+          setSection("trends");
+          break;
+        case "d":
+        case "D":
+          setSection("darwin");
+          break;
         case "n":
         case "N":
           e.preventDefault();
@@ -370,6 +388,10 @@ const PulseShell: React.FC = () => {
         return <SocialViewport />;
       case "browser":
         return <BrowserView />;
+      case "trends":
+        return <TrendsDashboardView />;
+      case "darwin":
+        return <DarwinBrainView />;
     }
   };
 

@@ -714,6 +714,43 @@ impl BrainManager {
                 json!({ "url": snap.url, "domain": snap.domain, "items_count": snap.items_count }),
             ));
         }
+        for cluster in self.db.list_trend_clusters(30).unwrap_or_default() {
+            let body = format!(
+                "Stage: {} | Momentum: {:.0}/100 | Sources: {} | Summary: {} | Why: {} | Top: {}",
+                cluster.stage,
+                cluster.momentum_score,
+                cluster.sources.join(", "),
+                cluster.ai_summary,
+                cluster.why_trending,
+                cluster.top_signal_title
+            );
+            docs.push((
+                format!("trend:{}", cluster.id),
+                "trend".to_string(),
+                cluster.id,
+                cluster.topic,
+                body,
+                json!({ "stage": cluster.stage, "momentum": cluster.momentum_score, "convergence": cluster.convergence_count }),
+            ));
+        }
+        for star in self.db.list_darwin_nodes().unwrap_or_default().into_iter().filter(|n| n.kind == "synthesis" || n.kind == "thought").take(60) {
+            let body = format!(
+                "Constellation: {} | Gen {} | Concepts: {} | {} {}",
+                star.constellation_name,
+                star.evolution_gen,
+                star.concepts.join(", "),
+                star.evolved_summary,
+                star.content
+            );
+            docs.push((
+                format!("darwin:{}", star.id),
+                "darwin".to_string(),
+                star.id,
+                star.title,
+                body,
+                json!({ "kind": star.kind, "constellation": star.constellation_name, "gen": star.evolution_gen }),
+            ));
+        }
         for t in self.mcp.list_all_tools().await {
             let body = format!(
                 "MCP Server: {} | Tool: {} | {} | Schema: {}",
@@ -983,6 +1020,8 @@ pub fn validate_automation_spec(spec: &Value) -> Result<crate::models::UpsertAut
         "notify",
         "http_request",
         "scrape_url",
+        "run_trend_pulse",
+        "darwin_absorb",
         "condition",
         "delay",
         "approval_gate",

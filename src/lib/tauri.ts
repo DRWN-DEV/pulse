@@ -26,6 +26,15 @@ import type {
   CopilotBuildAutomationResponse,
   CreateSocialAccountInput,
   CreateTaskInput,
+  DarwinAbsorbInput,
+  DarwinAskRequest,
+  DarwinAskResponse,
+  DarwinEdge,
+  DarwinEvolutionEvent,
+  DarwinGraphPayload,
+  DarwinNode,
+  DarwinSettings,
+  DarwinUpdateNodeInput,
   DraftChecklistItem,
   DrawStroke,
   FocusSession,
@@ -62,12 +71,17 @@ import type {
   Tag,
   Task,
   TimelineEvent,
+  TrendCluster,
+  TrendDashboardPayload,
+  TrendSettings,
+  TrendSource,
   UiContextSnapshot,
   UpdateSocialAccountInput,
   UpdateTaskInput,
   UpsertAutomationInput,
   UpsertBookmarkInput,
   UpsertScrapeRecipeInput,
+  UpsertTrendSourceInput,
   VideoAnalysisResult,
   VideoEngineStatus,
   WorkspacePreset,
@@ -683,6 +697,73 @@ export const api = {
     invoke<void>("browser_delete_scrape_snapshot", { id }),
   browserCaptureScreenshot: (tabId: string, boardId?: string | null) =>
     invoke<StoryboardCard>("browser_capture_screenshot", { tabId, boardId: boardId ?? null }),
+
+  // Autonomous Trend Intelligence Engine
+  trendsGetDashboard: () => invoke<TrendDashboardPayload>("trends_get_dashboard"),
+  trendsRunSweep: (opts?: {
+    sourceIds?: string[] | null;
+    runAiSynthesis?: boolean | null;
+    absorbDarwin?: boolean | null;
+    aiEngine?: string | null;
+  }) =>
+    invoke<TrendDashboardPayload>("trends_run_sweep", {
+      sourceIds: opts?.sourceIds ?? null,
+      runAiSynthesis: opts?.runAiSynthesis ?? null,
+      absorbDarwin: opts?.absorbDarwin ?? null,
+      aiEngine: opts?.aiEngine ?? null,
+    }),
+  trendsSynthesizeClusters: (clusterId?: string | null, aiEngine?: string | null) =>
+    invoke<TrendCluster[]>("trends_synthesize_clusters", {
+      clusterId: clusterId ?? null,
+      aiEngine: aiEngine ?? null,
+    }),
+  trendsUpsertSource: (input: UpsertTrendSourceInput) =>
+    invoke<TrendSource>("trends_upsert_source", { input }),
+  trendsDeleteSource: (id: string) => invoke<void>("trends_delete_source", { id }),
+  trendsUpdateSettings: (settings: TrendSettings) =>
+    invoke<TrendSettings>("trends_update_settings", { settings }),
+  trendsClearData: () => invoke<void>("trends_clear_data"),
+  trendsTrackUrl: (url: string, name?: string | null, category?: string | null) =>
+    invoke<TrendSource>("trends_track_url", {
+      url,
+      name: name ?? null,
+      category: category ?? null,
+    }),
+
+  // DARWIN — Evolving Constellation Knowledge Brain
+  darwinGetGraph: () => invoke<DarwinGraphPayload>("darwin_get_graph"),
+  darwinAbsorbThought: (input: DarwinAbsorbInput) =>
+    invoke<DarwinNode>("darwin_absorb_thought", { input }),
+  darwinAbsorbEcosystem: () =>
+    invoke<{ absorbed: number; synapses_forged: number }>("darwin_absorb_ecosystem"),
+  darwinAbsorbTrendCluster: (clusterId: string) =>
+    invoke<number>("darwin_absorb_trend_cluster", { clusterId }),
+  darwinUpdateNode: (input: DarwinUpdateNodeInput) =>
+    invoke<DarwinNode>("darwin_update_node", { input }),
+  darwinDeleteNode: (id: string) => invoke<void>("darwin_delete_node", { id }),
+  darwinTouchNode: (id: string) => invoke<void>("darwin_touch_node", { id }),
+  darwinLinkNodes: (
+    sourceId: string,
+    targetId: string,
+    relationType?: string | null,
+    evidence?: string | null
+  ) =>
+    invoke<DarwinEdge>("darwin_link_nodes", {
+      sourceId,
+      targetId,
+      relationType: relationType ?? null,
+      evidence: evidence ?? null,
+    }),
+  darwinDeleteEdge: (edgeId: string) => invoke<void>("darwin_delete_edge", { edgeId }),
+  darwinEvolve: (useAi?: boolean, aiEngine?: string | null) =>
+    invoke<DarwinEvolutionEvent>("darwin_evolve", {
+      useAi: useAi ?? true,
+      aiEngine: aiEngine ?? null,
+    }),
+  darwinAsk: (request: DarwinAskRequest) =>
+    invoke<DarwinAskResponse>("darwin_ask", { request }),
+  darwinUpdateSettings: (settings: DarwinSettings) =>
+    invoke<DarwinSettings>("darwin_update_settings", { settings }),
 
   // Settings, Keychain, Telemetry, Window
   getSettings: () => invoke<AppSettings>("get_settings"),

@@ -137,6 +137,18 @@ export const CommandPalette: React.FC = () => {
     const q = query.trim().toLowerCase();
     const all = [
       {
+        id: "act-darwin",
+        label: "Open DARWIN Evolving Constellation Brain (Obsidian × J.A.R.V.I.S.) [D]",
+        icon: <Brain className="w-4 h-4 text-emerald-400" />,
+        run: () => setSection("darwin"),
+      },
+      {
+        id: "act-trends",
+        label: "Open Autonomous Trends Radar Dashboard [Y]",
+        icon: <Sparkles className="w-4 h-4 text-cyan-400" />,
+        run: () => setSection("trends"),
+      },
+      {
         id: "act-browser",
         label: "Open Pulse Browser (Ad-Free Rust WebView + Trend Scraper) [G]",
         icon: <Radar className="w-4 h-4 text-cyan-400" />,

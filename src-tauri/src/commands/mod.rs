@@ -1,6 +1,7 @@
 use crate::automations::AutomationManager;
 use crate::brain::{validate_automation_spec, BrainManager};
 use crate::browser::BrowserManager;
+use crate::darwin::DarwinManager;
 use crate::db::Database;
 use crate::llm::{make_custom_model_record, LocalLlmManager};
 use crate::mcp::ai::{run_ai_command, run_ai_command_streaming};
@@ -12,16 +13,19 @@ use crate::models::{
     AutomationEngineStatus, AutomationRun, BackupInfo, BrainStatus, BrowserBookmark,
     BrowserHistoryEntry, BrowserSettings, BrowserTab, BuiltInMcpStatus, ClipboardItem,
     ContentDraft, CreateGoalInput, CreateHabitInput, CreateNoteInput, CreateSocialAccountInput,
-    CreateStoryboardCardInput, CreateStoryboardEdgeInput, CreateTaskInput, FocusSession,
+    CreateStoryboardCardInput, CreateStoryboardEdgeInput, CreateTaskInput, DarwinAbsorbInput,
+    DarwinAskRequest, DarwinAskResponse, DarwinEdge, DarwinEvolutionEvent, DarwinGraphPayload,
+    DarwinNode, DarwinSettings, DarwinUpdateNodeInput, FocusSession,
     GlobalSearchResult, Goal, Habit, HfModelSearchHit, HfRepoGgufFile, LocalLlmConfig,
     LocalLlmModel, LocalLlmStatus, McpLogEntry, McpMacro, McpMacroRunResult, McpPromptInfo,
     McpResourceInfo, McpServerConfig, McpToolInfo, Note, ParsedQuickCapture, ScrapeRecipe,
     ScrapeSnapshot, SemanticMemoryHit, SocialAccount, SocialBounds, Storyboard, StoryboardCard,
-    StoryboardEdge, Subtask, SystemMetrics, Tag, Task, TimelineEvent, UiContextSnapshot,
+    StoryboardEdge, Subtask, SystemMetrics, Tag, Task, TimelineEvent, TrendCluster,
+    TrendDashboardPayload, TrendSettings, TrendSource, UiContextSnapshot,
     UpdateGoalInput, UpdateLocalLlmConfigInput, UpdateNoteInput, UpdateSettingsInput,
     UpdateStoryboardCardInput, UpdateStoryboardEdgeInput, UpdateTaskInput, UpsertAutomationInput,
     UpsertBookmarkInput, UpsertContentDraftInput, UpsertMcpMacroInput, UpsertMcpServerInput,
-    UpsertScrapeRecipeInput, UpsertWorkspacePresetInput, VideoAnalysisResult, VideoEngineStatus,
+    UpsertScrapeRecipeInput, UpsertTrendSourceInput, UpsertWorkspacePresetInput, VideoAnalysisResult, VideoEngineStatus,
     WorkspacePreset,
 };
 use crate::nlp::parse_quick_capture;
@@ -30,6 +34,7 @@ use crate::system::{
     has_ai_api_key, has_provider_api_key, list_configured_ai_providers, save_ai_api_key,
     save_provider_api_key, sync_all_global_hotkeys, SharedTelemetry,
 };
+use crate::trends::TrendEngine;
 use crate::updater::UpdaterManager;
 use crate::vault::{
     ingest_clipboard_image_now, list_vault_secret_names, read_vault_secret, save_vault_secret,
@@ -48,6 +53,8 @@ pub struct AppState {
     pub llm: LocalLlmManager,
     pub automations: AutomationManager,
     pub brain: BrainManager,
+    pub trends: TrendEngine,
+    pub darwin: DarwinManager,
     pub telemetry: SharedTelemetry,
     pub vault: AssetVault,
     pub updater: UpdaterManager,
@@ -2292,6 +2299,267 @@ pub async fn browser_capture_screenshot(
 #[tauri::command]
 pub fn list_automations(state: State<'_, AppState>) -> Result<Vec<Automation>, String> {
     state.db.list_automations()
+}
+
+// ============================================================
+// AUTONOMOUS TREND INTELLIGENCE ENGINE
+// ============================================================
+
+#[tauri::command]
+pub fn trends_get_dashboard(state: State<'_, AppState>) -> Result<TrendDashboardPayload, String> {
+    state.trends.get_dashboard()
+}
+
+#[tauri::command]
+pub async fn trends_run_sweep(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    source_ids: Option<Vec<String>>,
+    run_ai_synthesis: Option<bool>,
+    absorb_darwin: Option<bool>,
+    ai_engine: Option<String>,
+) -> Result<TrendDashboardPayload, String> {
+    let settings = state.db.get_trend_settings();
+    let res = state
+        .trends
+        .run_sweep(
+            Some(&app),
+            source_ids.as_deref(),
+            run_ai_synthesis.unwrap_or(settings.auto_ai_synthesize),
+            absorb_darwin.unwrap_or(settings.auto_absorb_darwin),
+            ai_engine.as_deref(),
+        )
+        .await?;
+    spawn_brain_reindex(&state.brain);
+    Ok(res)
+}
+
+#[tauri::command]
+pub async fn trends_synthesize_clusters(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    cluster_id: Option<String>,
+    ai_engine: Option<String>,
+) -> Result<Vec<TrendCluster>, String> {
+    let res = state
+        .trends
+        .synthesize_clusters(Some(&app), cluster_id.as_deref(), ai_engine.as_deref())
+        .await?;
+    spawn_brain_reindex(&state.brain);
+    Ok(res)
+}
+
+#[tauri::command]
+pub fn trends_upsert_source(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    input: UpsertTrendSourceInput,
+) -> Result<TrendSource, String> {
+    let saved = state.db.upsert_trend_source(input)?;
+    let _ = app.emit("pulse://trends-updated", ());
+    Ok(saved)
+}
+
+#[tauri::command]
+pub fn trends_delete_source(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<(), String> {
+    state.db.delete_trend_source(&id)?;
+    let _ = app.emit("pulse://trends-updated", ());
+    Ok(())
+}
+
+#[tauri::command]
+pub fn trends_update_settings(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    settings: TrendSettings,
+) -> Result<TrendSettings, String> {
+    let saved = state.db.save_trend_settings(&settings)?;
+    let _ = app.emit("pulse://trends-updated", ());
+    Ok(saved)
+}
+
+#[tauri::command]
+pub fn trends_clear_data(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    state.db.clear_trend_data()?;
+    let _ = app.emit("pulse://trends-updated", ());
+    Ok(())
+}
+
+#[tauri::command]
+pub fn trends_track_url(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    url: String,
+    name: Option<String>,
+    category: Option<String>,
+) -> Result<TrendSource, String> {
+    let clean = url.trim();
+    if clean.is_empty() {
+        return Err("URL is required".to_string());
+    }
+    let host = url::Url::parse(clean)
+        .ok()
+        .and_then(|u| u.host_str().map(str::to_string))
+        .unwrap_or_else(|| "Custom Source".to_string());
+    let is_feed = clean.ends_with(".xml")
+        || clean.ends_with("/feed")
+        || clean.contains("rss")
+        || clean.contains("atom");
+    let saved = state.db.upsert_trend_source(UpsertTrendSourceInput {
+        id: None,
+        name: name.filter(|s| !s.trim().is_empty()).unwrap_or(host),
+        source_type: if is_feed { "rss_atom" } else { "web_scrape" }.to_string(),
+        category: Some(category.unwrap_or_else(|| "custom".to_string())),
+        target: clean.to_string(),
+        keywords_filter: Some(String::new()),
+        enabled: Some(true),
+        color: Some("#06B6D4".to_string()),
+    })?;
+    let _ = app.emit("pulse://trends-updated", ());
+    Ok(saved)
+}
+
+// ============================================================
+// DARWIN — EVOLVING CONSTELLATION KNOWLEDGE BRAIN
+// ============================================================
+
+#[tauri::command]
+pub fn darwin_get_graph(state: State<'_, AppState>) -> Result<DarwinGraphPayload, String> {
+    state.darwin.get_graph()
+}
+
+#[tauri::command]
+pub async fn darwin_absorb_thought(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    input: DarwinAbsorbInput,
+) -> Result<DarwinNode, String> {
+    let star = state.darwin.absorb_thought(Some(&app), input).await?;
+    spawn_brain_reindex(&state.brain);
+    Ok(star)
+}
+
+#[tauri::command]
+pub fn darwin_absorb_ecosystem(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<Value, String> {
+    let (absorbed, linked) = state.darwin.absorb_pulse_ecosystem(Some(&app))?;
+    let gen = state.db.get_darwin_generation();
+    let _ = state.darwin.rebuild_constellations(gen);
+    let _ = app.emit("pulse://darwin-updated", ());
+    Ok(json!({ "absorbed": absorbed, "synapses_forged": linked }))
+}
+
+#[tauri::command]
+pub fn darwin_absorb_trend_cluster(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    cluster_id: String,
+) -> Result<i64, String> {
+    let clusters = state.db.list_trend_clusters(60)?;
+    let target: Vec<TrendCluster> = clusters.into_iter().filter(|c| c.id == cluster_id).collect();
+    if target.is_empty() {
+        return Err("Trend cluster not found".to_string());
+    }
+    let added = state.darwin.absorb_trend_clusters(&target)?;
+    let _ = app.emit("pulse://darwin-updated", ());
+    Ok(added)
+}
+
+#[tauri::command]
+pub fn darwin_update_node(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    input: DarwinUpdateNodeInput,
+) -> Result<DarwinNode, String> {
+    state.darwin.update_star(Some(&app), input)
+}
+
+#[tauri::command]
+pub fn darwin_delete_node(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<(), String> {
+    state.db.delete_darwin_node(&id)?;
+    let _ = app.emit("pulse://darwin-updated", ());
+    Ok(())
+}
+
+#[tauri::command]
+pub fn darwin_touch_node(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    state.db.touch_darwin_node(&id, 0.06)
+}
+
+#[tauri::command]
+pub fn darwin_link_nodes(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    source_id: String,
+    target_id: String,
+    relation_type: Option<String>,
+    evidence: Option<String>,
+) -> Result<DarwinEdge, String> {
+    let (edge, _) = state.db.upsert_darwin_edge(
+        &source_id,
+        &target_id,
+        relation_type.as_deref().unwrap_or("manual"),
+        0.85,
+        evidence.as_deref().unwrap_or("Manually connected"),
+    )?;
+    let _ = app.emit("pulse://darwin-updated", ());
+    Ok(edge)
+}
+
+#[tauri::command]
+pub fn darwin_delete_edge(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    edge_id: String,
+) -> Result<(), String> {
+    state.db.delete_darwin_edge(&edge_id)?;
+    let _ = app.emit("pulse://darwin-updated", ());
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn darwin_evolve(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    use_ai: Option<bool>,
+    ai_engine: Option<String>,
+) -> Result<DarwinEvolutionEvent, String> {
+    let ev = state
+        .darwin
+        .evolve_brain(Some(&app), use_ai.unwrap_or(true), ai_engine.as_deref())
+        .await?;
+    spawn_brain_reindex(&state.brain);
+    Ok(ev)
+}
+
+#[tauri::command]
+pub async fn darwin_ask(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    request: DarwinAskRequest,
+) -> Result<DarwinAskResponse, String> {
+    state.darwin.ask_darwin(Some(&app), request).await
+}
+
+#[tauri::command]
+pub fn darwin_update_settings(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    settings: DarwinSettings,
+) -> Result<DarwinSettings, String> {
+    let saved = state.db.save_darwin_settings(&settings)?;
+    let _ = app.emit("pulse://darwin-updated", ());
+    Ok(saved)
 }
 
 #[tauri::command]

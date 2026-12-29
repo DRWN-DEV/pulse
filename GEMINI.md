@@ -4,7 +4,7 @@ Read [`AGENTS.md`](./AGENTS.md) first for the full architecture map, Rust/React 
 
 ## Quick Reference for Gemini / Antigravity
 - **Stack:** Tauri v2 (Rust backend in `src-tauri/`) + React 19 / TypeScript / Tailwind CSS v4 frontend (`src/`).
-- **Live MCP Control:** Pulse exposes 52 native tools, 10 live resources, and 5 prompts over Streamable HTTP (`http://127.0.0.1:41937/mcp`) and stdio (`pulse.exe --mcp-stdio`).
+- **Live MCP Control:** Pulse exposes 58 native tools, 10 live resources, and 5 prompts over Streamable HTTP (`http://127.0.0.1:41937/mcp`) and stdio (`pulse.exe --mcp-stdio`).
 - **Windows Shell Note:** On Windows PowerShell 5.1, use `npm.cmd` and `;` with `$LASTEXITCODE` checks rather than bash `&&`.
 - **Mandatory Verification Loop:**
   1. `npm run typecheck` + `npm run build`

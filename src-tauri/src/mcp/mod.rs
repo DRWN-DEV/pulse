@@ -52,6 +52,8 @@ pub struct McpManager {
     app_handle: Arc<RwLock<Option<AppHandle>>>,
     automations: Arc<RwLock<Option<crate::automations::AutomationManager>>>,
     brain: Arc<RwLock<Option<crate::brain::BrainManager>>>,
+    trends: Arc<RwLock<Option<crate::trends::TrendEngine>>>,
+    darwin: Arc<RwLock<Option<crate::darwin::DarwinManager>>>,
     elicitations: Arc<Mutex<HashMap<String, tokio::sync::oneshot::Sender<Value>>>>,
     resource_subscriptions: Arc<RwLock<std::collections::HashSet<String>>>,
 }
@@ -74,6 +76,8 @@ impl McpManager {
             app_handle: Arc::new(RwLock::new(None)),
             automations: Arc::new(RwLock::new(None)),
             brain: Arc::new(RwLock::new(None)),
+            trends: Arc::new(RwLock::new(None)),
+            darwin: Arc::new(RwLock::new(None)),
             elicitations: Arc::new(Mutex::new(HashMap::new())),
             resource_subscriptions: Arc::new(RwLock::new(std::collections::HashSet::new())),
         }
@@ -97,6 +101,22 @@ impl McpManager {
 
     pub async fn brain_manager(&self) -> Option<crate::brain::BrainManager> {
         self.brain.read().await.clone()
+    }
+
+    pub async fn attach_trends(&self, mgr: crate::trends::TrendEngine) {
+        *self.trends.write().await = Some(mgr);
+    }
+
+    pub async fn trend_engine(&self) -> Option<crate::trends::TrendEngine> {
+        self.trends.read().await.clone()
+    }
+
+    pub async fn attach_darwin(&self, mgr: crate::darwin::DarwinManager) {
+        *self.darwin.write().await = Some(mgr);
+    }
+
+    pub async fn darwin_manager(&self) -> Option<crate::darwin::DarwinManager> {
+        self.darwin.read().await.clone()
     }
 
     pub async fn subscribe_resource(&self, uri: &str) {

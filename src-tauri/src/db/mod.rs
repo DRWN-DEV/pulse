@@ -1,12 +1,14 @@
 pub mod analytics;
 pub mod automations;
 pub mod browser;
+pub mod darwin;
 pub mod habits;
 pub mod mcp_store;
 pub mod notes;
 pub mod social;
 pub mod studio;
 pub mod tasks;
+pub mod trends;
 
 use crate::brain::register_sqlite_vec_extension;
 use chrono::{Duration, Local, Utc};
@@ -621,6 +623,154 @@ impl Database {
             );
             CREATE INDEX IF NOT EXISTS idx_scrape_snapshots_created ON scrape_snapshots(created_at DESC);
             CREATE INDEX IF NOT EXISTS idx_scrape_snapshots_url ON scrape_snapshots(url);
+
+            -- Autonomous Trend Intelligence Engine
+            CREATE TABLE IF NOT EXISTS trend_sources (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                source_type TEXT NOT NULL,
+                category TEXT NOT NULL DEFAULT 'ai_tech',
+                target TEXT NOT NULL,
+                keywords_filter TEXT NOT NULL DEFAULT '',
+                enabled INTEGER NOT NULL DEFAULT 1,
+                color TEXT NOT NULL DEFAULT '#06B6D4',
+                last_fetched_at TEXT,
+                last_error TEXT,
+                signal_count INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS trend_signals (
+                id TEXT PRIMARY KEY,
+                source_id TEXT NOT NULL,
+                source_name TEXT NOT NULL,
+                source_type TEXT NOT NULL,
+                category TEXT NOT NULL DEFAULT 'ai_tech',
+                title TEXT NOT NULL,
+                url TEXT NOT NULL UNIQUE,
+                summary TEXT NOT NULL DEFAULT '',
+                author TEXT NOT NULL DEFAULT '',
+                image_url TEXT NOT NULL DEFAULT '',
+                engagement_score REAL NOT NULL DEFAULT 0.0,
+                engagement_delta REAL NOT NULL DEFAULT 0.0,
+                velocity_score REAL NOT NULL DEFAULT 0.0,
+                keywords_json TEXT NOT NULL DEFAULT '[]',
+                cluster_id TEXT,
+                first_seen_at TEXT NOT NULL,
+                last_seen_at TEXT NOT NULL,
+                seen_count INTEGER NOT NULL DEFAULT 1
+            );
+            CREATE INDEX IF NOT EXISTS idx_trend_signals_velocity ON trend_signals(velocity_score DESC);
+            CREATE INDEX IF NOT EXISTS idx_trend_signals_last_seen ON trend_signals(last_seen_at DESC);
+
+            CREATE TABLE IF NOT EXISTS trend_clusters (
+                id TEXT PRIMARY KEY,
+                topic TEXT NOT NULL,
+                slug TEXT NOT NULL UNIQUE,
+                category TEXT NOT NULL DEFAULT 'ai_tech',
+                stage TEXT NOT NULL DEFAULT 'rising',
+                momentum_score REAL NOT NULL DEFAULT 0.0,
+                velocity_delta_pct REAL NOT NULL DEFAULT 0.0,
+                convergence_count INTEGER NOT NULL DEFAULT 1,
+                signal_count INTEGER NOT NULL DEFAULT 1,
+                sources_json TEXT NOT NULL DEFAULT '[]',
+                keywords_json TEXT NOT NULL DEFAULT '[]',
+                sample_urls_json TEXT NOT NULL DEFAULT '[]',
+                top_signal_title TEXT NOT NULL DEFAULT '',
+                top_signal_url TEXT NOT NULL DEFAULT '',
+                ai_summary TEXT NOT NULL DEFAULT '',
+                why_trending TEXT NOT NULL DEFAULT '',
+                creative_angles_json TEXT NOT NULL DEFAULT '[]',
+                opportunity_score INTEGER NOT NULL DEFAULT 0,
+                predicted_lifespan TEXT NOT NULL DEFAULT '',
+                recommended_action TEXT NOT NULL DEFAULT '',
+                ai_engine_used TEXT NOT NULL DEFAULT '',
+                sparkline_json TEXT NOT NULL DEFAULT '[]',
+                first_seen_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_trend_clusters_momentum ON trend_clusters(momentum_score DESC);
+
+            CREATE TABLE IF NOT EXISTS trend_velocity_history (
+                id TEXT PRIMARY KEY,
+                cluster_slug TEXT NOT NULL,
+                momentum_score REAL NOT NULL,
+                signal_count INTEGER NOT NULL,
+                recorded_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_trend_history_recorded ON trend_velocity_history(recorded_at DESC);
+
+            -- DARWIN Evolving Constellation Knowledge Brain
+            CREATE TABLE IF NOT EXISTS darwin_constellations (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                theme TEXT NOT NULL DEFAULT '',
+                color TEXT NOT NULL DEFAULT '#22D3EE',
+                star_count INTEGER NOT NULL DEFAULT 0,
+                avg_luminosity REAL NOT NULL DEFAULT 0.7,
+                anchor_x REAL NOT NULL DEFAULT 0.0,
+                anchor_y REAL NOT NULL DEFAULT 0.0,
+                evolution_gen INTEGER NOT NULL DEFAULT 1,
+                summary TEXT NOT NULL DEFAULT '',
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS darwin_nodes (
+                id TEXT PRIMARY KEY,
+                kind TEXT NOT NULL DEFAULT 'thought',
+                source_ref TEXT UNIQUE,
+                title TEXT NOT NULL,
+                content TEXT NOT NULL DEFAULT '',
+                evolved_summary TEXT NOT NULL DEFAULT '',
+                concepts_json TEXT NOT NULL DEFAULT '[]',
+                constellation_id TEXT,
+                constellation_name TEXT NOT NULL DEFAULT 'Uncharted Nebula',
+                importance REAL NOT NULL DEFAULT 0.55,
+                luminosity REAL NOT NULL DEFAULT 0.8,
+                evolution_gen INTEGER NOT NULL DEFAULT 1,
+                access_count INTEGER NOT NULL DEFAULT 0,
+                pinned INTEGER NOT NULL DEFAULT 0,
+                superseded_by TEXT,
+                x REAL NOT NULL DEFAULT 0.0,
+                y REAL NOT NULL DEFAULT 0.0,
+                embedding_json TEXT NOT NULL DEFAULT '[]',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                last_accessed_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_darwin_nodes_kind ON darwin_nodes(kind);
+            CREATE INDEX IF NOT EXISTS idx_darwin_nodes_constellation ON darwin_nodes(constellation_id);
+
+            CREATE TABLE IF NOT EXISTS darwin_edges (
+                id TEXT PRIMARY KEY,
+                source_id TEXT NOT NULL,
+                target_id TEXT NOT NULL,
+                relation_type TEXT NOT NULL DEFAULT 'semantic',
+                weight REAL NOT NULL DEFAULT 0.5,
+                evidence TEXT NOT NULL DEFAULT '',
+                reinforced_count INTEGER NOT NULL DEFAULT 1,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                UNIQUE(source_id, target_id, relation_type)
+            );
+            CREATE INDEX IF NOT EXISTS idx_darwin_edges_source ON darwin_edges(source_id);
+            CREATE INDEX IF NOT EXISTS idx_darwin_edges_target ON darwin_edges(target_id);
+
+            CREATE TABLE IF NOT EXISTS darwin_evolution_log (
+                id TEXT PRIMARY KEY,
+                generation INTEGER NOT NULL,
+                mode TEXT NOT NULL,
+                engine_used TEXT NOT NULL DEFAULT '',
+                nodes_absorbed INTEGER NOT NULL DEFAULT 0,
+                synapses_forged INTEGER NOT NULL DEFAULT 0,
+                synapses_pruned INTEGER NOT NULL DEFAULT 0,
+                stars_refined INTEGER NOT NULL DEFAULT 0,
+                syntheses_born INTEGER NOT NULL DEFAULT 0,
+                constellations_count INTEGER NOT NULL DEFAULT 0,
+                summary TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_darwin_evo_gen ON darwin_evolution_log(generation DESC);
             ",
         )
         .map_err(|e| format!("Migration failed: {e}"))?;
@@ -696,6 +846,30 @@ impl Database {
                     "INSERT OR IGNORE INTO browser_bookmarks (id, title, url, folder, favicon_color, is_speed_dial, sort_order, created_at)
                      VALUES (?1, ?2, ?3, ?4, ?5, 1, ?6, ?7)",
                     params![id, title, url, folder, color, order, now],
+                );
+            }
+        }
+
+        // Seed zero-API-key future-proof Trend Collectors if empty
+        let trend_src_count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM trend_sources", [], |r| r.get(0))
+            .unwrap_or(0);
+        if trend_src_count == 0 {
+            let starter_sources = [
+                ("tsrc-gtrends", "Google Trends Breakout", "google_trends_rss", "viral_creator", "US", "#3B82F6"),
+                ("tsrc-hn", "Hacker News Frontpage", "hackernews_api", "ai_tech", "front_page", "#F59E0B"),
+                ("tsrc-github", "GitHub Rising AI & Dev", "github_trending", "dev_oss", "ai OR agent OR rust", "#A855F7"),
+                ("tsrc-reddit-ai", "Reddit r/artificial", "reddit_json", "ai_tech", "artificial", "#F43F5E"),
+                ("tsrc-reddit-tech", "Reddit r/technology", "reddit_json", "news", "technology", "#FB7185"),
+                ("tsrc-devto", "Dev.to Trending", "devto_api", "dev_oss", "top", "#10B981"),
+                ("tsrc-gnews-ai", "Google News: AI & Creators", "rss_atom", "ai_tech", "https://news.google.com/rss/search?q=AI+agents+OR+creator+economy&hl=en-US&gl=US&ceid=US:en", "#06B6D4"),
+                ("tsrc-ph", "Product Hunt Launches", "rss_atom", "business", "https://www.producthunt.com/feed", "#F97316"),
+            ];
+            for (id, name, stype, cat, target, color) in starter_sources {
+                let _ = conn.execute(
+                    "INSERT OR IGNORE INTO trend_sources (id, name, source_type, category, target, keywords_filter, enabled, color, created_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, '', 1, ?6, ?7)",
+                    params![id, name, stype, cat, target, color, now],
                 );
             }
         }

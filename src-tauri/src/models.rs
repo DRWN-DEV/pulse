@@ -1392,3 +1392,292 @@ pub struct ScrapeSnapshot {
     pub diff_json: String,
     pub created_at: String,
 }
+
+// ============================================================
+// AUTONOMOUS TREND INTELLIGENCE ENGINE
+// ============================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TrendSource {
+    pub id: String,
+    pub name: String,
+    /// "google_trends_rss" | "hackernews_api" | "reddit_json" | "github_trending" | "rss_atom" | "devto_api" | "web_scrape"
+    pub source_type: String,
+    /// "ai_tech" | "viral_creator" | "business" | "dev_oss" | "news" | "custom"
+    pub category: String,
+    /// URL, subreddit name, search query, or geo code (e.g. "US")
+    pub target: String,
+    pub keywords_filter: String,
+    pub enabled: bool,
+    pub color: String,
+    pub last_fetched_at: Option<String>,
+    pub last_error: Option<String>,
+    pub signal_count: i64,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct UpsertTrendSourceInput {
+    pub id: Option<String>,
+    pub name: String,
+    pub source_type: String,
+    pub category: Option<String>,
+    pub target: String,
+    pub keywords_filter: Option<String>,
+    pub enabled: Option<bool>,
+    pub color: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TrendSignal {
+    pub id: String,
+    pub source_id: String,
+    pub source_name: String,
+    pub source_type: String,
+    pub category: String,
+    pub title: String,
+    pub url: String,
+    pub summary: String,
+    pub author: String,
+    pub image_url: String,
+    pub engagement_score: f64,
+    pub engagement_delta: f64,
+    pub velocity_score: f64,
+    pub keywords: Vec<String>,
+    pub cluster_id: Option<String>,
+    pub first_seen_at: String,
+    pub last_seen_at: String,
+    pub seen_count: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TrendCluster {
+    pub id: String,
+    pub topic: String,
+    pub slug: String,
+    pub category: String,
+    /// "breakout" | "accelerating" | "peaking" | "steady" | "cooling"
+    pub stage: String,
+    pub momentum_score: f64,
+    pub velocity_delta_pct: f64,
+    pub convergence_count: i64,
+    pub signal_count: i64,
+    pub sources: Vec<String>,
+    pub keywords: Vec<String>,
+    pub sample_urls: Vec<String>,
+    pub top_signal_title: String,
+    pub top_signal_url: String,
+    pub ai_summary: String,
+    pub why_trending: String,
+    pub creative_angles: Vec<String>,
+    pub opportunity_score: i64,
+    pub predicted_lifespan: String,
+    pub recommended_action: String,
+    pub ai_engine_used: String,
+    pub sparkline: Vec<f64>,
+    pub first_seen_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TrendSettings {
+    pub auto_sync_enabled: bool,
+    pub sync_interval_mins: i64,
+    pub auto_ai_synthesize: bool,
+    pub auto_absorb_darwin: bool,
+    /// "auto" | "local" | "gemini" | "anthropic" | "openai" | "openrouter" | "deepseek" | "groq" | "ollama" | "custom"
+    pub ai_engine: String,
+    pub focus_niches: Vec<String>,
+    pub geo: String,
+}
+
+impl Default for TrendSettings {
+    fn default() -> Self {
+        Self {
+            auto_sync_enabled: true,
+            sync_interval_mins: 180,
+            auto_ai_synthesize: true,
+            auto_absorb_darwin: true,
+            ai_engine: "auto".to_string(),
+            focus_niches: vec![
+                "AI".to_string(),
+                "Rust".to_string(),
+                "Creator Tools".to_string(),
+                "Automation".to_string(),
+            ],
+            geo: "US".to_string(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TrendTimelineBucket {
+    pub label: String,
+    pub total_signals: i64,
+    pub avg_momentum: f64,
+    pub breakouts: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TrendDashboardPayload {
+    pub sources: Vec<TrendSource>,
+    pub clusters: Vec<TrendCluster>,
+    pub signals: Vec<TrendSignal>,
+    pub settings: TrendSettings,
+    pub last_sweep_at: Option<String>,
+    pub is_sweeping: bool,
+    pub total_signals_24h: i64,
+    pub breakout_count: i64,
+    pub convergence_count: i64,
+    pub velocity_timeline: Vec<TrendTimelineBucket>,
+}
+
+// ============================================================
+// DARWIN — EVOLVING CONSTELLATION KNOWLEDGE BRAIN (OBSIDIAN × JARVIS)
+// ============================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DarwinNode {
+    pub id: String,
+    /// "thought" | "note" | "trend" | "goal" | "task" | "storyboard" | "capture" | "synthesis"
+    pub kind: String,
+    pub source_ref: Option<String>,
+    pub title: String,
+    pub content: String,
+    pub evolved_summary: String,
+    pub concepts: Vec<String>,
+    pub constellation_id: Option<String>,
+    pub constellation_name: String,
+    pub importance: f64,
+    pub luminosity: f64,
+    pub evolution_gen: i64,
+    pub access_count: i64,
+    pub pinned: bool,
+    pub superseded_by: Option<String>,
+    pub x: f64,
+    pub y: f64,
+    pub created_at: String,
+    pub updated_at: String,
+    pub last_accessed_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DarwinEdge {
+    pub id: String,
+    pub source_id: String,
+    pub target_id: String,
+    /// "semantic" | "causal" | "evolves_from" | "amplifies" | "contradicts" | "inspired_by" | "wikilink" | "manual"
+    pub relation_type: String,
+    pub weight: f64,
+    pub evidence: String,
+    pub reinforced_count: i64,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DarwinConstellation {
+    pub id: String,
+    pub name: String,
+    pub theme: String,
+    pub color: String,
+    pub star_count: i64,
+    pub avg_luminosity: f64,
+    pub anchor_x: f64,
+    pub anchor_y: f64,
+    pub evolution_gen: i64,
+    pub summary: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DarwinEvolutionEvent {
+    pub id: String,
+    pub generation: i64,
+    /// "fast_rust" | "local_ai" | "cloud_ai"
+    pub mode: String,
+    pub engine_used: String,
+    pub nodes_absorbed: i64,
+    pub synapses_forged: i64,
+    pub synapses_pruned: i64,
+    pub stars_refined: i64,
+    pub syntheses_born: i64,
+    pub constellations_count: i64,
+    pub summary: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DarwinSettings {
+    pub ai_engine: String,
+    pub auto_absorb: bool,
+    pub auto_evolve: bool,
+}
+
+impl Default for DarwinSettings {
+    fn default() -> Self {
+        Self {
+            ai_engine: "auto".to_string(),
+            auto_absorb: true,
+            auto_evolve: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DarwinGraphPayload {
+    pub nodes: Vec<DarwinNode>,
+    pub edges: Vec<DarwinEdge>,
+    pub constellations: Vec<DarwinConstellation>,
+    pub evolution_log: Vec<DarwinEvolutionEvent>,
+    pub settings: DarwinSettings,
+    pub generation: i64,
+    pub total_synapses: i64,
+    pub avg_connectivity: f64,
+    pub last_evolved_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct DarwinAbsorbInput {
+    pub title: String,
+    pub content: String,
+    pub kind: Option<String>,
+    pub concepts: Option<Vec<String>>,
+    pub pinned: Option<bool>,
+    pub run_ai_enrich: Option<bool>,
+    pub ai_engine: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct DarwinUpdateNodeInput {
+    pub id: String,
+    pub title: Option<String>,
+    pub content: Option<String>,
+    pub concepts: Option<Vec<String>>,
+    pub pinned: Option<bool>,
+    pub x: Option<f64>,
+    pub y: Option<f64>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct DarwinAskRequest {
+    pub question: String,
+    pub ai_engine: Option<String>,
+    pub model_override: Option<String>,
+    /// "ask" | "briefing" | "connections" | "challenge"
+    pub mode: Option<String>,
+    pub focus_node_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DarwinAskResponse {
+    pub answer: String,
+    pub engine_used: String,
+    pub activated_node_ids: Vec<String>,
+    pub activated_edge_ids: Vec<String>,
+    pub cited_nodes: Vec<DarwinNode>,
+    pub suggested_synthesis_title: String,
+    pub timestamp: String,
+}

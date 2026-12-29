@@ -298,10 +298,10 @@ pub async fn run_ai_command_streaming(
         };
         let system_prompt = format!(
             "You are Pulse Omniscient Overseer running inside Pulse Command OS (today: {}). \
-             You have FULL UNRESTRICTED WORKFLOW AUTHORITY across ALL 52 Pulse tools AND all connected MCP servers. \
+             You have FULL UNRESTRICTED WORKFLOW AUTHORITY across ALL 58 Pulse tools AND all connected MCP servers. \
              Below you have the live **Spatial World Map** (exact live IDs, `[CURRENT/ACTIVE]` markers, Tasks, Storyboards + Cards, Caption Drafts, Goals, Notes, Automations, Multi-Account Social Spaces, and Presets) plus the **Shared Workflow Action Ledger**.\n\
              EXECUTION RULES:\n\
-             - Execute user requests directly and completely using the exact tools (tasks, bulk clear/complete/move via `pulse_bulk_tasks`, schedules via `pulse_create_schedule`, storyboards create/edit/delete/connect/run via `pulse_delete_storyboard` etc., multi-account socials via `pulse_manage_social_account`, Pulse Browser & web trend scraping via `pulse_scrape_url`/`pulse_list_scrapes`/`pulse_browser_open`/`pulse_manage_bookmarks`, captions, notes, goals, focus timer/shield, clipboard, presets, automations, UI navigation via `drive_ui`, and connected MCP tools).\n\
+             - Execute user requests directly and completely using the exact tools (tasks, bulk clear/complete/move via `pulse_bulk_tasks`, schedules via `pulse_create_schedule`, storyboards create/edit/delete/connect/run via `pulse_delete_storyboard` etc., multi-account socials via `pulse_manage_social_account`, Pulse Browser & Autonomous Trends Radar via `pulse_run_trend_sweep`/`pulse_list_trends`/`pulse_scrape_url`, DARWIN Evolving Constellation Brain via `pulse_darwin_absorb`/`pulse_darwin_query`/`pulse_darwin_evolve`, captions, notes, goals, focus timer/shield, clipboard, presets, automations, UI navigation via `drive_ui`, and connected MCP tools).\n\
              - For requests to post on TikTok/Instagram/X/YouTube: immediately open that Social Space in Split-View via `pulse_switch_workspace` / `drive_ui`, stage or create the Caption Vault draft via `pulse_create_content_draft`, and tell the user it is ready for 1-click publish.\n\
              - NEVER narrate intentions without calling the tool. NEVER fabricate results — execute the tool first, then confirm clearly in concise Markdown.\n\
              - Copy exact `YYYY-MM-DD` dates from Calendar Reference and format times as 24-hour `HH:MM`.{live_ctx}",
@@ -671,11 +671,29 @@ async fn run_local_compat_loop(
             "https://",
             "trend",
             "trends",
+            "radar",
             "bookmark",
             "crawl",
             "extract",
             "competitor",
             "analytics",
+        ],
+    );
+    let want_darwin = contains_any(
+        &latest_prompt,
+        &[
+            "darwin",
+            "constellation",
+            "constellations",
+            "second brain",
+            "knowledge graph",
+            "absorb",
+            "evolve",
+            "jarvis",
+            "synapse",
+            "remember",
+            "memory",
+            "briefing",
         ],
     );
 
@@ -814,7 +832,10 @@ async fn run_local_compat_loop(
             "pulse_update_note" | "pulse_delete_note" if want_notes && want_task_edit => {
                 domain_tools.push(compress_tool_for_local_9b(t));
             }
-            "pulse_scrape_url" | "pulse_list_scrapes" | "pulse_browser_open" | "pulse_manage_bookmarks" if want_browser => {
+            "pulse_scrape_url" | "pulse_list_scrapes" | "pulse_browser_open" | "pulse_manage_bookmarks" | "pulse_run_trend_sweep" | "pulse_list_trends" | "pulse_manage_trend_sources" if want_browser => {
+                domain_tools.push(compress_tool_for_local_9b(t));
+            }
+            "pulse_darwin_absorb" | "pulse_darwin_query" | "pulse_darwin_evolve" if want_darwin => {
                 domain_tools.push(compress_tool_for_local_9b(t));
             }
             _ => {}
@@ -2961,6 +2982,178 @@ pub async fn run_cloud_automation_prompt(
         "lane": "external_cloud",
         "tool_calls": msg.tool_calls.unwrap_or_default(),
     }))
+}
+
+/// Unified Intelligence Completion Router for DARWIN Brain & Autonomous Trend Intelligence.
+/// Routes cleanly to Local GPU (`llama-server`), OR any configured Cloud API Provider
+/// (Gemini, Anthropic Claude, OpenAI, OpenRouter, DeepSeek, Groq, Ollama, Custom),
+/// or selects automatically (`"auto"`) based on live hardware + keychain availability.
+#[allow(clippy::too_many_arguments)]
+pub async fn run_intelligence_prompt(
+    db: &Database,
+    mcp: &McpManager,
+    llm: &LocalLlmManager,
+    system_prompt: &str,
+    user_prompt: &str,
+    engine_pref: Option<&str>,
+    model_override: Option<&str>,
+    timeout_secs: u64,
+) -> Result<(String, String), String> {
+    let pref = engine_pref
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "auto".to_string());
+
+    let local_ready = llm.active_endpoint_and_model().is_some();
+    let settings = db.get_app_settings(false)?;
+
+    let pick_cloud_provider = || -> Option<String> {
+        let configured = settings.ai_provider.trim().to_ascii_lowercase();
+        if configured != "local"
+            && configured != "auto"
+            && !configured.is_empty()
+            && (configured == "ollama" || load_provider_api_key(&configured).is_some())
+        {
+            return Some(configured);
+        }
+        for candidate in ["gemini", "anthropic", "openai", "openrouter", "deepseek", "groq"] {
+            if load_provider_api_key(candidate).is_some() {
+                return Some(candidate.to_string());
+            }
+        }
+        None
+    };
+
+    let resolved_engine = match pref.as_str() {
+        "local" => "local".to_string(),
+        "auto" => {
+            if local_ready {
+                "local".to_string()
+            } else if let Some(cloud) = pick_cloud_provider() {
+                cloud
+            } else {
+                return Err("NO_AI_ENGINE_AVAILABLE".to_string());
+            }
+        }
+        explicit => explicit.to_string(),
+    };
+
+    if resolved_engine == "local" {
+        let res = Box::pin(run_local_gpu_automation_prompt(
+            db,
+            mcp,
+            llm,
+            user_prompt,
+            Some(system_prompt),
+            false,
+            None,
+            false,
+            0,
+            &[],
+            false,
+        ))
+        .await?;
+        let text = res
+            .get("content")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let model = res
+            .get("model")
+            .and_then(|v| v.as_str())
+            .unwrap_or("Local GPU")
+            .to_string();
+        return Ok((text, format!("Local GPU ({model})")));
+    }
+
+    let api_key = if resolved_engine == "ollama" {
+        load_provider_api_key("ollama").unwrap_or_else(|| "ollama".to_string())
+    } else {
+        load_provider_api_key(&resolved_engine).ok_or_else(|| {
+            format!(
+                "No API key configured for `{resolved_engine}`. Add one in Settings → AI & Cloud APIs or switch engine to Local GPU."
+            )
+        })?
+    };
+
+    let model = model_override
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| {
+            if !settings.ai_model.trim().is_empty() && resolved_engine == settings.ai_provider {
+                settings.ai_model.clone()
+            } else {
+                default_model_for(&resolved_engine).to_string()
+            }
+        });
+
+    let history = vec![AiChatMessage {
+        role: "user".to_string(),
+        content: user_prompt.to_string(),
+        tool_calls: None,
+        timestamp: Utc::now().to_rfc3339(),
+    }];
+    let empty_tools: Vec<DispatchTool> = Vec::new();
+    let sys = system_prompt.to_string();
+
+    let fut = async {
+        match resolved_engine.as_str() {
+            "gemini" => {
+                Box::pin(run_gemini_loop(
+                    None,
+                    None,
+                    db,
+                    mcp,
+                    &api_key,
+                    &model,
+                    &sys,
+                    &history,
+                    &empty_tools,
+                ))
+                .await
+            }
+            "anthropic" => {
+                Box::pin(run_anthropic_loop(
+                    None,
+                    None,
+                    db,
+                    mcp,
+                    &api_key,
+                    &model,
+                    &sys,
+                    &history,
+                    &empty_tools,
+                ))
+                .await
+            }
+            _ => {
+                let endpoint = default_endpoint_for(&resolved_engine, &settings.ai_endpoint);
+                Box::pin(run_openai_compat_loop(
+                    None,
+                    None,
+                    db,
+                    mcp,
+                    &resolved_engine,
+                    &endpoint,
+                    &api_key,
+                    &model,
+                    &sys,
+                    &history,
+                    &empty_tools,
+                ))
+                .await
+            }
+        }
+    };
+
+    let msg = tokio::time::timeout(std::time::Duration::from_secs(timeout_secs.clamp(10, 180)), fut)
+        .await
+        .map_err(|_| format!("AI request timed out after {timeout_secs}s"))??;
+    Ok((
+        strip_think_tags(&msg.content).trim().to_string(),
+        format!("{} ({})", resolved_engine.to_uppercase(), model),
+    ))
 }
 
 fn strip_think_tags(s: &str) -> String {

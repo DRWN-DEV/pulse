@@ -44,6 +44,7 @@ import type {
   CopilotUiEvent,
   CreateSocialAccountInput,
   CreateTaskInput,
+  DarwinGraphPayload,
   Goal,
   Habit,
   Horizon,
@@ -67,6 +68,7 @@ import type {
   SystemMetrics,
   Tag,
   Task,
+  TrendDashboardPayload,
   UpdateSocialAccountInput,
   UpdateTaskInput,
   WorkspacePreset,
@@ -227,6 +229,12 @@ interface PulseContextValue {
   closeBrowserTab: (tabId: string) => Promise<void>;
   selectBrowserTab: (tabId: string) => void;
   updateBrowserSettings: (next: BrowserSettings) => Promise<void>;
+  // Autonomous Trends Radar & DARWIN Evolving Brain
+  trendDashboard: TrendDashboardPayload | null;
+  trendsSweeping: boolean;
+  refreshTrends: () => Promise<void>;
+  darwinGraph: DarwinGraphPayload | null;
+  refreshDarwin: () => Promise<void>;
   mcpServers: McpServerConfig[];
   mcpTools: McpToolInfo[];
   mcpResources: McpResourceInfo[];
@@ -413,6 +421,9 @@ export const PulseProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [browserBookmarks, setBrowserBookmarks] = useState<BrowserBookmark[]>([]);
   const [scrapeRecipes, setScrapeRecipes] = useState<ScrapeRecipe[]>([]);
   const [scrapeSnapshots, setScrapeSnapshots] = useState<ScrapeSnapshot[]>([]);
+  const [trendDashboard, setTrendDashboard] = useState<TrendDashboardPayload | null>(null);
+  const [trendsSweeping, setTrendsSweeping] = useState(false);
+  const [darwinGraph, setDarwinGraph] = useState<DarwinGraphPayload | null>(null);
   const [addSocialOpen, setAddSocialOpenState] = useState(false);
   const [socialModalDraft, setSocialModalDraft] = useState<SocialModalDraft | null>(null);
   const setAddSocialOpen = useCallback((v: boolean) => {
@@ -853,6 +864,25 @@ export const PulseProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     [pushToast]
   );
 
+  const refreshTrends = useCallback(async () => {
+    try {
+      const dash = await api.trendsGetDashboard();
+      setTrendDashboard(dash);
+      setTrendsSweeping(dash.is_sweeping);
+    } catch (e) {
+      console.error("Failed to refresh trends dashboard", e);
+    }
+  }, []);
+
+  const refreshDarwin = useCallback(async () => {
+    try {
+      const graph = await api.darwinGetGraph();
+      setDarwinGraph(graph);
+    } catch (e) {
+      console.error("Failed to refresh DARWIN brain", e);
+    }
+  }, []);
+
   const refreshAll = useCallback(async () => {
     const failsafe = window.setTimeout(() => setLoading(false), 3500);
     try {
@@ -862,6 +892,8 @@ export const PulseProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         refreshProductivity(),
         refreshSocial(),
         refreshBrowser(),
+        refreshTrends(),
+        refreshDarwin(),
         refreshMcp(),
         refreshLocalLlm(),
         refreshAutomations(),
@@ -873,7 +905,7 @@ export const PulseProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       window.clearTimeout(failsafe);
       setLoading(false);
     }
-  }, [refreshAutomations, refreshBrowser, refreshLocalLlm, refreshMcp, refreshProductivity, refreshSocial, refreshStudio]);
+  }, [refreshAutomations, refreshBrowser, refreshDarwin, refreshLocalLlm, refreshMcp, refreshProductivity, refreshSocial, refreshStudio, refreshTrends]);
 
   useEffect(() => {
     if (section !== "social") {
@@ -989,6 +1021,11 @@ export const PulseProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         setScrapeSnapshots((prev) => [snap, ...prev.filter((s) => s.id !== snap.id)].slice(0, 40));
         setActiveScrapeSnapshotId(snap.id);
       }),
+      api.onEvent("pulse://trends-updated", () => void refreshTrends()),
+      api.onEvent<{ sweeping: boolean }>("pulse://trends-sweep-state", (ev) => {
+        setTrendsSweeping(Boolean(ev?.sweeping));
+      }),
+      api.onEvent("pulse://darwin-updated", () => void refreshDarwin()),
       api.onEvent<McpLogEntry>("pulse://mcp-log", (entry) => {
         setMcpLogs((prev) => [...prev.slice(-249), entry]);
       }),
@@ -1084,6 +1121,8 @@ export const PulseProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           void refreshAutomations();
           void refreshSocial();
           void refreshBrowser();
+          void refreshTrends();
+          void refreshDarwin();
           void api.getBuiltinMcpStatus().then(setBuiltinMcp).catch(() => {});
         }
       }, 65);
@@ -1113,7 +1152,7 @@ export const PulseProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       document.removeEventListener("visibilitychange", onVisibility);
       unlisteners.forEach((p) => p.then((fn) => fn()).catch(() => {}));
     };
-  }, [pushToast, refreshAll, refreshAutomations, refreshBrainStatus, refreshBrowser, refreshLocalLlm, refreshMcp, refreshProductivity, refreshSocial, refreshStudio]);
+  }, [pushToast, refreshAll, refreshAutomations, refreshBrainStatus, refreshBrowser, refreshDarwin, refreshLocalLlm, refreshMcp, refreshProductivity, refreshSocial, refreshStudio, refreshTrends]);
 
   const timerRef = useRef(timer);
   timerRef.current = timer;
@@ -2219,6 +2258,11 @@ export const PulseProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       closeBrowserTab,
       selectBrowserTab,
       updateBrowserSettings,
+      trendDashboard,
+      trendsSweeping,
+      refreshTrends,
+      darwinGraph,
+      refreshDarwin,
       mcpServers,
       mcpTools,
       mcpResources,
@@ -2353,6 +2397,11 @@ export const PulseProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       closeBrowserTab,
       selectBrowserTab,
       updateBrowserSettings,
+      trendDashboard,
+      trendsSweeping,
+      refreshTrends,
+      darwinGraph,
+      refreshDarwin,
       mcpServers,
       mcpTools,
       mcpResources,

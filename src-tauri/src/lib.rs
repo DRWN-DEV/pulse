@@ -2,6 +2,7 @@ pub mod automations;
 pub mod brain;
 pub mod browser;
 pub mod commands;
+pub mod darwin;
 pub mod db;
 pub mod llm;
 pub mod mcp;
@@ -9,6 +10,7 @@ pub mod models;
 pub mod nlp;
 pub mod social;
 pub mod system;
+pub mod trends;
 pub mod updater;
 pub mod vault;
 pub mod video;
@@ -18,6 +20,7 @@ use automations::AutomationManager;
 use brain::BrainManager;
 use browser::BrowserManager;
 use commands::AppState;
+use darwin::DarwinManager;
 use db::Database;
 use llm::LocalLlmManager;
 use mcp::McpManager;
@@ -28,6 +31,7 @@ use system::{setup_tray, sync_all_global_hotkeys, TelemetryState};
 use tauri::webview::WebviewBuilder;
 use tauri::window::WindowBuilder;
 use tauri::{LogicalPosition, LogicalSize, Manager, WebviewUrl};
+use trends::TrendEngine;
 use updater::UpdaterManager;
 use vault::{spawn_background_automations, spawn_clipboard_watcher, AssetVault};
 
@@ -147,6 +151,13 @@ pub fn run() {
                 automations_mgr.clone(),
                 telemetry.clone(),
             );
+            let darwin_mgr = DarwinManager::new(db.clone(), mcp_mgr.clone(), llm_mgr.clone());
+            let trends_engine = TrendEngine::new(
+                db.clone(),
+                mcp_mgr.clone(),
+                llm_mgr.clone(),
+                darwin_mgr.clone(),
+            );
 
             let init_w = 1480.0;
             let init_h = 920.0;
@@ -186,11 +197,14 @@ pub fn run() {
             );
             spawn_background_automations(handle.clone(), db.clone(), asset_vault.clone());
             updater_mgr.spawn_background_check(handle.clone());
+            trends_engine.spawn_scheduler(handle.clone());
 
             // Start Built-in Pulse MCP + Webhook + Range Media Streaming HTTP Server, Automations & Cognitive Brain
             let mcp_boot = mcp_mgr.clone();
             let auto_boot = automations_mgr.clone();
             let brain_boot = brain_mgr.clone();
+            let trends_boot = trends_engine.clone();
+            let darwin_boot = darwin_mgr.clone();
             let db_boot = db.clone();
             let handle_boot = handle.clone();
             let mcp_enabled = settings.as_ref().map(|s| s.mcp_server_enabled).unwrap_or(true);
@@ -200,6 +214,9 @@ pub fn run() {
                 mcp_boot.attach_app(handle_boot.clone()).await;
                 mcp_boot.attach_automations(auto_boot.clone()).await;
                 mcp_boot.attach_brain(brain_boot.clone()).await;
+                mcp_boot.attach_trends(trends_boot.clone()).await;
+                mcp_boot.attach_darwin(darwin_boot.clone()).await;
+                auto_boot.attach_intelligence(trends_boot, darwin_boot).await;
                 auto_boot.attach_and_start(handle_boot).await;
                 brain_boot.spawn_event_collector();
                 let brain_indexer = brain_boot.clone();
@@ -219,6 +236,8 @@ pub fn run() {
                 llm: llm_mgr,
                 automations: automations_mgr,
                 brain: brain_mgr,
+                trends: trends_engine,
+                darwin: darwin_mgr,
                 telemetry,
                 vault: asset_vault,
                 updater: updater_mgr,
@@ -420,6 +439,28 @@ pub fn run() {
             commands::copilot_build_automation,
             commands::apply_automation_spec,
             commands::resolve_mcp_elicitation,
+            // Autonomous Trend Intelligence Engine
+            commands::trends_get_dashboard,
+            commands::trends_run_sweep,
+            commands::trends_synthesize_clusters,
+            commands::trends_upsert_source,
+            commands::trends_delete_source,
+            commands::trends_update_settings,
+            commands::trends_clear_data,
+            commands::trends_track_url,
+            // DARWIN Evolving Constellation Brain
+            commands::darwin_get_graph,
+            commands::darwin_absorb_thought,
+            commands::darwin_absorb_ecosystem,
+            commands::darwin_absorb_trend_cluster,
+            commands::darwin_update_node,
+            commands::darwin_delete_node,
+            commands::darwin_touch_node,
+            commands::darwin_link_nodes,
+            commands::darwin_delete_edge,
+            commands::darwin_evolve,
+            commands::darwin_ask,
+            commands::darwin_update_settings,
             // Floating Windows, Backups, Vault Secrets & System
             commands::toggle_quick_capture_bar,
             commands::hide_quick_capture_bar,

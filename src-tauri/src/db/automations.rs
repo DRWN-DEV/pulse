@@ -741,6 +741,84 @@ impl Database {
             ],
             scoped_mcp_tools: Some(vec![]),
         })?;
+        self.ensure_trend_darwin_automation_seeded()?;
+        Ok(())
+    }
+
+    pub fn ensure_trend_darwin_automation_seeded(&self) -> Result<(), String> {
+        if self.get_automation("auto-trend-radar-darwin")?.is_some() {
+            return Ok(());
+        }
+        self.upsert_automation(UpsertAutomationInput {
+            id: Some("auto-trend-radar-darwin".to_string()),
+            name: "Autonomous Trend Radar → AI Synthesis → DARWIN Brain".to_string(),
+            description: Some(
+                "Concurrently sweeps Google Trends, Hacker News, GitHub Rising, Reddit, Dev.to, Product Hunt & RSS feeds on schedule, clusters cross-source breakouts, runs Local/Cloud AI strategist synthesis, absorbs insights into DARWIN's Constellation Brain, and sends a breakout alert."
+                    .to_string(),
+            ),
+            icon: Some("radar".to_string()),
+            color: Some("#06B6D4".to_string()),
+            enabled: Some(true),
+            strict_local: Some(false),
+            builder_mode: Some("linear".to_string()),
+            trigger: json!({
+                "type": "schedule",
+                "interval_mins": 360
+            }),
+            nodes: vec![
+                AutomationNode {
+                    id: "step_sweep".to_string(),
+                    node_type: "run_trend_pulse".to_string(),
+                    label: "Multi-Source Trend Sweep + AI".to_string(),
+                    x: 80.0,
+                    y: 120.0,
+                    config: json!({
+                        "run_ai_synthesis": true,
+                        "absorb_darwin": true,
+                        "ai_engine": "auto"
+                    }),
+                },
+                AutomationNode {
+                    id: "step_absorb".to_string(),
+                    node_type: "darwin_absorb".to_string(),
+                    label: "Absorb Sweep Digest → DARWIN".to_string(),
+                    x: 420.0,
+                    y: 120.0,
+                    config: json!({
+                        "title": "Trend Radar Sweep: {{steps.step_sweep.top_topic}}",
+                        "content": "Breakouts: {{steps.step_sweep.breakout_count}} | Cross-source convergences: {{steps.step_sweep.convergence_count}}\n\nTop Trends:\n{{steps.step_sweep.top_trends_digest}}\n\nLead Insight: {{steps.step_sweep.top_summary}}",
+                        "kind": "trend",
+                        "evolve": true
+                    }),
+                },
+                AutomationNode {
+                    id: "step_alert".to_string(),
+                    node_type: "notify".to_string(),
+                    label: "Breakout Trend Alert".to_string(),
+                    x: 760.0,
+                    y: 120.0,
+                    config: json!({
+                        "title": "Pulse Trend Radar · {{steps.step_sweep.breakout_count}} Breakouts",
+                        "body": "Lead breakout: {{steps.step_sweep.top_topic}} — absorbed into DARWIN Brain."
+                    }),
+                },
+            ],
+            edges: vec![
+                AutomationEdge {
+                    id: "e-tr-1".to_string(),
+                    from: "step_sweep".to_string(),
+                    to: "step_absorb".to_string(),
+                    condition_branch: None,
+                },
+                AutomationEdge {
+                    id: "e-tr-2".to_string(),
+                    from: "step_absorb".to_string(),
+                    to: "step_alert".to_string(),
+                    condition_branch: None,
+                },
+            ],
+            scoped_mcp_tools: Some(vec![]),
+        })?;
         Ok(())
     }
 }

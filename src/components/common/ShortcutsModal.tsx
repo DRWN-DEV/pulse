@@ -18,6 +18,8 @@ const SHORTCUTS = [
   { keys: ["7"], desc: "Jump to Content Drafts & Caption Vault" },
   { keys: ["8"], desc: "Jump to Rust Clipboard History Vault" },
   { keys: ["9", "/", "G"], desc: "Jump to Pulse Browser (Ad-Free Web & Trend Scraper)" },
+  { keys: ["Y"], desc: "Jump to Autonomous Trends Radar Dashboard" },
+  { keys: ["D"], desc: "Jump to DARWIN Evolving Constellation Brain (Obsidian × J.A.R.V.I.S.)" },
   { keys: ["Ctrl", "T"], desc: "New Tab (inside Pulse Browser)" },
   { keys: ["Ctrl", "W"], desc: "Close Tab (inside Pulse Browser)" },
   { keys: ["Ctrl", "L"], desc: "Focus Omnibox URL/Search bar (inside Pulse Browser)" },

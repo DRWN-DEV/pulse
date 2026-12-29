@@ -64,6 +64,8 @@ pub struct AutomationManager {
     llm: LocalLlmManager,
     vault: AssetVault,
     app_handle: Arc<RwLock<Option<AppHandle>>>,
+    trends: Arc<RwLock<Option<crate::trends::TrendEngine>>>,
+    darwin: Arc<RwLock<Option<crate::darwin::DarwinManager>>>,
     event_tx: broadcast::Sender<PulseBusEvent>,
     active_runs: Arc<AtomicUsize>,
     // Lane 1: Native Local telemetry
@@ -97,6 +99,8 @@ impl AutomationManager {
             llm,
             vault,
             app_handle: Arc::new(RwLock::new(None)),
+            trends: Arc::new(RwLock::new(None)),
+            darwin: Arc::new(RwLock::new(None)),
             event_tx,
             active_runs: Arc::new(AtomicUsize::new(0)),
             native_lane_active: Arc::new(AtomicUsize::new(0)),
@@ -112,6 +116,15 @@ impl AutomationManager {
                 watched_dirs: 0,
             })),
         }
+    }
+
+    pub async fn attach_intelligence(
+        &self,
+        trends: crate::trends::TrendEngine,
+        darwin: crate::darwin::DarwinManager,
+    ) {
+        *self.trends.write().await = Some(trends);
+        *self.darwin.write().await = Some(darwin);
     }
 
     pub async fn attach_and_start(&self, app: AppHandle) {
@@ -1563,6 +1576,60 @@ impl AutomationManager {
                 ))
             }
 
+            "darwin_absorb" => {
+                let title = cfg
+                    .get("title")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("Automation Insight")
+                    .to_string();
+                let content = cfg
+                    .get("content")
+                    .or_else(|| cfg.get("body"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let kind = cfg
+                    .get("kind")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("thought")
+                    .to_string();
+                let evolve = cfg
+                    .get("evolve")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                if let Some(darwin) = self.darwin.read().await.clone() {
+                    let app_opt = self.app_handle.read().await.clone();
+                    let star = darwin
+                        .absorb_thought(
+                            app_opt.as_ref(),
+                            crate::models::DarwinAbsorbInput {
+                                title,
+                                content,
+                                kind: Some(kind),
+                                concepts: None,
+                                pinned: Some(false),
+                                run_ai_enrich: Some(false),
+                                ai_engine: None,
+                            },
+                        )
+                        .await?;
+                    if evolve {
+                        let _ = darwin.evolve_brain(app_opt.as_ref(), false, None).await;
+                    }
+                    Ok((
+                        json!({
+                            "absorbed": true,
+                            "star_id": star.id,
+                            "title": star.title,
+                            "constellation": star.constellation_name
+                        }),
+                        None,
+                    ))
+                } else {
+                    Err("DARWIN Brain engine not attached yet".to_string())
+                }
+            }
+
             "extract_storyboard_beats" => {
                 let asset_hash = cfg
                     .get("asset_hash")
@@ -2374,6 +2441,42 @@ impl AutomationManager {
                         }
                     }
                 }
+                "run_trend_pulse" => {
+                    let run_ai = cfg
+                        .get("run_ai_synthesis")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(true);
+                    let absorb = cfg
+                        .get("absorb_darwin")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(true);
+                    let ai_engine = cfg.get("ai_engine").and_then(|v| v.as_str());
+                    if let Some(trends) = self.trends.read().await.clone() {
+                        let app_opt = self.app_handle.read().await.clone();
+                        let dash = trends
+                            .run_sweep(app_opt.as_ref(), None, run_ai, absorb, ai_engine)
+                            .await?;
+                        let top = dash.clusters.first();
+                        let top_list: Vec<String> = dash
+                            .clusters
+                            .iter()
+                            .take(6)
+                            .map(|c| format!("{} ({:.0}/100, {} sources)", c.topic, c.momentum_score, c.convergence_count))
+                            .collect();
+                        Ok(json!({
+                            "ok": true,
+                            "total_signals_24h": dash.total_signals_24h,
+                            "breakout_count": dash.breakout_count,
+                            "convergence_count": dash.convergence_count,
+                            "top_topic": top.map(|c| c.topic.clone()).unwrap_or_default(),
+                            "top_summary": top.map(|c| c.ai_summary.clone()).unwrap_or_default(),
+                            "top_trends_digest": top_list.join(" | "),
+                            "clusters_count": dash.clusters.len()
+                        }))
+                    } else {
+                        Err("Trend Intelligence Engine not attached yet".to_string())
+                    }
+                }
                 "mcp_tool" => self.run_mcp_tool_once(auto, cfg, timeout_secs).await,
                 "cloud_ai_prompt" => {
                     let prompt = cfg
@@ -2546,7 +2649,7 @@ impl AutomationManager {
 pub fn classify_node_lane(node_type: &str) -> &'static str {
     match node_type {
         "local_ai_prompt" | "analyze_video" | "generate_social_pack" => "local_gpu",
-        "http_request" | "scrape_url" | "mcp_tool" | "cloud_ai_prompt" => "external_cloud",
+        "http_request" | "scrape_url" | "run_trend_pulse" | "mcp_tool" | "cloud_ai_prompt" => "external_cloud",
         _ => "native_local",
     }
 }

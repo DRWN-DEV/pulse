@@ -179,8 +179,8 @@ const MANUAL_SECTIONS: ManualSection[] = [
         body: "Run 100% locally on your GPU (Ornith-1.5 9B, Qwen 3.5, or any HuggingFace GGUF) OR configure API keys in Settings → AI & Cloud APIs for Google Gemini, Anthropic Claude, OpenAI ChatGPT, OpenRouter, DeepSeek, Groq, or local Ollama. Switch providers directly from AI Studio's top bar.",
       },
       {
-        heading: "Full 52-Tool Workflow Authority",
-        body: "Both Local AI and Cloud APIs see your live Spatial World Map (including which Storyboard/Social/Tab is currently active) and can create, edit, bulk-clear, scrape websites/trends, or automate anything across Tasks, Schedules, Storyboards, Captions, Notes, Goals, Multi-Account Socials, Pulse Browser, Focus Shield, Clipboard, Presets, and external MCP tools.",
+        heading: "Full 58-Tool Workflow Authority",
+        body: "Both Local AI and Cloud APIs see your live Spatial World Map (including which Storyboard/Social/Tab is currently active) and can create, edit, bulk-clear, run autonomous multi-source Trend Sweeps, absorb & evolve DARWIN Brain constellations, or automate anything across Tasks, Schedules, Storyboards, Captions, Notes, Goals, Multi-Account Socials, Pulse Browser, Focus Shield, Clipboard, Presets, and external MCP tools.",
       },
       {
         heading: "Try These Real Commands",
@@ -216,7 +216,7 @@ const MANUAL_SECTIONS: ManualSection[] = [
       },
       {
         heading: "Connect External AI Agents to Pulse MCP",
-        body: "Pulse runs a built-in MCP server exposing all 52 tools, 10 resources, and 5 prompts over Streamable HTTP (http://127.0.0.1:41937/mcp) or headless stdio (pulse.exe --mcp-stdio) for Antigravity, Claude Desktop, or Cursor.",
+        body: "Pulse runs a built-in MCP server exposing all 58 tools, 10 resources, and 5 prompts over Streamable HTTP (http://127.0.0.1:41937/mcp) or headless stdio (pulse.exe --mcp-stdio) for Antigravity, Claude Desktop, or Cursor.",
         example: "http://127.0.0.1:41937/mcp",
         shortcut: "M",
       },
@@ -299,7 +299,7 @@ export const PulseManual: React.FC = () => {
             className="text-[10px] font-mono px-2 py-0.5 rounded-full shrink-0 flex items-center gap-1"
             style={{ backgroundColor: "var(--accent-soft)", color: "var(--accent-hover)" }}
           >
-            <Sparkles className="w-2.5 h-2.5" /> 52 AI/MCP Tools
+            <Sparkles className="w-2.5 h-2.5" /> 58 AI/MCP Tools
           </span>
         </div>
 

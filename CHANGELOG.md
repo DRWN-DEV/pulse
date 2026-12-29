@@ -3,6 +3,21 @@
 All notable changes to **Pulse** will be documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.0] - 2026-12-29
+
+### Added
+- **Autonomous Trends Radar Engine & Detailed Dashboard (`src-tauri/src/trends/`, `TrendsDashboardView.tsx`, shortcut `Y`):**
+  - **Future-Proof Multi-Protocol Zero-API-Key Collectors:** Concurrently sweeps Google Trends Daily RSS, Hacker News Algolia API, Reddit JSON feeds, GitHub Rising Repos API, Dev.to API, universal RSS/Atom (YouTube, Google News, Substack, Product Hunt, blogs), and custom webpage HTML scraping via Tokio (`buffer_unordered(6)`).
+  - **Cross-Source Convergence & Momentum Velocity Engine:** Deduplicates signals in SQLite, tracks engagement surges, detects cross-platform convergence (2+ independent sources breaking the same topic), classifies trend stages (`BREAKOUT` / `ACCELERATING` / `PEAKING` / `STEADY`), and records time-series sparklines & velocity curves.
+  - **Local GPU AI & Cloud API Strategist Synthesis:** Generates structured trend briefs, catalysts, 3 viral content/builder angles, opportunity scores, and predicted lifespans using Local GPU AI OR any configured Cloud AI API (Gemini, Claude, OpenAI, OpenRouter, DeepSeek, Groq, Ollama), with automatic deterministic fallback offline.
+  - **Built-In Tokio Scheduler & Automation Engine Parity:** Configurable background sweep intervals (`30m` to `Daily`), 1-click **Track Trend** button inside Pulse Browser, new `run_trend_pulse` & `darwin_absorb` Automation nodes, and a pre-seeded **"Autonomous Trend Radar → AI Synthesis → DARWIN Brain"** workflow.
+- **DARWIN — Living, Evolving Constellation Knowledge Brain (`src-tauri/src/darwin/`, `DarwinBrainView.tsx`, `ConstellationCanvas.tsx`, shortcut `D`):**
+  - **Obsidian × J.A.R.V.I.S. Evolving Architecture (A-MEM + Graphiti + Hebbian Plasticity):** Automatically absorbs Notes, Breakout Trends, Goals, Tasks, Storyboards, Captions, and direct Markdown thoughts (with full `[[Wikilink]]` parsing), computing 128-dim semantic embeddings and auto-wiring synapses across your entire galaxy.
+  - **Generation-by-Generation Evolution (`Evolve Brain`):** Advances DARWIN's Generation (`GEN 1 → GEN 2 → ...`), performs A-MEM retroactive refinement on existing stars, prunes weak unreinforced noise links (Ebbinghaus decay), organizes stars into named celestial **Constellations**, and births glowing **Emergent Synthesis Superstars** using Local GPU AI or Cloud AI APIs.
+  - **60fps Interactive Cosmic Starfield Canvas:** High-DPI HTML5 Canvas with parallax starfield, constellation nebula halos, smooth force-directed physics, drag-to-pin, pan/zoom/fly-to-star, color-coded knowledge archetypes, and animated synaptic light packets illuminating recalled pathways live during queries.
+  - **J.A.R.V.I.S. Hybrid Graph-RAG Console & Star Inspector:** Ask anything or launch 1-click directives (*Daily Brief*, *Hidden Links*, *Blindspots*) traversing 2-hop synapses with live Hebbian luminosity reinforcement, clickable cited stars, recursive Superstar absorption, Obsidian-style Markdown + `[[wikilink]]` editing, manual synapse linking, and Evolution DNA Timeline.
+- **58 Built-In AI & MCP Tools:** Added `pulse_run_trend_sweep`, `pulse_list_trends`, `pulse_manage_trend_sources`, `pulse_darwin_absorb`, `pulse_darwin_query`, and `pulse_darwin_evolve`.
+
 ## [1.1.0] - 2026-12-29
 
 ### Added

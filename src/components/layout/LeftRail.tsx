@@ -12,9 +12,11 @@ import {
   ClipboardList,
   Compass,
   Cpu,
+  Dna,
   FilePenLine,
   FileText,
   Filter,
+  Flame,
   Globe,
   Inbox,
   Keyboard,
@@ -138,6 +140,8 @@ export const LeftRail: React.FC = () => {
     openBrowserUrl,
     refreshBrowser,
     pushToast,
+    trendDashboard,
+    darwinGraph,
   } = usePulse();
 
   const [expandedPlatforms, setExpandedPlatforms] = useState<Record<string, boolean>>({});
@@ -152,8 +156,8 @@ export const LeftRail: React.FC = () => {
     plan: "today",
     studio: "storyboard",
     social: "social",
-    browser: "browser",
-    neural: "local_ai",
+    browser: "trends",
+    neural: "darwin",
   });
 
   const activeChamber = chamberForSection(section);
@@ -272,6 +276,14 @@ export const LeftRail: React.FC = () => {
   ];
 
   const neuralEntries: NavEntry[] = [
+    {
+      id: "darwin",
+      label: "DARWIN Brain",
+      icon: <Dna className="w-4 h-4" />,
+      badge: `G${darwinGraph?.generation ?? 1}`,
+      badgeTone: "emerald",
+      kbd: "D",
+    },
     {
       id: "local_ai",
       label: "Local AI Studio",
@@ -1096,6 +1108,44 @@ export const LeftRail: React.FC = () => {
 
                 {activeChamber === "browser" && (
                   <div className="space-y-3.5">
+                    {/* Primary Switcher: Autonomous Trends Radar + Native Pulse Browser */}
+                    <div className="space-y-1">
+                      <button
+                        type="button"
+                        onClick={() => setSection("trends")}
+                        className="w-full flex items-center gap-2 px-2.5 py-2 rounded-xl text-[12px] font-semibold cursor-pointer transition-all"
+                        style={{
+                          backgroundColor: section === "trends" ? "rgba(6, 182, 212, 0.16)" : "var(--bg-canvas)",
+                          color: section === "trends" ? "#22D3EE" : "var(--text-secondary)",
+                          boxShadow: section === "trends" ? "inset 2px 0 0 #06B6D4" : undefined,
+                        }}
+                      >
+                        <Flame className="w-4 h-4 shrink-0" />
+                        <span className="flex-1 text-left truncate">Trends Radar</span>
+                        {(trendDashboard?.breakout_count ?? 0) > 0 ? (
+                          <span className="text-[9.5px] font-mono px-1.5 py-0.5 rounded-full bg-rose-500/20 text-rose-300">
+                            {trendDashboard?.breakout_count} 🔥
+                          </span>
+                        ) : (
+                          <span className="text-[9.5px] font-mono opacity-60">Y</span>
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setSection("browser")}
+                        className="w-full flex items-center gap-2 px-2.5 py-2 rounded-xl text-[12px] font-semibold cursor-pointer transition-all"
+                        style={{
+                          backgroundColor: section === "browser" ? "rgba(6, 182, 212, 0.16)" : "var(--bg-canvas)",
+                          color: section === "browser" ? "#22D3EE" : "var(--text-secondary)",
+                          boxShadow: section === "browser" ? "inset 2px 0 0 #06B6D4" : undefined,
+                        }}
+                      >
+                        <Globe className="w-4 h-4 shrink-0" />
+                        <span className="flex-1 text-left truncate">Pulse Browser</span>
+                        <span className="text-[9.5px] font-mono opacity-65">{browserTabs.length}</span>
+                      </button>
+                    </div>
+
                     {/* Live Rust Shield Summary Pill */}
                     <div
                       className="p-2.5 rounded-xl border flex items-center justify-between gap-2"

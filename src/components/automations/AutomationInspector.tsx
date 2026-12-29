@@ -1278,6 +1278,84 @@ export const AutomationInspector: React.FC<AutomationInspectorProps> = ({
             </>
           )}
 
+          {selectedNode.node_type === "run_trend_pulse" && (
+            <>
+              <div className="space-y-1">
+                <label className="text-[10.5px] opacity-70">AI Synthesis Engine</label>
+                <select
+                  value={String(cfg.ai_engine ?? "auto")}
+                  onChange={(e) => setCfg({ ai_engine: e.target.value })}
+                  className={inputCls}
+                  style={inputStyle}
+                >
+                  <option value="auto">Auto (Local GPU → Cloud)</option>
+                  <option value="local">Local GPU Only</option>
+                  <option value="gemini">Gemini API</option>
+                  <option value="anthropic">Claude API</option>
+                  <option value="openai">OpenAI API</option>
+                  <option value="openrouter">OpenRouter</option>
+                </select>
+              </div>
+              <label className="flex items-center gap-2 text-[11px] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={Boolean(cfg.run_ai_synthesis ?? true)}
+                  onChange={(e) => setCfg({ run_ai_synthesis: e.target.checked })}
+                />
+                Synthesize breakout clusters with AI
+              </label>
+              <label className="flex items-center gap-2 text-[11px] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={Boolean(cfg.absorb_darwin ?? true)}
+                  onChange={(e) => setCfg({ absorb_darwin: e.target.checked })}
+                />
+                Auto-absorb breakout trends into DARWIN Brain
+              </label>
+              <div
+                className="p-2 rounded-lg border text-[10px] font-mono space-y-0.5"
+                style={{ borderColor: "var(--border-subtle)", backgroundColor: "var(--bg-canvas)", color: "var(--text-muted)" }}
+              >
+                <div className="text-cyan-400 font-semibold">Downstream Output Variables:</div>
+                <div>{`{{steps.${selectedNode.id}.top_topic}}`} · {`{{steps.${selectedNode.id}.breakout_count}}`}</div>
+                <div>{`{{steps.${selectedNode.id}.top_trends_digest}}`}</div>
+              </div>
+            </>
+          )}
+
+          {selectedNode.node_type === "darwin_absorb" && (
+            <>
+              <div className="space-y-1">
+                <label className="text-[10.5px] opacity-70">Star Title</label>
+                <input
+                  value={String(cfg.title ?? "")}
+                  onChange={(e) => setCfg({ title: e.target.value })}
+                  className={inputCls}
+                  style={inputStyle}
+                  placeholder="Trend Digest: {{steps.step_1.top_topic}}"
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="text-[10.5px] opacity-70">Star Content (supports [[Wikilinks]])</label>
+                <textarea
+                  rows={4}
+                  value={String(cfg.content ?? "")}
+                  onChange={(e) => setCfg({ content: e.target.value })}
+                  className={`${inputCls} font-mono resize-y`}
+                  style={inputStyle}
+                />
+              </div>
+              <label className="flex items-center gap-2 text-[11px] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={Boolean(cfg.evolve ?? true)}
+                  onChange={(e) => setCfg({ evolve: e.target.checked })}
+                />
+                Run Fast Synaptic Evolution after absorption
+              </label>
+            </>
+          )}
+
           {selectedNode.node_type === "scrape_url" && (
             <>
               <div className="space-y-1">

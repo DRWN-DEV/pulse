@@ -19,7 +19,9 @@ export type AppSection =
   | "automations"
   | "mcp"
   | "social"
-  | "browser";
+  | "browser"
+  | "trends"
+  | "darwin";
 
 export interface Tag {
   id: string;
@@ -750,6 +752,8 @@ export type AutomationNodeType =
   | "notify"
   | "http_request"
   | "scrape_url"
+  | "run_trend_pulse"
+  | "darwin_absorb"
   | "condition"
   | "delay"
   | "approval_gate";
@@ -1254,4 +1258,272 @@ export interface ScrapeSnapshot {
   payload_json: string;
   diff_json: string;
   created_at: string;
+}
+
+// ============================================================
+// AUTONOMOUS TREND INTELLIGENCE ENGINE
+// ============================================================
+
+export type TrendSourceType =
+  | "google_trends_rss"
+  | "hackernews_api"
+  | "reddit_json"
+  | "github_trending"
+  | "rss_atom"
+  | "devto_api"
+  | "web_scrape";
+
+export type TrendCategory =
+  | "ai_tech"
+  | "viral_creator"
+  | "business"
+  | "dev_oss"
+  | "news"
+  | "custom";
+
+export interface TrendSource {
+  id: string;
+  name: string;
+  source_type: TrendSourceType | string;
+  category: TrendCategory | string;
+  target: string;
+  keywords_filter: string;
+  enabled: boolean;
+  color: string;
+  last_fetched_at: string | null;
+  last_error: string | null;
+  signal_count: number;
+  created_at: string;
+}
+
+export interface UpsertTrendSourceInput {
+  id?: string | null;
+  name: string;
+  source_type: string;
+  category?: string | null;
+  target: string;
+  keywords_filter?: string | null;
+  enabled?: boolean | null;
+  color?: string | null;
+}
+
+export interface TrendSignal {
+  id: string;
+  source_id: string;
+  source_name: string;
+  source_type: string;
+  category: string;
+  title: string;
+  url: string;
+  summary: string;
+  author: string;
+  image_url: string;
+  engagement_score: number;
+  engagement_delta: number;
+  velocity_score: number;
+  keywords: string[];
+  cluster_id: string | null;
+  first_seen_at: string;
+  last_seen_at: string;
+  seen_count: number;
+}
+
+export interface TrendCluster {
+  id: string;
+  topic: string;
+  slug: string;
+  category: string;
+  stage: "breakout" | "accelerating" | "peaking" | "steady" | "cooling" | string;
+  momentum_score: number;
+  velocity_delta_pct: number;
+  convergence_count: number;
+  signal_count: number;
+  sources: string[];
+  keywords: string[];
+  sample_urls: string[];
+  top_signal_title: string;
+  top_signal_url: string;
+  ai_summary: string;
+  why_trending: string;
+  creative_angles: string[];
+  opportunity_score: number;
+  predicted_lifespan: string;
+  recommended_action: string;
+  ai_engine_used: string;
+  sparkline: number[];
+  first_seen_at: string;
+  updated_at: string;
+}
+
+export interface TrendSettings {
+  auto_sync_enabled: boolean;
+  sync_interval_mins: number;
+  auto_ai_synthesize: boolean;
+  auto_absorb_darwin: boolean;
+  ai_engine: string;
+  focus_niches: string[];
+  geo: string;
+}
+
+export interface TrendTimelineBucket {
+  label: string;
+  total_signals: number;
+  avg_momentum: number;
+  breakouts: number;
+}
+
+export interface TrendDashboardPayload {
+  sources: TrendSource[];
+  clusters: TrendCluster[];
+  signals: TrendSignal[];
+  settings: TrendSettings;
+  last_sweep_at: string | null;
+  is_sweeping: boolean;
+  total_signals_24h: number;
+  breakout_count: number;
+  convergence_count: number;
+  velocity_timeline: TrendTimelineBucket[];
+}
+
+// ============================================================
+// DARWIN — EVOLVING CONSTELLATION KNOWLEDGE BRAIN
+// ============================================================
+
+export type DarwinNodeKind =
+  | "thought"
+  | "note"
+  | "trend"
+  | "goal"
+  | "task"
+  | "storyboard"
+  | "capture"
+  | "synthesis";
+
+export interface DarwinNode {
+  id: string;
+  kind: DarwinNodeKind | string;
+  source_ref: string | null;
+  title: string;
+  content: string;
+  evolved_summary: string;
+  concepts: string[];
+  constellation_id: string | null;
+  constellation_name: string;
+  importance: number;
+  luminosity: number;
+  evolution_gen: number;
+  access_count: number;
+  pinned: boolean;
+  superseded_by: string | null;
+  x: number;
+  y: number;
+  created_at: string;
+  updated_at: string;
+  last_accessed_at: string;
+}
+
+export interface DarwinEdge {
+  id: string;
+  source_id: string;
+  target_id: string;
+  relation_type:
+    | "semantic"
+    | "causal"
+    | "evolves_from"
+    | "amplifies"
+    | "contradicts"
+    | "inspired_by"
+    | "wikilink"
+    | "manual"
+    | string;
+  weight: number;
+  evidence: string;
+  reinforced_count: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface DarwinConstellation {
+  id: string;
+  name: string;
+  theme: string;
+  color: string;
+  star_count: number;
+  avg_luminosity: number;
+  anchor_x: number;
+  anchor_y: number;
+  evolution_gen: number;
+  summary: string;
+  updated_at: string;
+}
+
+export interface DarwinEvolutionEvent {
+  id: string;
+  generation: number;
+  mode: "fast_rust" | "local_ai" | "cloud_ai" | string;
+  engine_used: string;
+  nodes_absorbed: number;
+  synapses_forged: number;
+  synapses_pruned: number;
+  stars_refined: number;
+  syntheses_born: number;
+  constellations_count: number;
+  summary: string;
+  created_at: string;
+}
+
+export interface DarwinSettings {
+  ai_engine: string;
+  auto_absorb: boolean;
+  auto_evolve: boolean;
+}
+
+export interface DarwinGraphPayload {
+  nodes: DarwinNode[];
+  edges: DarwinEdge[];
+  constellations: DarwinConstellation[];
+  evolution_log: DarwinEvolutionEvent[];
+  settings: DarwinSettings;
+  generation: number;
+  total_synapses: number;
+  avg_connectivity: number;
+  last_evolved_at: string | null;
+}
+
+export interface DarwinAbsorbInput {
+  title: string;
+  content: string;
+  kind?: string | null;
+  concepts?: string[] | null;
+  pinned?: boolean | null;
+  run_ai_enrich?: boolean | null;
+  ai_engine?: string | null;
+}
+
+export interface DarwinUpdateNodeInput {
+  id: string;
+  title?: string | null;
+  content?: string | null;
+  concepts?: string[] | null;
+  pinned?: boolean | null;
+  x?: number | null;
+  y?: number | null;
+}
+
+export interface DarwinAskRequest {
+  question: string;
+  ai_engine?: string | null;
+  model_override?: string | null;
+  mode?: "ask" | "briefing" | "connections" | "challenge" | string | null;
+  focus_node_id?: string | null;
+}
+
+export interface DarwinAskResponse {
+  answer: string;
+  engine_used: string;
+  activated_node_ids: string[];
+  activated_edge_ids: string[];
+  cited_nodes: DarwinNode[];
+  suggested_synthesis_title: string;
+  timestamp: string;
 }

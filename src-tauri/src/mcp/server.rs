@@ -25,7 +25,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tower_http::cors::CorsLayer;
 use uuid::Uuid;
 
-pub const BUILT_IN_TOOL_COUNT: usize = 52;
+pub const BUILT_IN_TOOL_COUNT: usize = 58;
 
 #[derive(Clone)]
 struct HttpServerState {
@@ -652,6 +652,89 @@ pub fn builtin_tool_definitions() -> Vec<Value> {
                     "title": { "type": "string", "description": "Optional tab label" }
                 },
                 "required": ["url"]
+            }
+        }),
+        json!({
+            "name": "pulse_run_trend_sweep",
+            "description": "Trigger Pulse's Autonomous Multi-Protocol Trend Intelligence Engine (Google Trends, Hacker News, GitHub, Reddit, Dev.to, RSS/Atom & custom sources), compute cross-source breakout convergence clusters, optionally run AI synthesis, and absorb into DARWIN Brain.",
+            "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false },
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "run_ai_synthesis": { "type": "boolean", "description": "Run AI strategist synthesis on breakout clusters (default true)" },
+                    "absorb_darwin": { "type": "boolean", "description": "Auto-absorb breakout clusters into DARWIN Constellation Brain (default true)" },
+                    "ai_engine": { "type": "string", "description": "Optional engine override: auto, local, gemini, anthropic, openai, openrouter, deepseek, groq, ollama" }
+                }
+            }
+        }),
+        json!({
+            "name": "pulse_list_trends",
+            "description": "Read current breakout Trend Clusters, velocity momentum scores, cross-source convergences, and AI creative angles from Pulse Trends Radar.",
+            "annotations": { "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true },
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "limit": { "type": "integer", "description": "Max clusters to return (default 15)" },
+                    "category": { "type": "string", "description": "Optional category filter: ai_tech, viral_creator, business, dev_oss, news, custom" }
+                }
+            }
+        }),
+        json!({
+            "name": "pulse_manage_trend_sources",
+            "description": "List, add, or remove automated Trend Collector sources (google_trends_rss, hackernews_api, reddit_json, github_trending, rss_atom, devto_api, web_scrape).",
+            "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false },
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "create", "delete"], "description": "Operation" },
+                    "source_id": { "type": "string", "description": "Source ID for delete" },
+                    "name": { "type": "string", "description": "Display name" },
+                    "source_type": { "type": "string", "description": "Collector type: google_trends_rss, hackernews_api, reddit_json, github_trending, rss_atom, devto_api, web_scrape" },
+                    "category": { "type": "string", "description": "Category: ai_tech, viral_creator, business, dev_oss, news, custom" },
+                    "target": { "type": "string", "description": "URL, subreddit name, GitHub query, or geo code" }
+                },
+                "required": ["action"]
+            }
+        }),
+        json!({
+            "name": "pulse_darwin_absorb",
+            "description": "Absorb a new thought, insight, fact, or note directly into DARWIN's evolving Constellation Brain. Automatically extracts concepts, resolves [[wikilinks]], computes embeddings, and wires semantic synapses.",
+            "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false },
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "title": { "type": "string", "description": "Concise star title" },
+                    "content": { "type": "string", "description": "Full Markdown thought/knowledge (supports [[Star Title]] wikilinks)" },
+                    "kind": { "type": "string", "description": "Optional archetype: thought, note, synthesis, trend, goal, capture" },
+                    "concepts": { "type": "array", "items": { "type": "string" }, "description": "Optional explicit concept tags" }
+                },
+                "required": ["title", "content"]
+            }
+        }),
+        json!({
+            "name": "pulse_darwin_query",
+            "description": "Query DARWIN (Obsidian × J.A.R.V.I.S. Evolving Brain) via hybrid Graph-RAG over all absorbed Notes, Trends, Goals, Storyboards, Captions, and Evolved Syntheses. Supports modes: ask, briefing, connections, challenge.",
+            "annotations": { "readOnlyHint": true, "destructiveHint": false, "idempotentHint": false },
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "question": { "type": "string", "description": "Question or strategic directive for DARWIN" },
+                    "mode": { "type": "string", "enum": ["ask", "briefing", "connections", "challenge"], "description": "Query mode (default ask)" },
+                    "ai_engine": { "type": "string", "description": "Optional engine: auto, local, gemini, anthropic, openai, openrouter, deepseek, groq, ollama" }
+                },
+                "required": ["question"]
+            }
+        }),
+        json!({
+            "name": "pulse_darwin_evolve",
+            "description": "Run a biological/A-MEM Evolution Generation on DARWIN Brain: omni-absorbs fresh Pulse data, forges new semantic synapses, prunes stale noise, forms named Constellations, and optionally births emergent AI Synthesis Superstars.",
+            "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false },
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "use_ai": { "type": "boolean", "description": "Run AI dream/synthesis pass (default true)" },
+                    "ai_engine": { "type": "string", "description": "Optional engine: auto, local, gemini, anthropic, openai, openrouter" }
+                }
             }
         }),
         // ============================================================
@@ -2431,6 +2514,94 @@ pub fn execute_builtin_tool(db: &Database, name: &str, args: &Value) -> Result<V
                 "section": "browser"
             }))
         }
+        "pulse_list_trends" => {
+            let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(15).clamp(1, 60) as usize;
+            let cat = args.get("category").and_then(|v| v.as_str()).unwrap_or("").trim().to_ascii_lowercase();
+            let list: Vec<Value> = db
+                .list_trend_clusters(limit)?
+                .into_iter()
+                .filter(|c| cat.is_empty() || c.category.to_ascii_lowercase() == cat)
+                .map(|c| {
+                    json!({
+                        "id": c.id,
+                        "topic": c.topic,
+                        "category": c.category,
+                        "stage": c.stage,
+                        "momentum_score": c.momentum_score,
+                        "velocity_delta_pct": c.velocity_delta_pct,
+                        "convergence_count": c.convergence_count,
+                        "sources": c.sources,
+                        "top_signal_title": c.top_signal_title,
+                        "top_signal_url": c.top_signal_url,
+                        "ai_summary": c.ai_summary,
+                        "creative_angles": c.creative_angles,
+                        "opportunity_score": c.opportunity_score
+                    })
+                })
+                .collect();
+            Ok(json!({ "count": list.len(), "clusters": list }))
+        }
+        "pulse_manage_trend_sources" => {
+            let act = args.get("action").and_then(|v| v.as_str()).unwrap_or("list").to_ascii_lowercase();
+            match act.as_str() {
+                "list" => {
+                    let list = db.list_trend_sources()?;
+                    Ok(json!({ "action": "list", "count": list.len(), "sources": list }))
+                }
+                "create" | "add" => {
+                    let name = args.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                    let stype = args.get("source_type").and_then(|v| v.as_str()).unwrap_or("rss_atom").to_string();
+                    let target = args.get("target").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                    let category = args.get("category").and_then(|v| v.as_str()).map(str::to_string);
+                    let saved = db.upsert_trend_source(crate::models::UpsertTrendSourceInput {
+                        id: None,
+                        name,
+                        source_type: stype,
+                        category,
+                        target,
+                        keywords_filter: None,
+                        enabled: Some(true),
+                        color: None,
+                    })?;
+                    Ok(json!({ "action": "create", "source": saved }))
+                }
+                "delete" | "remove" => {
+                    let id = args.get("source_id").or_else(|| args.get("id")).and_then(|v| v.as_str())
+                        .ok_or_else(|| "Missing required `source_id`".to_string())?;
+                    db.delete_trend_source(id)?;
+                    Ok(json!({ "action": "delete", "deleted_source_id": id }))
+                }
+                other => Err(format!("Unsupported trend source action: {other}")),
+            }
+        }
+        "pulse_run_trend_sweep" => Ok(json!({
+            "ok": true,
+            "note": "Start the live Pulse desktop app HTTP MCP server to run concurrent multi-source Trend Sweeps."
+        })),
+        "pulse_darwin_absorb" => {
+            let title = args.get("title").and_then(|v| v.as_str()).unwrap_or("Absorbed Thought");
+            let content = args.get("content").and_then(|v| v.as_str()).unwrap_or("");
+            let kind = args.get("kind").and_then(|v| v.as_str()).unwrap_or("thought");
+            let concepts = crate::darwin::extract_concepts(title, content);
+            let emb = crate::brain::compute_local_embedding(&format!("{title}\n{content}"));
+            let gen = db.get_darwin_generation();
+            let (node, _) = db.upsert_darwin_node(None, kind, None, title, content, "", &concepts, 0.78, 0.95, gen, false, 0.0, 0.0, &emb)?;
+            Ok(json!({ "ok": true, "star": node }))
+        }
+        "pulse_darwin_query" => {
+            let graph = db.get_darwin_graph_payload()?;
+            Ok(json!({
+                "generation": graph.generation,
+                "stars": graph.nodes.len(),
+                "synapses": graph.total_synapses,
+                "constellations": graph.constellations
+            }))
+        }
+        "pulse_darwin_evolve" => Ok(json!({
+            "ok": true,
+            "generation": db.get_darwin_generation(),
+            "note": "Start the live Pulse desktop app HTTP MCP server to run full AI Evolution cycles."
+        })),
         "inspect_pulse" => {
             let scope = args.get("scope").and_then(|v| v.as_str()).unwrap_or("tasks");
             let query = args.get("query").and_then(|v| v.as_str()).unwrap_or("");
@@ -3853,6 +4024,115 @@ pub async fn execute_live_cognitive_tool(
                 "navigated": true
             })))
         }
+        "pulse_run_trend_sweep" => {
+            let engine = mcp.trend_engine().await?;
+            let run_ai = args.get("run_ai_synthesis").and_then(|v| v.as_bool()).unwrap_or(true);
+            let absorb = args.get("absorb_darwin").and_then(|v| v.as_bool()).unwrap_or(true);
+            let ai_eng = args.get("ai_engine").and_then(|v| v.as_str());
+            let res = engine
+                .run_sweep(None, None, run_ai, absorb, ai_eng)
+                .await
+                .map(|dash| {
+                    let top: Vec<Value> = dash
+                        .clusters
+                        .iter()
+                        .take(10)
+                        .map(|c| {
+                            json!({
+                                "topic": c.topic,
+                                "stage": c.stage,
+                                "momentum": c.momentum_score,
+                                "convergence": c.convergence_count,
+                                "sources": c.sources,
+                                "ai_summary": c.ai_summary
+                            })
+                        })
+                        .collect();
+                    json!({
+                        "ok": true,
+                        "total_signals_24h": dash.total_signals_24h,
+                        "breakout_count": dash.breakout_count,
+                        "convergence_count": dash.convergence_count,
+                        "top_clusters": top
+                    })
+                });
+            if res.is_ok() {
+                mcp.emit_event("pulse://trends-updated", Value::Null).await;
+                mcp.emit_event("pulse://darwin-updated", Value::Null).await;
+                mcp.emit_event("pulse://external-data-mutated", Value::Null).await;
+            }
+            Some(res)
+        }
+        "pulse_manage_trend_sources" => {
+            let res = execute_builtin_tool(db, "pulse_manage_trend_sources", args);
+            if res.is_ok() {
+                mcp.emit_event("pulse://trends-updated", Value::Null).await;
+            }
+            Some(res)
+        }
+        "pulse_darwin_absorb" => {
+            let darwin = mcp.darwin_manager().await?;
+            let title = args.get("title").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let content = args.get("content").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let kind = args.get("kind").and_then(|v| v.as_str()).map(str::to_string);
+            let concepts = args.get("concepts").and_then(|v| v.as_array()).map(|a| {
+                a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect::<Vec<_>>()
+            });
+            let res = darwin
+                .absorb_thought(
+                    None,
+                    crate::models::DarwinAbsorbInput {
+                        title,
+                        content,
+                        kind,
+                        concepts,
+                        pinned: Some(false),
+                        run_ai_enrich: Some(false),
+                        ai_engine: None,
+                    },
+                )
+                .await
+                .map(|star| json!({ "ok": true, "star": star }));
+            if res.is_ok() {
+                mcp.emit_event("pulse://darwin-updated", Value::Null).await;
+                mcp.emit_event("pulse://external-data-mutated", Value::Null).await;
+            }
+            Some(res)
+        }
+        "pulse_darwin_query" => {
+            let darwin = mcp.darwin_manager().await?;
+            let question = args.get("question").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let mode = args.get("mode").and_then(|v| v.as_str()).map(str::to_string);
+            let ai_engine = args.get("ai_engine").and_then(|v| v.as_str()).map(str::to_string);
+            let res = darwin
+                .ask_darwin(
+                    None,
+                    crate::models::DarwinAskRequest {
+                        question,
+                        ai_engine,
+                        model_override: None,
+                        mode,
+                        focus_node_id: None,
+                    },
+                )
+                .await
+                .map(|ans| serde_json::to_value(ans).unwrap_or(Value::Null));
+            Some(res)
+        }
+        "pulse_darwin_evolve" => {
+            let darwin = mcp.darwin_manager().await?;
+            let use_ai = args.get("use_ai").and_then(|v| v.as_bool()).unwrap_or(true);
+            let ai_engine = args.get("ai_engine").and_then(|v| v.as_str());
+            let res = darwin
+                .evolve_brain(None, use_ai, ai_engine)
+                .await
+                .map(|ev| serde_json::to_value(ev).unwrap_or(Value::Null));
+            if res.is_ok() {
+                mcp.emit_event("pulse://darwin-updated", Value::Null).await;
+                mcp.emit_event("pulse://external-data-mutated", Value::Null).await;
+            }
+            Some(res)
+        }
         "inspect_pulse" => {
             let scope = args.get("scope").and_then(|v| v.as_str()).unwrap_or("manifesto");
             let query = args.get("query").and_then(|v| v.as_str()).unwrap_or("");
@@ -4277,7 +4557,9 @@ fn inspect_pulse_sync(db: &Database, scope: &str, query: &str) -> Result<Value, 
             execute_builtin_tool(db, "pulse_manage_social_account", &json!({ "action": "list" }))
         }
         "videos" | "video_analyses" => execute_builtin_tool(db, "pulse_list_video_analyses", &json!({ "limit": 20 })),
-        "browser" | "scrapes" | "trends" => execute_builtin_tool(db, "pulse_list_scrapes", &json!({ "limit": 15, "query": query })),
+        "browser" | "scrapes" => execute_builtin_tool(db, "pulse_list_scrapes", &json!({ "limit": 15, "query": query })),
+        "trends" | "trend_radar" => execute_builtin_tool(db, "pulse_list_trends", &json!({ "limit": 18 })),
+        "darwin" | "constellations" | "second_brain" => execute_builtin_tool(db, "pulse_darwin_query", &json!({})),
         "bookmarks" => execute_builtin_tool(db, "pulse_manage_bookmarks", &json!({ "action": "list" })),
         "clipboard" => execute_builtin_tool(db, "pulse_list_clipboard", &json!({ "limit": 15 })),
         "analytics" => execute_builtin_tool(db, "pulse_get_analytics", &json!({})),
@@ -4339,10 +4621,16 @@ fn map_gateway_tool(domain: &str, action: &str) -> String {
         ("automation" | "automations" | "workflow", _) => "pulse_list_automations",
         ("preset" | "presets", _) => "pulse_apply_preset",
         ("analytics" | "stats", _) => "pulse_get_analytics",
-        ("browser" | "web" | "scrape" | "scraper" | "trends", "scrape" | "extract" | "analyze" | "fetch") => "pulse_scrape_url",
-        ("browser" | "web" | "scrape" | "scraper" | "trends", "list" | "snapshots" | "history") => "pulse_list_scrapes",
+        ("browser" | "web" | "scrape" | "scraper", "scrape" | "extract" | "analyze" | "fetch") => "pulse_scrape_url",
+        ("browser" | "web" | "scrape" | "scraper", "list" | "snapshots" | "history") => "pulse_list_scrapes",
         ("browser" | "web" | "bookmarks", "bookmark" | "bookmarks" | "save_bookmark" | "delete_bookmark") => "pulse_manage_bookmarks",
         ("browser" | "web", _) => "pulse_browser_open",
+        ("trend" | "trends" | "radar", "sweep" | "run" | "refresh" | "collect" | "scrape") => "pulse_run_trend_sweep",
+        ("trend" | "trends" | "radar", "add_source" | "create_source" | "delete_source" | "sources") => "pulse_manage_trend_sources",
+        ("trend" | "trends" | "radar", _) => "pulse_list_trends",
+        ("darwin" | "brain" | "constellation" | "knowledge", "absorb" | "add" | "remember" | "save") => "pulse_darwin_absorb",
+        ("darwin" | "brain" | "constellation" | "knowledge", "evolve" | "dream" | "synthesize") => "pulse_darwin_evolve",
+        ("darwin" | "brain" | "constellation" | "knowledge", _) => "pulse_darwin_query",
         ("social" | "social_accounts" | "accounts", "list" | "get" | "create" | "add" | "new" | "update" | "edit" | "rename" | "delete" | "remove") => "pulse_manage_social_account",
         ("workspace" | "social", _) => "pulse_switch_workspace",
         _ => return a,
@@ -4542,6 +4830,21 @@ pub fn record_tool_mutation_to_ledger(
         "pulse_browser_open" => {
             let url = result.get("url").and_then(|v| v.as_str()).unwrap_or("pulse://newtab").to_string();
             ("browser", "navigate", None, url.clone(), "Pulse Browser".to_string(), format!("Opened {url} in Pulse Browser"))
+        }
+        "pulse_run_trend_sweep" => {
+            let brk = result.get("breakout_count").and_then(|v| v.as_i64()).unwrap_or(0);
+            let sigs = result.get("total_signals_24h").and_then(|v| v.as_i64()).unwrap_or(0);
+            ("trends", "sweep", None, "Trend Sweep".to_string(), "Trends Radar".to_string(), format!("Collected {sigs} signals ({brk} breakouts)"))
+        }
+        "pulse_darwin_absorb" => {
+            let title = result.pointer("/star/title").and_then(|v| v.as_str()).unwrap_or("Star").to_string();
+            let id = result.pointer("/star/id").and_then(|v| v.as_str()).map(str::to_string);
+            ("darwin", "absorb", id, title.clone(), "Neural > DARWIN Brain".to_string(), format!("Absorbed star '{title}' into DARWIN"))
+        }
+        "pulse_darwin_evolve" => {
+            let gen = result.get("generation").and_then(|v| v.as_i64()).unwrap_or(1);
+            let sum = result.get("summary").and_then(|v| v.as_str()).unwrap_or("Evolution cycle complete").to_string();
+            ("darwin", "evolve", None, format!("DARWIN Gen {gen}"), "Neural > DARWIN Brain".to_string(), sum)
         }
         _ => return false,
     };

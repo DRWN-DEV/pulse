@@ -1,0 +1,1265 @@
+use crate::browser::scraper::scrape_url_headless;
+use crate::darwin::DarwinManager;
+use crate::db::Database;
+use crate::llm::LocalLlmManager;
+use crate::mcp::ai::run_intelligence_prompt;
+use crate::mcp::McpManager;
+use crate::models::{
+    TrendCluster, TrendDashboardPayload, TrendSignal, TrendSource,
+};
+use chrono::{Duration, Utc};
+use futures_util::stream::{self, StreamExt};
+use regex::Regex;
+use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, LazyLock};
+use tauri::{AppHandle, Emitter};
+use uuid::Uuid;
+
+static TREND_STOPWORDS: LazyLock<HashSet<&'static str>> = LazyLock::new(|| {
+    [
+        "the", "and", "for", "with", "that", "this", "from", "are", "was", "were", "have", "has",
+        "had", "not", "but", "you", "your", "can", "will", "just", "about", "into", "over", "after",
+        "more", "than", "their", "what", "when", "where", "which", "who", "how", "why", "all",
+        "out", "new", "now", "our", "its", "they", "them", "been", "being", "some", "most", "very",
+        "like", "make", "made", "one", "two", "get", "got", "see", "way", "may", "only", "other",
+        "show", "hn", "ask", "tell", "using", "via", "here", "today", "first", "best", "top",
+        "watch", "read", "news", "post", "thread", "video", "update", "launches", "launch",
+        "introducing", "release", "released", "2024", "2025", "2026", "2027", "http", "https",
+        "www", "com", "org", "net", "amp", "quot",
+    ]
+    .into_iter()
+    .collect()
+});
+
+static RE_XML_ITEM: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?is)<item\b[^>]*>(.*?)</item>|<entry\b[^>]*>(.*?)</entry>")
+        .expect("valid xml item regex")
+});
+static RE_TAG_STRIP: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?is)<[^>]+>").expect("tag strip regex"));
+static RE_HREF_ATTR: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"(?i)href=["']([^"']+)["']"#).expect("href attr regex"));
+
+#[derive(Debug, Clone)]
+pub struct RawCollectedSignal {
+    pub title: String,
+    pub url: String,
+    pub summary: String,
+    pub author: String,
+    pub image_url: String,
+    pub engagement: f64,
+}
+
+#[derive(Clone)]
+pub struct TrendEngine {
+    db: Database,
+    mcp: McpManager,
+    llm: LocalLlmManager,
+    darwin: DarwinManager,
+    sweeping: Arc<AtomicBool>,
+}
+
+impl TrendEngine {
+    pub fn new(db: Database, mcp: McpManager, llm: LocalLlmManager, darwin: DarwinManager) -> Self {
+        Self {
+            db,
+            mcp,
+            llm,
+            darwin,
+            sweeping: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    pub fn is_sweeping(&self) -> bool {
+        self.sweeping.load(Ordering::SeqCst)
+    }
+
+    pub fn get_dashboard(&self) -> Result<TrendDashboardPayload, String> {
+        let sources = self.db.list_trend_sources()?;
+        let clusters = self.db.list_trend_clusters(40)?;
+        let signals = self.db.list_recent_trend_signals(48, 120)?;
+        let settings = self.db.get_trend_settings();
+        let last_sweep_at = self.db.get_trend_last_sweep();
+        let velocity_timeline = self.db.get_trend_velocity_timeline(14)?;
+
+        let cutoff_24h = (Utc::now() - Duration::hours(24)).to_rfc3339();
+        let total_signals_24h = signals.iter().filter(|s| s.last_seen_at >= cutoff_24h).count() as i64;
+        let breakout_count = clusters
+            .iter()
+            .filter(|c| c.stage == "breakout" || c.momentum_score >= 70.0)
+            .count() as i64;
+        let convergence_count = clusters.iter().filter(|c| c.convergence_count >= 2).count() as i64;
+
+        Ok(TrendDashboardPayload {
+            sources,
+            clusters,
+            signals,
+            settings,
+            last_sweep_at,
+            is_sweeping: self.is_sweeping(),
+            total_signals_24h,
+            breakout_count,
+            convergence_count,
+            velocity_timeline,
+        })
+    }
+
+    pub fn spawn_scheduler(&self, app: AppHandle) {
+        let engine = self.clone();
+        tauri::async_runtime::spawn(async move {
+            // Brief startup delay so app boot stays instant and <45MB RAM
+            tokio::time::sleep(std::time::Duration::from_secs(20)).await;
+            let mut ticker = tokio::time::interval(std::time::Duration::from_secs(120));
+            loop {
+                ticker.tick().await;
+                let settings = engine.db.get_trend_settings();
+                if !settings.auto_sync_enabled || settings.sync_interval_mins <= 0 {
+                    continue;
+                }
+                let due = match engine.db.get_trend_last_sweep() {
+                    None => true,
+                    Some(iso) => chrono::DateTime::parse_from_rfc3339(&iso)
+                        .map(|dt| {
+                            Utc::now().signed_duration_since(dt.with_timezone(&Utc))
+                                >= Duration::minutes(settings.sync_interval_mins.clamp(15, 1440))
+                        })
+                        .unwrap_or(true),
+                };
+                if due && !engine.is_sweeping() {
+                    let _ = engine
+                        .run_sweep(
+                            Some(&app),
+                            None,
+                            settings.auto_ai_synthesize,
+                            settings.auto_absorb_darwin,
+                            Some(&settings.ai_engine),
+                        )
+                        .await;
+                }
+            }
+        });
+    }
+
+    /// Execute a full concurrent multi-protocol trend sweep across all enabled collectors,
+    /// compute velocity & cross-source convergence clusters, optionally run Local/Cloud AI synthesis,
+    /// and optionally feed breakout trends straight into DARWIN's evolving Constellation Brain!
+    pub async fn run_sweep(
+        &self,
+        app: Option<&AppHandle>,
+        source_ids_filter: Option<&[String]>,
+        run_ai_synthesis: bool,
+        absorb_into_darwin: bool,
+        ai_engine_override: Option<&str>,
+    ) -> Result<TrendDashboardPayload, String> {
+        if self
+            .sweeping
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            return self.get_dashboard();
+        }
+        if let Some(a) = app {
+            let _ = a.emit("pulse://trends-sweep-state", json!({ "sweeping": true }));
+        }
+
+        let sweep_res = self
+            .run_sweep_inner(
+                app,
+                source_ids_filter,
+                run_ai_synthesis,
+                absorb_into_darwin,
+                ai_engine_override,
+            )
+            .await;
+
+        self.sweeping.store(false, Ordering::SeqCst);
+        if let Some(a) = app {
+            let _ = a.emit("pulse://trends-sweep-state", json!({ "sweeping": false }));
+            let _ = a.emit("pulse://trends-updated", ());
+            let _ = a.emit("pulse://external-data-mutated", ());
+        }
+        sweep_res
+    }
+
+    async fn run_sweep_inner(
+        &self,
+        app: Option<&AppHandle>,
+        source_ids_filter: Option<&[String]>,
+        run_ai_synthesis: bool,
+        absorb_into_darwin: bool,
+        ai_engine_override: Option<&str>,
+    ) -> Result<TrendDashboardPayload, String> {
+        let settings = self.db.get_trend_settings();
+        let all_sources = self.db.list_trend_sources()?;
+        let active_sources: Vec<TrendSource> = all_sources
+            .into_iter()
+            .filter(|s| {
+                s.enabled
+                    && source_ids_filter
+                        .map(|ids| ids.is_empty() || ids.iter().any(|id| id == &s.id))
+                        .unwrap_or(true)
+            })
+            .collect();
+
+        let client = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(14))
+            .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) PulseTrendRadar/1.2 (+https://github.com/DRWN-DEV/pulse)")
+            .build()
+            .map_err(|e| format!("HTTP client error: {e}"))?;
+
+        let geo = settings.geo.clone();
+        let results: Vec<(TrendSource, Result<Vec<RawCollectedSignal>, String>)> =
+            stream::iter(active_sources.into_iter().map(|src| {
+                let c = client.clone();
+                let g = geo.clone();
+                async move {
+                    let fetched = collect_from_source(&c, &src, &g).await;
+                    (src, fetched)
+                }
+            }))
+            .buffer_unordered(6)
+            .collect()
+            .await;
+
+        let mut total_ingested = 0i64;
+        for (src, fetched) in results {
+            match fetched {
+                Ok(items) => {
+                    let filters: Vec<String> = src
+                        .keywords_filter
+                        .split(',')
+                        .map(|s| s.trim().to_ascii_lowercase())
+                        .filter(|s| !s.is_empty())
+                        .collect();
+
+                    let mut kept = 0i64;
+                    for item in items.into_iter().take(28) {
+                        if item.title.trim().is_empty() || item.url.trim().is_empty() {
+                            continue;
+                        }
+                        if !filters.is_empty() {
+                            let hay = format!("{} {}", item.title, item.summary).to_ascii_lowercase();
+                            if !filters.iter().any(|f| hay.contains(f)) {
+                                continue;
+                            }
+                        }
+                        let kws = extract_topic_keywords(&item.title, &item.summary);
+                        if self
+                            .db
+                            .upsert_trend_signal(
+                                &src,
+                                &item.title,
+                                &item.url,
+                                &item.summary,
+                                &item.author,
+                                &item.image_url,
+                                item.engagement,
+                                &kws,
+                            )
+                            .is_ok()
+                        {
+                            kept += 1;
+                            total_ingested += 1;
+                        }
+                    }
+                    let _ = self.db.mark_trend_source_fetch(&src.id, kept, None);
+                }
+                Err(err) => {
+                    let _ = self.db.mark_trend_source_fetch(&src.id, src.signal_count, Some(&err));
+                }
+            }
+        }
+
+        let _ = self.db.prune_old_trend_signals(7);
+        let now_iso = Utc::now().to_rfc3339();
+        let _ = self.db.set_trend_last_sweep(&now_iso);
+
+        // Cluster recent 48h signals into cross-source Breakout Trend Clusters
+        let recent_signals = self.db.list_recent_trend_signals(48, 280)?;
+        let built_clusters = build_trend_clusters(&recent_signals, &settings.focus_niches);
+        let mut persisted_clusters = Vec::new();
+        for c in built_clusters.into_iter().take(32) {
+            if let Ok(saved) = self.db.upsert_trend_cluster(&c) {
+                persisted_clusters.push(saved);
+            }
+        }
+
+        // Optional AI synthesis pass (Local GPU OR Cloud API) on top clusters
+        if run_ai_synthesis && !persisted_clusters.is_empty() {
+            let engine_pref = ai_engine_override
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or(&settings.ai_engine);
+            let _ = self
+                .synthesize_top_clusters(&persisted_clusters, Some(engine_pref))
+                .await;
+        }
+
+        // Auto-absorb breakout trends straight into DARWIN's evolving Constellation Brain
+        if absorb_into_darwin && total_ingested > 0 {
+            let latest_clusters = self.db.list_trend_clusters(14).unwrap_or_default();
+            let _ = self.darwin.absorb_trend_clusters(&latest_clusters);
+            if let Some(a) = app {
+                let _ = a.emit("pulse://darwin-updated", ());
+            }
+        }
+
+        self.get_dashboard()
+    }
+
+    /// Synthesize selected (or top) trend clusters using Local GPU AI or configured Cloud AI API.
+    pub async fn synthesize_clusters(
+        &self,
+        app: Option<&AppHandle>,
+        cluster_id: Option<&str>,
+        engine_override: Option<&str>,
+    ) -> Result<Vec<TrendCluster>, String> {
+        let settings = self.db.get_trend_settings();
+        let engine_pref = engine_override
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(&settings.ai_engine);
+        let all = self.db.list_trend_clusters(32)?;
+        let targets: Vec<TrendCluster> = if let Some(cid) = cluster_id.filter(|s| !s.trim().is_empty()) {
+            all.into_iter().filter(|c| c.id == cid).collect()
+        } else {
+            all.into_iter().take(6).collect()
+        };
+        if targets.is_empty() {
+            return Err("No trend clusters available to synthesize. Run a Trend Sweep first.".to_string());
+        }
+        self.synthesize_top_clusters(&targets, Some(engine_pref)).await?;
+        let refreshed = self.db.list_trend_clusters(32)?;
+        if settings.auto_absorb_darwin {
+            let _ = self.darwin.absorb_trend_clusters(&refreshed.iter().take(12).cloned().collect::<Vec<_>>());
+        }
+        if let Some(a) = app {
+            let _ = a.emit("pulse://trends-updated", ());
+            let _ = a.emit("pulse://darwin-updated", ());
+            let _ = a.emit("pulse://external-data-mutated", ());
+        }
+        Ok(refreshed)
+    }
+
+    async fn synthesize_top_clusters(
+        &self,
+        clusters: &[TrendCluster],
+        engine_pref: Option<&str>,
+    ) -> Result<usize, String> {
+        let batch: Vec<&TrendCluster> = clusters.iter().take(6).collect();
+        if batch.is_empty() {
+            return Ok(0);
+        }
+
+        let mut digest_lines = Vec::new();
+        for c in &batch {
+            digest_lines.push(format!(
+                "- ID: {} | Topic: {} | Stage: {} | Momentum: {:.0}/100 | Sources ({}): {} | Top headline: \"{}\" | Keywords: {}",
+                c.id,
+                c.topic,
+                c.stage,
+                c.momentum_score,
+                c.convergence_count,
+                c.sources.join(", "),
+                c.top_signal_title,
+                c.keywords.iter().take(6).cloned().collect::<Vec<_>>().join(", ")
+            ));
+        }
+
+        let system_prompt = "You are Pulse Trend Intelligence Chief Strategist. \
+            Analyze live multi-source trend clusters and return STRICT JSON ONLY (no prose outside JSON). \
+            Schema: {\"analyses\": [{\"id\": \"...\", \"summary\": \"1-2 sharp sentences\", \"why_trending\": \"root catalyst\", \"creative_angles\": [\"viral hook 1\", \"angle 2\", \"angle 3\"], \"opportunity_score\": 1-100, \"predicted_lifespan\": \"flash|week|macro\", \"recommended_action\": \"concrete creator or builder move\"}]}";
+
+        let user_prompt = format!(
+            "Synthesize these live trending clusters detected across Google Trends, Hacker News, GitHub, Reddit, Dev.to, and News feeds:\n\n{}\n\nReturn valid JSON matching the exact schema with concrete, non-generic insights.",
+            digest_lines.join("\n")
+        );
+
+        match run_intelligence_prompt(
+            &self.db,
+            &self.mcp,
+            &self.llm,
+            system_prompt,
+            &user_prompt,
+            engine_pref,
+            None,
+            65,
+        )
+        .await
+        {
+            Ok((raw, engine_label)) => {
+                if let Some(parsed) = extract_json_object(&raw) {
+                    if let Some(arr) = parsed.get("analyses").and_then(|v| v.as_array()) {
+                        let mut updated = 0usize;
+                        for item in arr {
+                            let Some(id) = item.get("id").and_then(|v| v.as_str()) else {
+                                continue;
+                            };
+                            let summary = item
+                                .get("summary")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("")
+                                .trim();
+                            let why = item
+                                .get("why_trending")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("")
+                                .trim();
+                            let angles: Vec<String> = item
+                                .get("creative_angles")
+                                .and_then(|v| v.as_array())
+                                .map(|a| {
+                                    a.iter()
+                                        .filter_map(|v| v.as_str().map(|s| s.trim().to_string()))
+                                        .filter(|s| !s.is_empty())
+                                        .take(4)
+                                        .collect()
+                                })
+                                .unwrap_or_default();
+                            let opp = item
+                                .get("opportunity_score")
+                                .and_then(|v| v.as_i64())
+                                .unwrap_or(75);
+                            let life = item
+                                .get("predicted_lifespan")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("week");
+                            let act = item
+                                .get("recommended_action")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("");
+                            if !summary.is_empty()
+                                && self
+                                    .db
+                                    .update_cluster_ai_synthesis(
+                                        id,
+                                        summary,
+                                        why,
+                                        &angles,
+                                        opp,
+                                        life,
+                                        act,
+                                        &engine_label,
+                                    )
+                                    .is_ok()
+                            {
+                                updated += 1;
+                            }
+                        }
+                        if updated > 0 {
+                            return Ok(updated);
+                        }
+                    }
+                }
+                // Fallback heuristic enrichment if model returned plain prose
+                for c in &batch {
+                    apply_heuristic_synthesis(&self.db, c, &engine_label);
+                }
+                Ok(batch.len())
+            }
+            Err(_) => {
+                // Zero-AI graceful fallback: still give high-signal structured velocity briefs!
+                for c in &batch {
+                    if c.ai_summary.trim().is_empty() {
+                        apply_heuristic_synthesis(&self.db, c, "Rust Velocity Engine");
+                    }
+                }
+                Ok(batch.len())
+            }
+        }
+    }
+}
+
+fn apply_heuristic_synthesis(db: &Database, c: &TrendCluster, engine_label: &str) {
+    let summary = format!(
+        "\"{}\" is {} at {:.0}/100 momentum across {} source(s) ({}) with {} active signals.",
+        c.topic,
+        c.stage,
+        c.momentum_score,
+        c.convergence_count,
+        c.sources.join(", "),
+        c.signal_count
+    );
+    let why = if c.convergence_count >= 2 {
+        format!(
+            "Cross-platform convergence detected simultaneously on {} — strong signal of organic breakout.",
+            c.sources.join(" + ")
+        )
+    } else {
+        format!("High velocity engagement spike led by \"{}\".", c.top_signal_title)
+    };
+    let angles = vec![
+        format!("Breakdown: Why {} is exploding right now (60s teardown)", c.topic),
+        format!("Contrarian take on {} — what everyone is missing", c.topic),
+        format!("Hands-on demo / workflow using {} before it saturates", c.topic),
+    ];
+    let opp = ((c.momentum_score * 0.72) + (c.convergence_count as f64 * 9.0)).round() as i64;
+    let life = if c.convergence_count >= 3 {
+        "macro"
+    } else if c.stage == "breakout" {
+        "week"
+    } else {
+        "flash"
+    };
+    let rec = format!(
+        "Draft a rapid hook in Caption Vault or absorb \"{}\" into Darwin Brain to connect with your active goals.",
+        c.topic
+    );
+    let _ = db.update_cluster_ai_synthesis(
+        &c.id,
+        &summary,
+        &why,
+        &angles,
+        opp.clamp(30, 99),
+        life,
+        &rec,
+        engine_label,
+    );
+}
+
+// ============================================================
+// MULTI-PROTOCOL COLLECTORS (FUTURE-PROOF, ZERO-API-KEY)
+// ============================================================
+
+async fn collect_from_source(
+    client: &reqwest::Client,
+    src: &TrendSource,
+    default_geo: &str,
+) -> Result<Vec<RawCollectedSignal>, String> {
+    match src.source_type.as_str() {
+        "google_trends_rss" => {
+            let geo = if src.target.trim().is_empty() {
+                default_geo
+            } else {
+                src.target.trim()
+            };
+            let url = format!(
+                "https://trends.google.com/trending/rss?geo={}",
+                geo.to_ascii_uppercase()
+            );
+            let xml = fetch_text(client, &url).await?;
+            Ok(parse_rss_or_atom(&xml, true))
+        }
+        "hackernews_api" => {
+            let t = src.target.trim();
+            let url = if t.is_empty() || t.eq_ignore_ascii_case("front_page") {
+                "https://hn.algolia.com/api/v1/search?tags=front_page&hitsPerPage=25".to_string()
+            } else {
+                format!(
+                    "https://hn.algolia.com/api/v1/search_by_date?query={}&tags=story&hitsPerPage=25",
+                    percent_encode(t)
+                )
+            };
+            let v: Value = fetch_json(client, &url).await?;
+            let hits = v.get("hits").and_then(|h| h.as_array()).cloned().unwrap_or_default();
+            let mut out = Vec::new();
+            for h in hits {
+                let title = h.get("title").and_then(|v| v.as_str()).unwrap_or("").trim();
+                let oid = h.get("objectID").and_then(|v| v.as_str()).unwrap_or("");
+                let link = h
+                    .get("url")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.trim().is_empty())
+                    .map(str::to_string)
+                    .unwrap_or_else(|| format!("https://news.ycombinator.com/item?id={oid}"));
+                let points = h.get("points").and_then(|v| v.as_f64()).unwrap_or(10.0);
+                let comments = h.get("num_comments").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                let author = h.get("author").and_then(|v| v.as_str()).unwrap_or("");
+                if !title.is_empty() {
+                    out.push(RawCollectedSignal {
+                        title: title.to_string(),
+                        url: link,
+                        summary: format!("{points:.0} points · {comments:.0} comments on Hacker News"),
+                        author: author.to_string(),
+                        image_url: String::new(),
+                        engagement: points + comments * 1.4,
+                    });
+                }
+            }
+            Ok(out)
+        }
+        "reddit_json" => {
+            let sub = src
+                .target
+                .trim()
+                .trim_start_matches("r/")
+                .trim_start_matches("/r/");
+            let url = format!("https://www.reddit.com/r/{sub}/hot.json?limit=24");
+            let v: Value = fetch_json(client, &url).await?;
+            let children = v
+                .pointer("/data/children")
+                .and_then(|c| c.as_array())
+                .cloned()
+                .unwrap_or_default();
+            let mut out = Vec::new();
+            for ch in children {
+                let Some(d) = ch.get("data") else { continue };
+                if d.get("stickied").and_then(|v| v.as_bool()).unwrap_or(false) {
+                    continue;
+                }
+                let title = d.get("title").and_then(|v| v.as_str()).unwrap_or("").trim();
+                let permalink = d.get("permalink").and_then(|v| v.as_str()).unwrap_or("");
+                let link = if !permalink.is_empty() {
+                    format!("https://www.reddit.com{permalink}")
+                } else {
+                    d.get("url").and_then(|v| v.as_str()).unwrap_or("").to_string()
+                };
+                let score = d.get("score").and_then(|v| v.as_f64()).unwrap_or(10.0);
+                let comments = d.get("num_comments").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                let selftext = d.get("selftext").and_then(|v| v.as_str()).unwrap_or("");
+                let thumb = d
+                    .get("thumbnail")
+                    .and_then(|v| v.as_str())
+                    .filter(|t| t.starts_with("http"))
+                    .unwrap_or("");
+                let author = d.get("author").and_then(|v| v.as_str()).unwrap_or("");
+                if !title.is_empty() && !link.is_empty() {
+                    let summary = if selftext.trim().is_empty() {
+                        format!("{score:.0} upvotes · {comments:.0} comments in r/{sub}")
+                    } else {
+                        selftext.chars().take(240).collect()
+                    };
+                    out.push(RawCollectedSignal {
+                        title: title.to_string(),
+                        url: link,
+                        summary,
+                        author: format!("u/{author}"),
+                        image_url: thumb.to_string(),
+                        engagement: score + comments * 2.0,
+                    });
+                }
+            }
+            Ok(out)
+        }
+        "github_trending" => {
+            let since = (Utc::now() - Duration::days(7)).format("%Y-%m-%d").to_string();
+            let q = if src.target.trim().is_empty() {
+                format!("created:>{since}")
+            } else {
+                format!("({}) created:>{since}", src.target.trim())
+            };
+            let url = format!(
+                "https://api.github.com/search/repositories?q={}&sort=stars&order=desc&per_page=20",
+                percent_encode(&q)
+            );
+            let v: Value = fetch_json(client, &url).await?;
+            let items = v.get("items").and_then(|i| i.as_array()).cloned().unwrap_or_default();
+            let mut out = Vec::new();
+            for repo in items {
+                let full_name = repo.get("full_name").and_then(|v| v.as_str()).unwrap_or("");
+                let desc = repo.get("description").and_then(|v| v.as_str()).unwrap_or("");
+                let html_url = repo.get("html_url").and_then(|v| v.as_str()).unwrap_or("");
+                let stars = repo.get("stargazers_count").and_then(|v| v.as_f64()).unwrap_or(5.0);
+                let lang = repo.get("language").and_then(|v| v.as_str()).unwrap_or("OSS");
+                let owner = repo
+                    .pointer("/owner/login")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                if !full_name.is_empty() && !html_url.is_empty() {
+                    out.push(RawCollectedSignal {
+                        title: if desc.is_empty() {
+                            full_name.to_string()
+                        } else {
+                            format!("{full_name} — {}", desc.chars().take(120).collect::<String>())
+                        },
+                        url: html_url.to_string(),
+                        summary: format!("{stars:.0} stars in 7d · {lang} · {desc}"),
+                        author: owner.to_string(),
+                        image_url: String::new(),
+                        engagement: stars * 3.0,
+                    });
+                }
+            }
+            Ok(out)
+        }
+        "devto_api" => {
+            let t = src.target.trim();
+            let url = if t.is_empty() || t.eq_ignore_ascii_case("top") {
+                "https://dev.to/api/articles?top=1&per_page=22".to_string()
+            } else {
+                format!(
+                    "https://dev.to/api/articles?tag={}&top=3&per_page=22",
+                    percent_encode(t)
+                )
+            };
+            let v: Value = fetch_json(client, &url).await?;
+            let arr = v.as_array().cloned().unwrap_or_default();
+            let mut out = Vec::new();
+            for art in arr {
+                let title = art.get("title").and_then(|v| v.as_str()).unwrap_or("").trim();
+                let link = art.get("url").and_then(|v| v.as_str()).unwrap_or("");
+                let desc = art.get("description").and_then(|v| v.as_str()).unwrap_or("");
+                let reacts = art
+                    .get("public_reactions_count")
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(5.0);
+                let comments = art
+                    .get("comments_count")
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(0.0);
+                let author = art
+                    .pointer("/user/name")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let img = art
+                    .get("cover_image")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                if !title.is_empty() && !link.is_empty() {
+                    out.push(RawCollectedSignal {
+                        title: title.to_string(),
+                        url: link.to_string(),
+                        summary: desc.to_string(),
+                        author: author.to_string(),
+                        image_url: img.to_string(),
+                        engagement: reacts * 2.5 + comments * 3.0,
+                    });
+                }
+            }
+            Ok(out)
+        }
+        "rss_atom" => {
+            let xml = fetch_text(client, src.target.trim()).await?;
+            Ok(parse_rss_or_atom(&xml, false))
+        }
+        _ => {
+            // Universal custom webpage fallback via Pulse Rust HTML scraper
+            let data = scrape_url_headless(src.target.trim(), None).await?;
+            let items = data
+                .get("items")
+                .and_then(|v| v.as_array())
+                .cloned()
+                .unwrap_or_default();
+            let mut out = Vec::new();
+            for (idx, it) in items.into_iter().take(25).enumerate() {
+                let title = it.get("title").and_then(|v| v.as_str()).unwrap_or("").trim();
+                let link = it
+                    .get("url")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or(src.target.trim());
+                let snippet = it.get("snippet").and_then(|v| v.as_str()).unwrap_or("");
+                if !title.is_empty() {
+                    out.push(RawCollectedSignal {
+                        title: title.to_string(),
+                        url: link.to_string(),
+                        summary: snippet.to_string(),
+                        author: String::new(),
+                        image_url: it.get("image").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                        engagement: (100.0 - idx as f64 * 3.0).max(15.0),
+                    });
+                }
+            }
+            Ok(out)
+        }
+    }
+}
+
+async fn fetch_text(client: &reqwest::Client, url: &str) -> Result<String, String> {
+    let resp = client
+        .get(url)
+        .send()
+        .await
+        .map_err(|e| format!("Network error fetching {url}: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("HTTP {} from {url}", resp.status().as_u16()));
+    }
+    resp.text().await.map_err(|e| e.to_string())
+}
+
+async fn fetch_json(client: &reqwest::Client, url: &str) -> Result<Value, String> {
+    let txt = fetch_text(client, url).await?;
+    serde_json::from_str(&txt).map_err(|e| format!("Invalid JSON from {url}: {e}"))
+}
+
+pub fn parse_rss_or_atom(xml: &str, is_google_trends: bool) -> Vec<RawCollectedSignal> {
+    let mut out = Vec::new();
+    for cap in RE_XML_ITEM.captures_iter(xml).take(30) {
+        let block = cap
+            .get(1)
+            .or_else(|| cap.get(2))
+            .map(|m| m.as_str())
+            .unwrap_or("");
+        let title = clean_xml_text(&extract_xml_tag(block, "title").unwrap_or_default());
+        if title.is_empty() {
+            continue;
+        }
+        let mut link = clean_xml_text(&extract_xml_tag(block, "link").unwrap_or_default());
+        if link.is_empty() {
+            // Atom <link href="..."/>
+            if let Some(pos) = block.to_ascii_lowercase().find("<link") {
+                let tail = &block[pos..];
+                if let Some(end) = tail.find('>') {
+                    let tag = &tail[..=end];
+                    if let Some(hcap) = RE_HREF_ATTR.captures(tag) {
+                        link = hcap.get(1).map(|m| m.as_str().to_string()).unwrap_or_default();
+                    }
+                }
+            }
+        }
+        if is_google_trends {
+            // Prefer the related news URL when available so clicking opens the live story
+            if let Some(news_url) = extract_xml_tag(block, "ht:news_item_url") {
+                let cleaned = clean_xml_text(&news_url);
+                if cleaned.starts_with("http") {
+                    link = cleaned;
+                }
+            }
+            if link.is_empty() {
+                link = format!(
+                    "https://trends.google.com/trends/explore?q={}",
+                    percent_encode(&title)
+                );
+            }
+        }
+        let desc_raw = extract_xml_tag(block, "description")
+            .or_else(|| extract_xml_tag(block, "summary"))
+            .or_else(|| extract_xml_tag(block, "ht:news_item_title"))
+            .unwrap_or_default();
+        let mut summary = clean_xml_text(&desc_raw);
+        let author = clean_xml_text(
+            &extract_xml_tag(block, "author")
+                .or_else(|| extract_xml_tag(block, "dc:creator"))
+                .unwrap_or_default(),
+        );
+        let image_url = extract_xml_tag(block, "ht:picture")
+            .map(|s| clean_xml_text(&s))
+            .unwrap_or_default();
+
+        let mut engagement = 65.0;
+        if is_google_trends {
+            if let Some(traffic_raw) = extract_xml_tag(block, "ht:approx_traffic") {
+                let t = clean_xml_text(&traffic_raw);
+                engagement = parse_traffic_number(&t).max(120.0);
+                if summary.is_empty() {
+                    summary = format!("Google Trends search spike: {t} queries");
+                } else {
+                    summary = format!("{t} searches · {summary}");
+                }
+            }
+        }
+
+        if !link.is_empty() {
+            out.push(RawCollectedSignal {
+                title,
+                url: link,
+                summary,
+                author,
+                image_url,
+                engagement,
+            });
+        }
+    }
+    out
+}
+
+fn extract_xml_tag(block: &str, tag: &str) -> Option<String> {
+    let lower = block.to_ascii_lowercase();
+    let open_pat = format!("<{}", tag.to_ascii_lowercase());
+    let close_pat = format!("</{}>", tag.to_ascii_lowercase());
+    let start_idx = lower.find(&open_pat)?;
+    let after_open = &block[start_idx..];
+    let gt = after_open.find('>')?;
+    let content_start = start_idx + gt + 1;
+    let rest_lower = &lower[content_start..];
+    let end_rel = rest_lower.find(&close_pat)?;
+    Some(block[content_start..content_start + end_rel].to_string())
+}
+
+fn clean_xml_text(raw: &str) -> String {
+    let no_cdata = raw
+        .replace("<![CDATA[", "")
+        .replace("]]>", "");
+    let stripped = RE_TAG_STRIP.replace_all(&no_cdata, " ");
+    let decoded = stripped
+        .replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&apos;", "'")
+        .replace("&nbsp;", " ");
+    decoded.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn parse_traffic_number(raw: &str) -> f64 {
+    let up = raw.to_ascii_uppercase().replace([',', '+', ' '], "");
+    if let Some(num) = up.strip_suffix('M') {
+        num.parse::<f64>().unwrap_or(1.0) * 1000.0
+    } else if let Some(num) = up.strip_suffix('K') {
+        num.parse::<f64>().unwrap_or(10.0) * 10.0
+    } else {
+        up.parse::<f64>().unwrap_or(80.0).min(1500.0)
+    }
+}
+
+pub fn extract_topic_keywords(title: &str, summary: &str) -> Vec<String> {
+    let mut counts: HashMap<String, usize> = HashMap::new();
+    let title_words: Vec<String> = tokenize_clean(title);
+    let sum_words: Vec<String> = tokenize_clean(summary);
+
+    // Title tokens weighted 3x, title bigrams weighted 4x!
+    for w in &title_words {
+        *counts.entry(w.clone()).or_insert(0) += 3;
+    }
+    for pair in title_words.windows(2) {
+        let bg = format!("{} {}", pair[0], pair[1]);
+        *counts.entry(bg).or_insert(0) += 4;
+    }
+    for w in sum_words.into_iter().take(40) {
+        *counts.entry(w).or_insert(0) += 1;
+    }
+
+    let mut ranked: Vec<(String, usize)> = counts.into_iter().collect();
+    ranked.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    ranked.into_iter().take(8).map(|(k, _)| k).collect()
+}
+
+fn tokenize_clean(text: &str) -> Vec<String> {
+    text.split(|c: char| !c.is_alphanumeric() && c != '#' && c != '+')
+        .filter_map(|tok| {
+            let clean = tok.trim_matches(|c: char| !c.is_alphanumeric() && c != '#');
+            let lower = clean.to_ascii_lowercase();
+            let char_len = lower.chars().count();
+            if !(3..=28).contains(&char_len) {
+                return None;
+            }
+            if TREND_STOPWORDS.contains(lower.as_str()) {
+                return None;
+            }
+            if lower.chars().all(|c| c.is_ascii_digit()) {
+                return None;
+            }
+            Some(lower)
+        })
+        .collect()
+}
+
+/// Pure-Rust Cross-Source Convergence & Momentum Clustering Engine.
+/// Groups recent signals across all collectors into high-signal Breakout Trend Clusters.
+pub fn build_trend_clusters(
+    signals: &[TrendSignal],
+    focus_niches: &[String],
+) -> Vec<TrendCluster> {
+    if signals.is_empty() {
+        return Vec::new();
+    }
+    let niches_lower: Vec<String> = focus_niches
+        .iter()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect();
+
+    // Step 1: Index signals by keyword to discover cross-source convergent themes
+    let mut kw_to_sigs: HashMap<String, Vec<usize>> = HashMap::new();
+    for (idx, sig) in signals.iter().enumerate() {
+        let mut seen_local = HashSet::new();
+        for kw in &sig.keywords {
+            if seen_local.insert(kw.clone()) {
+                kw_to_sigs.entry(kw.clone()).or_default().push(idx);
+            }
+        }
+    }
+
+    // Score candidate cluster keys by cross-source convergence & total velocity
+    let mut candidate_keys: Vec<(String, Vec<usize>, f64)> = kw_to_sigs
+        .into_iter()
+        .filter(|(_, idxs)| idxs.len() >= 2)
+        .map(|(kw, idxs)| {
+            let unique_sources: HashSet<&str> =
+                idxs.iter().map(|&i| signals[i].source_name.as_str()).collect();
+            let sum_vel: f64 = idxs.iter().map(|&i| signals[i].velocity_score).sum();
+            let is_bigram = kw.contains(' ');
+            let niche_bonus = if niches_lower.iter().any(|n| kw.contains(n) || n.contains(&kw)) {
+                18.0
+            } else {
+                0.0
+            };
+            let score = sum_vel
+                + (unique_sources.len() as f64 * 32.0)
+                + if is_bigram { 16.0 } else { 0.0 }
+                + niche_bonus;
+            (kw, idxs, score)
+        })
+        .collect();
+    candidate_keys.sort_by(|a, b| b.2.partial_cmp(&a.2).unwrap_or(std::cmp::Ordering::Equal));
+
+    let mut assigned = vec![false; signals.len()];
+    let mut clusters: Vec<TrendCluster> = Vec::new();
+    let now = Utc::now().to_rfc3339();
+
+    for (kw, idxs, _) in candidate_keys {
+        let fresh_idxs: Vec<usize> = idxs.into_iter().filter(|&i| !assigned[i]).collect();
+        if fresh_idxs.len() < 2 {
+            continue;
+        }
+        for &i in &fresh_idxs {
+            assigned[i] = true;
+        }
+        clusters.push(assemble_cluster(&kw, &fresh_idxs, signals, &niches_lower, &now));
+        if clusters.len() >= 22 {
+            break;
+        }
+    }
+
+    // Step 2: Promote top unassigned high-velocity breakout singles (e.g. Google Trends spikes / viral GitHub launches)
+    let mut singles: Vec<usize> = (0..signals.len()).filter(|&i| !assigned[i]).collect();
+    singles.sort_by(|a, b| {
+        signals[*b]
+            .velocity_score
+            .partial_cmp(&signals[*a].velocity_score)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    for i in singles.into_iter().take(12) {
+        let sig = &signals[i];
+        let topic = sig.title.chars().take(68).collect::<String>();
+        clusters.push(assemble_cluster(&topic, &[i], signals, &niches_lower, &now));
+    }
+
+    clusters.sort_by(|a, b| {
+        b.momentum_score
+            .partial_cmp(&a.momentum_score)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    clusters
+}
+
+fn assemble_cluster(
+    raw_topic: &str,
+    idxs: &[usize],
+    signals: &[TrendSignal],
+    niches_lower: &[String],
+    now: &str,
+) -> TrendCluster {
+    let mut best_idx = idxs[0];
+    let mut best_vel = -1.0;
+    let mut sources_set: Vec<String> = Vec::new();
+    let mut kw_freq: HashMap<String, usize> = HashMap::new();
+    let mut cat_freq: HashMap<&str, usize> = HashMap::new();
+    let mut urls: Vec<String> = Vec::new();
+    let mut total_vel = 0.0;
+    let mut total_delta = 0.0;
+
+    for &i in idxs {
+        let s = &signals[i];
+        if s.velocity_score > best_vel {
+            best_vel = s.velocity_score;
+            best_idx = i;
+        }
+        total_vel += s.velocity_score;
+        total_delta += s.engagement_delta;
+        if !sources_set.contains(&s.source_name) {
+            sources_set.push(s.source_name.clone());
+        }
+        if urls.len() < 6 {
+            urls.push(s.url.clone());
+        }
+        *cat_freq.entry(s.category.as_str()).or_insert(0) += 1;
+        for kw in &s.keywords {
+            *kw_freq.entry(kw.clone()).or_insert(0) += 1;
+        }
+    }
+
+    let avg_vel = total_vel / (idxs.len().max(1) as f64);
+    let convergence = sources_set.len() as i64;
+    let niche_match = niches_lower.iter().any(|n| {
+        raw_topic.to_ascii_lowercase().contains(n)
+            || kw_freq.keys().any(|k| k.contains(n))
+    });
+    let momentum = (avg_vel * 0.72
+        + (convergence.min(5) as f64 * 11.5)
+        + ((idxs.len().min(10) as f64) * 2.8)
+        + if niche_match { 8.0 } else { 0.0 })
+    .clamp(12.0, 99.5);
+
+    let stage = if convergence >= 3 || momentum >= 82.0 {
+        "breakout"
+    } else if convergence >= 2 || momentum >= 68.0 {
+        "accelerating"
+    } else if momentum >= 52.0 {
+        "peaking"
+    } else {
+        "steady"
+    };
+
+    let category = cat_freq
+        .into_iter()
+        .max_by_key(|(_, c)| *c)
+        .map(|(cat, _)| cat.to_string())
+        .unwrap_or_else(|| "ai_tech".to_string());
+
+    let mut top_kws: Vec<(String, usize)> = kw_freq.into_iter().collect();
+    top_kws.sort_by_key(|a| std::cmp::Reverse(a.1));
+    let keywords: Vec<String> = top_kws.into_iter().take(8).map(|(k, _)| k).collect();
+
+    let topic_display = title_case_topic(raw_topic);
+    let slug: String = topic_display
+        .to_ascii_lowercase()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect::<String>()
+        .split('-')
+        .filter(|s| !s.is_empty())
+        .take(6)
+        .collect::<Vec<_>>()
+        .join("-");
+    let final_slug = if slug.is_empty() {
+        format!("trend-{}", &Uuid::new_v4().to_string()[..8])
+    } else {
+        slug
+    };
+
+    let vel_delta_pct = if total_delta > 0.0 {
+        (15.0 + total_delta.ln_1p() * 14.0).min(420.0)
+    } else if convergence >= 2 {
+        (38.0 * convergence as f64).min(280.0)
+    } else {
+        (momentum * 0.45).round()
+    };
+
+    let top_sig = &signals[best_idx];
+    TrendCluster {
+        id: format!("tclust-{}", &Uuid::new_v4().to_string()[..10]),
+        topic: topic_display,
+        slug: final_slug,
+        category,
+        stage: stage.to_string(),
+        momentum_score: (momentum * 10.0).round() / 10.0,
+        velocity_delta_pct: (vel_delta_pct * 10.0).round() / 10.0,
+        convergence_count: convergence,
+        signal_count: idxs.len() as i64,
+        sources: sources_set,
+        keywords,
+        sample_urls: urls,
+        top_signal_title: top_sig.title.clone(),
+        top_signal_url: top_sig.url.clone(),
+        ai_summary: String::new(),
+        why_trending: String::new(),
+        creative_angles: Vec::new(),
+        opportunity_score: momentum.round() as i64,
+        predicted_lifespan: if convergence >= 3 { "macro".into() } else { "week".into() },
+        recommended_action: String::new(),
+        ai_engine_used: String::new(),
+        sparkline: Vec::new(),
+        first_seen_at: now.to_string(),
+        updated_at: now.to_string(),
+    }
+}
+
+fn title_case_topic(raw: &str) -> String {
+    raw.split_whitespace()
+        .map(|w| {
+            let mut chars = w.chars();
+            match chars.next() {
+                None => String::new(),
+                Some(first) => {
+                    if w.len() <= 3 && matches!(w.to_ascii_lowercase().as_str(), "ai" | "llm" | "mcp" | "gpu" | "api" | "oss" | "ios" | "usa") {
+                        w.to_ascii_uppercase()
+                    } else {
+                        format!("{}{}", first.to_uppercase(), chars.as_str())
+                    }
+                }
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn percent_encode(input: &str) -> String {
+    let mut out = String::with_capacity(input.len() + 16);
+    for b in input.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else if b == b' ' {
+            out.push('+');
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+pub fn extract_json_object(raw: &str) -> Option<Value> {
+    let trimmed = raw.trim();
+    if let Ok(v) = serde_json::from_str::<Value>(trimmed) {
+        if v.is_object() {
+            return Some(v);
+        }
+    }
+    let start = trimmed.find('{')?;
+    let end = trimmed.rfind('}')?;
+    if end > start {
+        serde_json::from_str::<Value>(&trimmed[start..=end]).ok()
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_google_trends_and_standard_rss_cleanly() {
+        let sample = r#"
+        <rss><channel>
+          <item>
+            <title><![CDATA[Rust AI Agents]]></title>
+            <ht:approx_traffic>200K+</ht:approx_traffic>
+            <ht:news_item_title>Developers adopt native Rust AI agents</ht:news_item_title>
+            <ht:news_item_url>https://example.com/rust-agents</ht:news_item_url>
+          </item>
+          <item>
+            <title>Local GPU Quantization Breakthrough</title>
+            <link>https://example.com/gpu-quant</link>
+            <description>Run 27B models smoothly on consumer laptops</description>
+          </item>
+        </channel></rss>"#;
+
+        let items = parse_rss_or_atom(sample, true);
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].title, "Rust AI Agents");
+        assert_eq!(items[0].url, "https://example.com/rust-agents");
+        assert!(items[0].engagement >= 2000.0);
+        assert_eq!(items[1].url, "https://example.com/gpu-quant");
+    }
+
+    #[test]
+    fn clusters_cross_source_convergence_into_breakout_trends() {
+        let now = Utc::now().to_rfc3339();
+        let make_sig = |id: &str, src: &str, title: &str, vel: f64| TrendSignal {
+            id: id.into(),
+            source_id: src.into(),
+            source_name: src.into(),
+            source_type: "rss_atom".into(),
+            category: "ai_tech".into(),
+            title: title.into(),
+            url: format!("https://example.com/{id}"),
+            summary: title.into(),
+            author: String::new(),
+            image_url: String::new(),
+            engagement_score: 400.0,
+            engagement_delta: 120.0,
+            velocity_score: vel,
+            keywords: extract_topic_keywords(title, title),
+            cluster_id: None,
+            first_seen_at: now.clone(),
+            last_seen_at: now.clone(),
+            seen_count: 2,
+        };
+
+        let sigs = vec![
+            make_sig("1", "Hacker News", "Autonomous Rust Agents ship native MCP support", 82.0),
+            make_sig("2", "GitHub Rising", "Open-source Autonomous Rust Agents benchmark hits 10k stars", 88.0),
+            make_sig("3", "Reddit r/artificial", "Why Autonomous Rust Agents are replacing Python scripts", 79.0),
+            make_sig("4", "Product Hunt", "Minimalist Pomodoro Clock for macOS", 52.0),
+        ];
+
+        let clusters = build_trend_clusters(&sigs, &["rust".into(), "agents".into()]);
+        assert!(!clusters.is_empty());
+        let top = &clusters[0];
+        assert!(top.convergence_count >= 3);
+        assert_eq!(top.stage, "breakout");
+        assert!(top.momentum_score >= 82.0);
+    }
+}

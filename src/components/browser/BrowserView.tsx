@@ -61,6 +61,7 @@ function extractDomain(rawUrl: string): string {
 export const BrowserView: React.FC = () => {
   const {
     section,
+    setSection,
     browserTabs,
     activeBrowserTabId,
     selectBrowserTab,
@@ -76,6 +77,7 @@ export const BrowserView: React.FC = () => {
     setBrowserCustomizeOpen,
     setActiveScrapeSnapshotId,
     refreshBrowser,
+    refreshTrends,
     pushToast,
   } = usePulse();
 
@@ -743,6 +745,25 @@ export const BrowserView: React.FC = () => {
 
               <button
                 type="button"
+                onClick={async () => {
+                  try {
+                    const src = await api.trendsTrackUrl(activeTab.url, activeTab.title || currentDomain);
+                    await refreshTrends();
+                    pushToast(`Added "${src.name}" to Autonomous Trends Radar!`, "success");
+                  } catch (err) {
+                    pushToast(`Could not track site: ${String(err)}`, "error");
+                  }
+                }}
+                className="flex items-center gap-1 px-2 h-8 rounded-xl border text-[10.5px] font-medium cursor-pointer hover:bg-emerald-500/15 text-emerald-300"
+                style={{ borderColor: "rgba(16,185,129,0.35)" }}
+                title="Track this website automatically inside Autonomous Trends Radar"
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                <span className="hidden 2xl:inline">Track Trend</span>
+              </button>
+
+              <button
+                type="button"
                 onClick={() => void api.browserNavAction(activeTab.id, "devtools")}
                 className="hidden 2xl:inline-flex p-1.5 rounded-lg hover:bg-white/10 cursor-pointer"
                 style={{ color: "var(--text-muted)" }}
@@ -754,6 +775,17 @@ export const BrowserView: React.FC = () => {
           )}
 
           {/* Flagship Scrape & Trends Button */}
+          <button
+            type="button"
+            onClick={() => setSection("trends")}
+            className="hidden xl:flex items-center gap-1.5 px-2.5 h-8 rounded-xl border text-[11px] font-semibold cursor-pointer hover:bg-cyan-500/15 text-cyan-300"
+            style={{ borderColor: "rgba(6, 182, 212, 0.35)" }}
+            title="Open Autonomous Trends Radar Dashboard (Y)"
+          >
+            <Zap className="w-3.5 h-3.5" />
+            Trends Dashboard
+          </button>
+
           <button
             type="button"
             onClick={() => void handleQuickScrape()}
