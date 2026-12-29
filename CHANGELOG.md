@@ -3,6 +3,19 @@
 All notable changes to **Pulse** will be documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.4.0] - 2026-12-30
+
+### Added
+- **Fused DARWIN Living Stage (`DarwinBrainView.tsx`):**
+  - Merged **3D Floating Constellations** and **AI Core** into one unified workspace with a single streaming chat supporting Local GPU GGUF models, Cloud Frontier APIs (Gemini, Claude, OpenAI, OpenRouter, DeepSeek, Groq, Ollama, Custom), all 58 native Pulse tools, and external MCP tools.
+  - Added real-time **3D Constellation Resonance**: every message illuminates matching floating 3D stars and 1-hop synapses live while smoothly flying the 3D camera toward them, plus 1-click **Save as 3D Star** on any assistant response.
+  - Moved **Models & Downloads** (curated models, HuggingFace GGUF hub, local `.gguf` import, CUDA/Vulkan/CPU installers) into an inline slide-over modal and **Star Inspector** into an on-demand overlay drawer so your chat stays continuously visible.
+- **Minimalist Live Performance Strip (`AiTelemetryCockpit.tsx`):**
+  - Replaced the 4-card telemetry dashboard with a 30px single-line hardware status strip (phase dot, mini GPU sparkline, `tok/s`, `VRAM`, `GPU%`, `CPU%`) plus a click-to-expand floating diagnostics popover (`Reclaim VRAM`, `Restart GPU`, KV context & temperature readouts).
+
+### Changed
+- **Streamlined DARWIN Chamber Navigation (`DarwinHubView.tsx`, `LeftRail.tsx`, `chambers.ts`):** Collapsed the DARWIN ribbon and sidebar into 3 clean modules (**DARWIN**, **Automations**, **MCP Protocol**), routing both `D` and `L` shortcuts and all cross-app AI prompts directly into the unified DARWIN chat.
+
 ## [1.3.0] - 2026-12-30
 
 ### Added
