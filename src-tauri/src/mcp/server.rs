@@ -713,7 +713,7 @@ pub fn builtin_tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "pulse_darwin_query",
-            "description": "Query DARWIN (Obsidian × J.A.R.V.I.S. Evolving Brain) via hybrid Graph-RAG over all absorbed Notes, Trends, Goals, Storyboards, Captions, and Evolved Syntheses. Supports modes: ask, briefing, connections, challenge.",
+            "description": "Query DARWIN (Living Evolving 3D Constellation Brain) via hybrid Graph-RAG over all absorbed Notes, Trends, Goals, Storyboards, Captions, and Evolved Syntheses. Supports modes: ask, briefing, connections, challenge.",
             "annotations": { "readOnlyHint": true, "destructiveHint": false, "idempotentHint": false },
             "inputSchema": {
                 "type": "object",
@@ -4839,12 +4839,12 @@ pub fn record_tool_mutation_to_ledger(
         "pulse_darwin_absorb" => {
             let title = result.pointer("/star/title").and_then(|v| v.as_str()).unwrap_or("Star").to_string();
             let id = result.pointer("/star/id").and_then(|v| v.as_str()).map(str::to_string);
-            ("darwin", "absorb", id, title.clone(), "Neural > DARWIN Brain".to_string(), format!("Absorbed star '{title}' into DARWIN"))
+            ("darwin", "absorb", id, title.clone(), "DARWIN > Constellation".to_string(), format!("Absorbed star '{title}' into DARWIN"))
         }
         "pulse_darwin_evolve" => {
             let gen = result.get("generation").and_then(|v| v.as_i64()).unwrap_or(1);
             let sum = result.get("summary").and_then(|v| v.as_str()).unwrap_or("Evolution cycle complete").to_string();
-            ("darwin", "evolve", None, format!("DARWIN Gen {gen}"), "Neural > DARWIN Brain".to_string(), sum)
+            ("darwin", "evolve", None, format!("DARWIN Gen {gen}"), "DARWIN > Constellation".to_string(), sum)
         }
         _ => return false,
     };

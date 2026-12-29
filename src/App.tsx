@@ -63,14 +63,8 @@ function useOpenedOnce(open: boolean): boolean {
 }
 
 // Route-level code splitting: TodayView stays eager for instant boot, secondary views load on demand
-const AutomationsView = lazy(() =>
-  import("./components/automations/AutomationsView").then((m) => ({ default: m.AutomationsView }))
-);
-const LocalLlmView = lazy(() =>
-  import("./components/llm/LocalLlmView").then((m) => ({ default: m.LocalLlmView }))
-);
-const McpHubView = lazy(() =>
-  import("./components/mcp/McpHubView").then((m) => ({ default: m.McpHubView }))
+const DarwinHubView = lazy(() =>
+  import("./components/darwin/DarwinHubView").then((m) => ({ default: m.DarwinHubView }))
 );
 const AnalyticsView = lazy(() =>
   import("./components/productivity/AnalyticsView").then((m) => ({ default: m.AnalyticsView }))
@@ -102,11 +96,6 @@ const BrowserView = lazy(() =>
 const TrendsDashboardView = lazy(() =>
   import("./components/trends/TrendsDashboardView").then((m) => ({
     default: m.TrendsDashboardView,
-  }))
-);
-const DarwinBrainView = lazy(() =>
-  import("./components/darwin/DarwinBrainView").then((m) => ({
-    default: m.DarwinBrainView,
   }))
 );
 const StoryboardView = lazy(() =>
@@ -378,12 +367,6 @@ const PulseShell: React.FC = () => {
         return <ContentDraftsView />;
       case "clipboard":
         return <ClipboardVaultView />;
-      case "local_ai":
-        return <LocalLlmView />;
-      case "automations":
-        return <AutomationsView />;
-      case "mcp":
-        return <McpHubView />;
       case "social":
         return <SocialViewport />;
       case "browser":
@@ -391,11 +374,17 @@ const PulseShell: React.FC = () => {
       case "trends":
         return <TrendsDashboardView />;
       case "darwin":
-        return <DarwinBrainView />;
+      case "local_ai":
+      case "automations":
+      case "mcp":
+        return <DarwinHubView />;
     }
   };
 
-  const viewKey = section;
+  const viewKey =
+    section === "darwin" || section === "local_ai" || section === "automations" || section === "mcp"
+      ? "darwin_hub"
+      : section;
 
   return (
     <MotionConfig

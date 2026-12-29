@@ -138,7 +138,7 @@ export const CommandPalette: React.FC = () => {
     const all = [
       {
         id: "act-darwin",
-        label: "Open DARWIN Evolving Constellation Brain (Obsidian × J.A.R.V.I.S.) [D]",
+        label: "Open DARWIN 3D Living Constellations & Cortex [D]",
         icon: <Brain className="w-4 h-4 text-emerald-400" />,
         run: () => setSection("darwin"),
       },
@@ -190,13 +190,13 @@ export const CommandPalette: React.FC = () => {
       },
       {
         id: "act-local-ai",
-        label: "Open Local GPU AI Studio (Ornith-1.5 9B / Qwen 3.5 9B)",
+        label: "Open DARWIN · AI Core Studio (Local GPU & Cloud APIs) [L]",
         icon: <Brain className="w-4 h-4 text-cyan-400" />,
         run: () => setSection("local_ai"),
       },
       {
         id: "act-automations",
-        label: "Open Automations Studio (Workflows, Cron, Webhooks & MCP)",
+        label: "Open DARWIN · Automations Studio (Workflows, Cron, Webhooks & MCP) [W]",
         icon: <Workflow className="w-4 h-4 text-emerald-400" />,
         run: () => setSection("automations"),
       },
@@ -214,7 +214,7 @@ export const CommandPalette: React.FC = () => {
       },
       {
         id: "act-mcp",
-        label: "Open Native MCP Hub & Tool Inspector",
+        label: "Open DARWIN · MCP Protocol Hub & Tool Inspector [M]",
         icon: <Cpu className="w-4 h-4 text-cyan-400" />,
         run: () => setSection("mcp"),
       },

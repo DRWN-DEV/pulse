@@ -1,6 +1,6 @@
 import type { AppSection } from "../types";
 
-export type PulseChamber = "plan" | "studio" | "social" | "browser" | "neural";
+export type PulseChamber = "plan" | "studio" | "social" | "browser" | "darwin";
 
 export interface ChamberMeta {
   id: PulseChamber;
@@ -45,9 +45,9 @@ export const CHAMBERS: ChamberMeta[] = [
     sections: ["trends", "browser"],
   },
   {
-    id: "neural",
-    label: "Neural",
-    tagline: "DARWIN Brain, AI, flows & MCP",
+    id: "darwin",
+    label: "DARWIN",
+    tagline: "3D Constellations, AI Core, Flows & MCP",
     accent: "#10B981",
     defaultSection: "darwin",
     sections: ["darwin", "local_ai", "automations", "mcp"],
@@ -69,10 +69,10 @@ export const SECTION_LABELS: Record<AppSection, string> = {
   social: "Social Spaces",
   trends: "Trends Radar",
   browser: "Pulse Browser",
-  darwin: "DARWIN Brain",
-  local_ai: "Local AI Studio",
+  darwin: "3D Constellations",
+  local_ai: "AI Core",
   automations: "Automations",
-  mcp: "MCP Hub",
+  mcp: "MCP Protocol",
 };
 
 export function chamberForSection(section: AppSection): PulseChamber {

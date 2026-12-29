@@ -551,7 +551,7 @@ impl DarwinManager {
             ));
         }
 
-        let system_prompt = "You are DARWIN, an evolving J.A.R.V.I.S.-caliber cognitive knowledge graph inside Pulse OS. \
+        let system_prompt = "You are DARWIN, an autonomous evolving cognitive knowledge graph inside Pulse OS. \
             You perform A-MEM / Zettelkasten memory evolution across the user's absorbed stars (Notes, Trends, Goals, Storyboards, Captions, Thoughts). \
             Return STRICT JSON ONLY: \
             {\"evolution_summary\":\"1 concise sentence\", \
@@ -729,7 +729,7 @@ impl DarwinManager {
         Ok(())
     }
 
-    /// J.A.R.V.I.S. Interactive Graph-RAG Intelligence Query:
+    /// DARWIN Interactive Graph-RAG Intelligence Query:
     /// Retrieves vector+keyword seed stars, walks 1-hop/2-hop high-weight synapses,
     /// reinforces the activated neural pathway (Hebbian plasticity), and synthesizes a grounded answer!
     pub async fn ask_darwin(
@@ -746,7 +746,7 @@ impl DarwinManager {
         let raw_q = req.question.trim();
         let effective_q = match mode.as_str() {
             "briefing" if raw_q.is_empty() => {
-                "Deliver my J.A.R.V.I.S. Intelligence Briefing: connect my active Goals, Today's Tasks, freshest Breakout Trends, and recent Notes into a crisp strategic action brief.".to_string()
+                "Deliver my DARWIN Intelligence Briefing: connect my active Goals, Today's Tasks, freshest Breakout Trends, and recent Notes into a crisp strategic action brief.".to_string()
             }
             "connections" if raw_q.is_empty() => {
                 "Discover the 3 highest-leverage hidden connections across my different Constellations (Trends, Notes, Goals, Storyboards) that I haven't capitalized on yet.".to_string()
@@ -757,7 +757,7 @@ impl DarwinManager {
             _ => raw_q.to_string(),
         };
         if effective_q.is_empty() {
-            return Err("Ask DARWIN a question or choose a J.A.R.V.I.S. directive.".to_string());
+            return Err("Ask DARWIN a question or choose a synthesis directive.".to_string());
         }
 
         let all_nodes = self.db.list_darwin_nodes()?;
@@ -824,7 +824,7 @@ impl DarwinManager {
 
         let gen = self.db.get_darwin_generation();
         let system_prompt = format!(
-            "You are DARWIN (Generation {gen}) — the user's living, evolving J.A.R.V.I.S. second brain inside Pulse OS. \
+            "You are DARWIN (Generation {gen}) — the user's living, evolving cognitive second brain inside Pulse OS. \
              You synthesize across the user's entire absorbed Constellation Graph (Notes, Breakout Trends, Goals, Tasks, Storyboards, Captions, and Evolved Insights). \
              Be sharp, executive, proactive, and concrete. Reference exact star titles in **bold** so the user sees how your constellations connect. \
              Format cleanly in Markdown with tight bullets and a clear 'Next Move' at the end."
@@ -876,7 +876,7 @@ impl DarwinManager {
                 let offline_ans = format!(
                     "### DARWIN Constellation Recall (Gen {gen})\n\
                      Activated **{} stars** and **{} synapses** matching your query:\n\n{}\n\n\
-                     > *Load a Local GPU model in Local AI Studio or add a Gemini / Claude / OpenAI API key in Settings to unlock full J.A.R.V.I.S. AI synthesis over these recalled stars.*",
+                     > *Load a Local GPU model in DARWIN AI Core or add a Gemini / Claude / OpenAI API key in Settings to unlock full DARWIN AI synthesis over these recalled stars.*",
                     activated_nodes.len(),
                     activated_edge_ids.len(),
                     bullets.join("\n")

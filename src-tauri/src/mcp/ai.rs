@@ -71,7 +71,7 @@ pub async fn run_ai_command(
     if provider == "local" && local_active.is_none() {
         return Ok(AiChatMessage {
             role: "assistant".to_string(),
-            content: "No local GPU model is loaded yet.\n\n**Start in 2 clicks:** Open **Neural → Local AI Studio → Models & Download** to load **Ornith-1.5 9B** or **Qwen 3.5**, OR switch the Engine dropdown to **Google Gemini**, **Claude**, **ChatGPT (OpenAI)**, **OpenRouter**, **DeepSeek**, **Groq**, or **Ollama**.\n\nMeanwhile, instant offline commands work right now: `/plan`, `/overdue`, `/stats`, `/add <task>`."
+            content: "No local GPU model is loaded yet.\n\n**Start in 2 clicks:** Open **DARWIN → AI Core → Models & Download** to load **Ornith-1.5 9B** or **Qwen 3.5**, OR switch the Engine dropdown to **Google Gemini**, **Claude**, **ChatGPT (OpenAI)**, **OpenRouter**, **DeepSeek**, **Groq**, or **Ollama**.\n\nMeanwhile, instant offline commands work right now: `/plan`, `/overdue`, `/stats`, `/add <task>`."
                 .to_string(),
             tool_calls: None,
             timestamp: Utc::now().to_rfc3339(),
@@ -82,7 +82,7 @@ pub async fn run_ai_command(
         return Ok(AiChatMessage {
             role: "assistant".to_string(),
             content: format!(
-                "No API key is stored for **{}** yet.\n\n- Click **Settings → AI & Cloud APIs** to save your **{}** API key securely in Windows Credential Manager.\n- Or switch back to **Local GPU** in AI Studio to run 100% locally on your RTX 5060.\n\nInstant offline commands work right now: `/plan`, `/overdue`, `/stats`, `/add <task>`.",
+                "No API key is stored for **{}** yet.\n\n- Click **Settings → AI & Cloud APIs** to save your **{}** API key securely in Windows Credential Manager.\n- Or switch back to **Local GPU** in DARWIN → AI Core to run 100% locally on your hardware.\n\nInstant offline commands work right now: `/plan`, `/overdue`, `/stats`, `/add <task>`.",
                 provider.to_uppercase(),
                 provider
             ),
@@ -689,7 +689,7 @@ async fn run_local_compat_loop(
             "knowledge graph",
             "absorb",
             "evolve",
-            "jarvis",
+            "cortex",
             "synapse",
             "remember",
             "memory",
@@ -1250,7 +1250,7 @@ async fn run_local_compat_loop(
                         continue;
                     }
                     return Err(
-                        "GPU inference stream stalled with 0% progress (auto-stopped by Pulse Watchdog). Click **Restart GPU Engine** in the Neural Cockpit above to reset the VRAM slot instantly."
+                        "GPU inference stream stalled with 0% progress (auto-stopped by Pulse Watchdog). Click **Restart GPU Engine** in the AI Telemetry Cockpit above to reset the VRAM slot instantly."
                             .to_string(),
                     );
                 }

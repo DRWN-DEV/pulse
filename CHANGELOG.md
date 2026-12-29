@@ -3,6 +3,21 @@
 All notable changes to **Pulse** will be documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.0] - 2026-12-30
+
+### Added
+- **Unified DARWIN Command Center (`DarwinHubView.tsx` & `DarwinBrainView.tsx`):**
+  - Merged **3D Constellations (`D`)**, **AI Core (`L`)**, **Automations (`W`)**, and **MCP Protocol (`M`)** into ONE cohesive, futuristic **DARWIN** chamber with a persistent top **DARWIN OS Command Ribbon** (smooth lens pill switcher, live `GEN N` crest, GPU/Cloud status badge, and quick Co-Pilot toggle).
+  - Added a **Dual-Channel DARWIN Cortex Console** inside the 3D Constellation view: switch cleanly between **3D Graph Recall** (2-hop Constellation Graph-RAG illuminating stars live in 3D space) and **Execute OS (58 Tools)** (direct autonomous command execution across Pulse, Automations, and MCP).
+  - Added a floating **Ecosystem Nexus Strip** linking live AI Core status, 1-click quick-run Automations, and live MCP `:41937` status right inside the 3D galaxy.
+- **True 3D Floating & Hovering Living Constellations (`ConstellationCanvas.tsx`):**
+  - Upgraded DARWIN's galaxy to full 3D `(x, y, z)` Golden-Angle Fibonacci spherical constellations with true perspective projection, depth-sorted painter's rendering, 3D force-directed synaptic physics, and continuous zero-gravity floating/hovering harmonic motion on every star.
+  - Added a 320-star volumetric deep-space starfield, 3 translucent rotating holographic orbital meridian rings, depth-attenuated nebula halos with bracketed sector tags, curved bioluminescent synaptic filaments with flowing energy pulses, rotating HUD lock-on reticles, smooth 3D Fly-To-Star camera transitions, and interactive 3D orbit/zoom/play-pause controls.
+
+### Changed
+- **Renamed Chamber to `DARWIN`:** Replaced the former `Neural` chamber name and icon across the Left Rail Mode Dock (`<Dna />`), contextual drawer, Titlebar breadcrumb, Command Palette, Keyboard Shortcuts, Status Deck, App Manual, and backend messages.
+- **Cleaned Naming & Hardware Universality:** Removed all cliché AI assistant references across Rust prompts, UI labels, and documentation, and removed a remaining hardcoded GPU reference in the missing-key helper message.
+
 ## [1.2.0] - 2026-12-29
 
 ### Added
@@ -12,10 +27,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
   - **Local GPU AI & Cloud API Strategist Synthesis:** Generates structured trend briefs, catalysts, 3 viral content/builder angles, opportunity scores, and predicted lifespans using Local GPU AI OR any configured Cloud AI API (Gemini, Claude, OpenAI, OpenRouter, DeepSeek, Groq, Ollama), with automatic deterministic fallback offline.
   - **Built-In Tokio Scheduler & Automation Engine Parity:** Configurable background sweep intervals (`30m` to `Daily`), 1-click **Track Trend** button inside Pulse Browser, new `run_trend_pulse` & `darwin_absorb` Automation nodes, and a pre-seeded **"Autonomous Trend Radar → AI Synthesis → DARWIN Brain"** workflow.
 - **DARWIN — Living, Evolving Constellation Knowledge Brain (`src-tauri/src/darwin/`, `DarwinBrainView.tsx`, `ConstellationCanvas.tsx`, shortcut `D`):**
-  - **Obsidian × J.A.R.V.I.S. Evolving Architecture (A-MEM + Graphiti + Hebbian Plasticity):** Automatically absorbs Notes, Breakout Trends, Goals, Tasks, Storyboards, Captions, and direct Markdown thoughts (with full `[[Wikilink]]` parsing), computing 128-dim semantic embeddings and auto-wiring synapses across your entire galaxy.
+  - **Living Cognitive Evolution Architecture (A-MEM + Graphiti + Hebbian Plasticity):** Automatically absorbs Notes, Breakout Trends, Goals, Tasks, Storyboards, Captions, and direct Markdown thoughts (with full `[[Wikilink]]` parsing), computing 128-dim semantic embeddings and auto-wiring synapses across your entire galaxy.
   - **Generation-by-Generation Evolution (`Evolve Brain`):** Advances DARWIN's Generation (`GEN 1 → GEN 2 → ...`), performs A-MEM retroactive refinement on existing stars, prunes weak unreinforced noise links (Ebbinghaus decay), organizes stars into named celestial **Constellations**, and births glowing **Emergent Synthesis Superstars** using Local GPU AI or Cloud AI APIs.
   - **60fps Interactive Cosmic Starfield Canvas:** High-DPI HTML5 Canvas with parallax starfield, constellation nebula halos, smooth force-directed physics, drag-to-pin, pan/zoom/fly-to-star, color-coded knowledge archetypes, and animated synaptic light packets illuminating recalled pathways live during queries.
-  - **J.A.R.V.I.S. Hybrid Graph-RAG Console & Star Inspector:** Ask anything or launch 1-click directives (*Daily Brief*, *Hidden Links*, *Blindspots*) traversing 2-hop synapses with live Hebbian luminosity reinforcement, clickable cited stars, recursive Superstar absorption, Obsidian-style Markdown + `[[wikilink]]` editing, manual synapse linking, and Evolution DNA Timeline.
+  - **DARWIN Hybrid Graph-RAG Console & Star Inspector:** Ask anything or launch 1-click directives (*Daily Brief*, *Hidden Links*, *Blindspots*) traversing 2-hop synapses with live Hebbian luminosity reinforcement, clickable cited stars, recursive Superstar absorption, Obsidian-style Markdown + `[[wikilink]]` editing, manual synapse linking, and Evolution DNA Timeline.
 - **58 Built-In AI & MCP Tools:** Added `pulse_run_trend_sweep`, `pulse_list_trends`, `pulse_manage_trend_sources`, `pulse_darwin_absorb`, `pulse_darwin_query`, and `pulse_darwin_evolve`.
 
 ## [1.1.0] - 2026-12-29

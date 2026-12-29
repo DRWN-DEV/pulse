@@ -336,7 +336,7 @@ impl Database {
         Ok(())
     }
 
-    /// Hebbian luminosity reinforcement when a star is inspected, clicked, or recalled by Jarvis/Darwin.
+    /// Hebbian luminosity reinforcement when a star is inspected, clicked, or recalled by DARWIN.
     pub fn touch_darwin_node(&self, id: &str, boost: f64) -> Result<(), String> {
         let now = Utc::now().to_rfc3339();
         let conn = self.conn.lock().map_err(|e| e.to_string())?;

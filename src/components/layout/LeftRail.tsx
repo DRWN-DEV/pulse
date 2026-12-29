@@ -81,7 +81,7 @@ const CHAMBER_ICONS: Record<PulseChamber, React.ReactNode> = {
   studio: <Clapperboard className="w-[18px] h-[18px]" />,
   social: <Globe className="w-[18px] h-[18px]" />,
   browser: <Radar className="w-[18px] h-[18px]" />,
-  neural: <Brain className="w-[18px] h-[18px]" />,
+  darwin: <Dna className="w-[18px] h-[18px]" />,
 };
 
 interface NavEntry {
@@ -157,7 +157,7 @@ export const LeftRail: React.FC = () => {
     studio: "storyboard",
     social: "social",
     browser: "trends",
-    neural: "darwin",
+    darwin: "darwin",
   });
 
   const activeChamber = chamberForSection(section);
@@ -275,18 +275,18 @@ export const LeftRail: React.FC = () => {
     { id: "clipboard", label: "Clipboard", icon: <ClipboardList className="w-4 h-4" />, badge: clipboardItems.length || undefined, kbd: "8" },
   ];
 
-  const neuralEntries: NavEntry[] = [
+  const darwinEntries: NavEntry[] = [
     {
       id: "darwin",
-      label: "DARWIN Brain",
-      icon: <Dna className="w-4 h-4" />,
+      label: "3D Constellations",
+      icon: <Sparkles className="w-4 h-4" />,
       badge: `G${darwinGraph?.generation ?? 1}`,
       badgeTone: "emerald",
       kbd: "D",
     },
     {
       id: "local_ai",
-      label: "Local AI Studio",
+      label: "AI Core",
       icon: <Brain className="w-4 h-4" />,
       badge: localLlmStatus?.state === "ready" ? "LIVE" : "AI",
       badgeTone: localLlmStatus?.state === "ready" ? "emerald" : "default",
@@ -312,7 +312,7 @@ export const LeftRail: React.FC = () => {
     },
     {
       id: "mcp",
-      label: "MCP Hub",
+      label: "MCP Protocol",
       icon: <Cpu className="w-4 h-4" />,
       badge: connectedMcpCount + (builtinMcp?.running ? 1 : 0),
       badgeTone: builtinMcp?.running ? "emerald" : "default",
@@ -449,9 +449,9 @@ export const LeftRail: React.FC = () => {
                   : ch.id === "browser" &&
                       browserTabs.some((t) => t.url !== "pulse://newtab" && t.runtime_state !== "sleeping")
                     ? "#06B6D4"
-                    : ch.id === "neural" && waitingApprovalsCount > 0
+                    : ch.id === "darwin" && waitingApprovalsCount > 0
                       ? "#F59E0B"
-                      : ch.id === "neural" && localLlmStatus?.state === "ready"
+                      : ch.id === "darwin" && localLlmStatus?.state === "ready"
                         ? "#10B981"
                         : null;
 
@@ -1341,17 +1341,57 @@ export const LeftRail: React.FC = () => {
                   </div>
                 )}
 
-                {activeChamber === "neural" && (
+                {activeChamber === "darwin" && (
                   <>
                     <div className="space-y-1">
                       <div
                         className="px-3 pb-1 text-[10px] font-semibold uppercase tracking-wider"
                         style={{ color: "var(--text-muted)" }}
                       >
-                        Intelligence Stack
+                        DARWIN OS Modules
                       </div>
-                      <nav className="space-y-0.5">{neuralEntries.map(renderNavRow)}</nav>
+                      <nav className="space-y-0.5">{darwinEntries.map(renderNavRow)}</nav>
                     </div>
+
+                    {(darwinGraph?.constellations.length ?? 0) > 0 && (
+                      <div
+                        className="rounded-2xl border p-2.5 space-y-1.5"
+                        style={{
+                          backgroundColor: "var(--bg-surface)",
+                          borderColor: "var(--border-subtle)",
+                        }}
+                      >
+                        <div className="flex items-center justify-between px-1">
+                          <span
+                            className="text-[10px] font-semibold uppercase tracking-wider"
+                            style={{ color: "var(--text-muted)" }}
+                          >
+                            3D Constellations
+                          </span>
+                          <span className="text-[10px] font-mono text-emerald-400">
+                            {darwinGraph?.nodes.length ?? 0}★
+                          </span>
+                        </div>
+                        <div className="space-y-0.5">
+                          {(darwinGraph?.constellations ?? []).slice(0, 5).map((c) => (
+                            <button
+                              key={c.id}
+                              type="button"
+                              onClick={() => setSection("darwin")}
+                              className="w-full flex items-center gap-2 px-2 py-1 rounded-lg text-[11px] hover:bg-white/5 cursor-pointer transition-colors text-left"
+                              style={{ color: "var(--text-secondary)" }}
+                            >
+                              <span
+                                className="w-2 h-2 rounded-full shrink-0"
+                                style={{ backgroundColor: c.color, boxShadow: `0 0 7px ${c.color}` }}
+                              />
+                              <span className="truncate flex-1">{c.name}</span>
+                              <span className="font-mono text-[10px] opacity-65">{c.star_count}</span>
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
 
                     <div
                       className="rounded-2xl border p-3 space-y-2.5 text-[11.5px]"
@@ -1365,21 +1405,27 @@ export const LeftRail: React.FC = () => {
                           className="text-[10px] font-semibold uppercase tracking-wider"
                           style={{ color: "var(--text-muted)" }}
                         >
-                          Runtime Status
+                          DARWIN Vitals
                         </span>
                         <span
                           className="w-2 h-2 rounded-full"
                           style={{
                             backgroundColor:
-                              localLlmStatus?.state === "ready" ? "#10B981" : "#64748B",
+                              localLlmStatus?.state === "ready" ? "#10B981" : "#38BDF8",
                           }}
                         />
                       </div>
                       <div className="space-y-1">
                         <div className="flex items-center justify-between gap-2">
-                          <span style={{ color: "var(--text-muted)" }}>GPU Model</span>
+                          <span style={{ color: "var(--text-muted)" }}>Evolution</span>
+                          <span className="font-mono text-[10.5px] text-emerald-400">
+                            GEN {darwinGraph?.generation ?? 1} · {darwinGraph?.total_synapses ?? 0} syn
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between gap-2">
+                          <span style={{ color: "var(--text-muted)" }}>AI Engine</span>
                           <span className="font-mono text-[10.5px] truncate max-w-[110px]">
-                            {localLlmStatus?.active_model_name ?? "Standby"}
+                            {localLlmStatus?.active_model_name ?? "Cloud / Standby"}
                           </span>
                         </div>
                         <div className="flex items-center justify-between gap-2">

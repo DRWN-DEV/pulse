@@ -1534,7 +1534,7 @@ pub struct TrendDashboardPayload {
 }
 
 // ============================================================
-// DARWIN — EVOLVING CONSTELLATION KNOWLEDGE BRAIN (OBSIDIAN × JARVIS)
+// DARWIN — LIVING 3D EVOLVING CONSTELLATION KNOWLEDGE BRAIN
 // ============================================================
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
