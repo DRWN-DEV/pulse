@@ -519,30 +519,33 @@ pub async fn analyze_video_with_ai(
         .unwrap_or("Capture what actually happens in this video (visuals, humor/story/insight, and spoken dialogue) and write authentic, human, scroll-stopping social captions tailored to each platform.")
         .to_string();
 
-    // Auto-wake a local Vision model (`--mmproj`) if one is installed on disk and vision is not yet active!
+    // Auto-wake a local Vision model (`--mmproj`) on demand if one is installed on disk and vision is not yet active!
     if !llm.is_vision_enabled() {
         if let (Some(app_handle), Some(vision_model)) = (app, llm.pick_best_vision_model(db)) {
             emit_progress(
                 Some(app_handle),
                 "waking_vision",
                 60,
-                &format!("Loading {} Vision on RTX GPU so AI can watch the frames...", vision_model.name),
+                &format!("Loading {} Vision on GPU so AI can watch the frames...", vision_model.name),
                 &extract.asset.hash,
             );
-            let _ = llm.start_model(app_handle, db, &vision_model.id).await;
+            let _ = llm.start_model_with_vision(app_handle, db, &vision_model.id).await;
         } else if llm.active_endpoint_and_model().is_none() {
             // If no vision model installed, wake any downloaded local model so Whisper transcript gets real AI captions!
             if let Some(app_handle) = app {
                 if let Some(first_dl) = llm
                     .list_models(db)
                     .into_iter()
-                    .find(|m| m.downloaded && !m.file_name.to_ascii_lowercase().contains("mmproj"))
+                    .find(|m| {
+                        let ln = m.file_name.to_ascii_lowercase();
+                        m.downloaded && !ln.contains("mmproj") && !ln.contains("dflash")
+                    })
                 {
                     emit_progress(
                         Some(app_handle),
                         "waking_vision",
                         60,
-                        &format!("Starting {} on RTX GPU...", first_dl.name),
+                        &format!("Starting {} on GPU...", first_dl.name),
                         &extract.asset.hash,
                     );
                     let _ = llm.start_model(app_handle, db, &first_dl.id).await;

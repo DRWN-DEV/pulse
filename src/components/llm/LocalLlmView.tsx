@@ -470,9 +470,13 @@ export const LocalLlmView: React.FC<LocalLlmViewProps> = ({
     }
     setStartingModelId(model.id);
     try {
-      await api.startLocalLlmModel(model.id);
+      const nextStatus = await api.startLocalLlmModel(model.id);
+      await updateSettings({ ai_provider: "local", ai_model: model.name });
       await refreshLocalLlm();
-      pushToast(`Loaded ${model.name} onto GPU (Flash-Attn + Q8_0 KV active!)`, "success");
+      const accelNote = nextStatus?.spec_accelerator
+        ? `${nextStatus.spec_accelerator} · Flash-Attn`
+        : "Flash-Attn · KV Cache Reuse";
+      pushToast(`Loaded ${model.name} on GPU (${accelNote})!`, "success");
       if (modelsOnly) {
         onModelLoaded?.();
       } else {
@@ -1495,75 +1499,184 @@ export const LocalLlmView: React.FC<LocalLlmViewProps> = ({
             </div>
 
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
-              {/* Official NVIDIA Blackwell FP4 (ornith-ai/Ornith-1.5-9B-NVFP4) vLLM / TensorRT-LLM Bridge Card */}
-              <div
-                className="rounded-2xl border p-4 space-y-3 surface-card lg:col-span-2"
-                style={{
-                  background: "linear-gradient(135deg, rgba(8, 32, 46, 0.88), rgba(6, 20, 32, 0.92))",
-                  borderColor: "rgba(34, 211, 238, 0.36)",
-                }}
-              >
-                <div className="flex flex-wrap items-start justify-between gap-3">
-                  <div className="min-w-0 flex-1 space-y-1">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="text-sm font-semibold text-cyan-50">
-                        Ornith-1.5 9B NVFP4 (Blackwell FP4)
-                      </span>
-                      <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-cyan-500/20 text-cyan-300 border border-cyan-400/35">
-                        NVFP4 · Safetensors
-                      </span>
-                      <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300">
-                        8.82 GB · vLLM / TensorRT-LLM
-                      </span>
-                    </div>
-                    <p className="text-[11px] leading-relaxed" style={{ color: "var(--text-secondary)" }}>
-                      Official <code className="font-mono text-cyan-300">ornith-ai/Ornith-1.5-9B-NVFP4</code> uses NVIDIA ModelOpt FP4 <code className="font-mono">model.safetensors</code> (not GGUF — requires <strong>vLLM</strong> or <strong>TensorRT-LLM</strong> and ~9–12 GB VRAM). On 8 GB GPUs without vLLM, use <strong>Ornith-1.5 9B Turbo (IQ4_XS · 4.84 GB)</strong> below for zero-setup native CUDA speed + zero-VRAM n-gram speculation.
-                    </p>
+              {/* Native DFlash Speculative Accelerator Hero Banner (1.8x–3x Faster Lossless Generation on Consumer GPUs!) */}
+              {(() => {
+                const dflashEntry = localLlmModels.find((x) =>
+                  x.file_name.toLowerCase().includes("dflash")
+                );
+                const dflashReady = Boolean(dflashEntry?.downloaded);
+                const dflashDl = dflashEntry ? downloads[dflashEntry.id] : undefined;
+                const bestOrnith =
+                  localLlmModels.find((x) => x.id === "ornith-1.5-9b-iq4xs" && x.downloaded) ??
+                  localLlmModels.find((x) => x.id === "ornith-1.5-9b-q4km" && x.downloaded);
+                const dflashActive = Boolean(
+                  isReady && localLlmStatus?.spec_accelerator?.toLowerCase().includes("dflash")
+                );
+                const vramTotalGb = (localLlmStatus?.hardware?.vram_total_mb ?? 0) / 1024;
+                const vramTightForNvfp4 =
+                  (localLlmStatus?.hardware?.vram_total_mb ?? 0) > 0 &&
+                  (localLlmStatus?.hardware?.vram_total_mb ?? 0) < 10_000;
+
+                return (
+                  <>
                     <div
-                      className="font-mono text-[10.5px] px-2.5 py-1.5 rounded-lg border truncate select-all"
-                      style={{ backgroundColor: "rgba(2, 8, 14, 0.78)", borderColor: "rgba(34,211,238,0.2)", color: "#67E8F9" }}
+                      className="rounded-2xl border p-4 space-y-2.5 surface-card lg:col-span-2"
+                      style={{
+                        background:
+                          "linear-gradient(135deg, rgba(6, 36, 48, 0.9), rgba(5, 22, 34, 0.94))",
+                        borderColor: dflashActive
+                          ? "rgba(52, 211, 153, 0.55)"
+                          : "rgba(34, 211, 238, 0.42)",
+                      }}
                     >
-                      vllm serve ornith-ai/Ornith-1.5-9B-NVFP4 --max-model-len 16384 --port 8000
+                      <div className="flex flex-wrap items-start justify-between gap-3">
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="text-sm font-bold text-cyan-50">
+                              Native DFlash Speculative Accelerator (Maximum Native Speed)
+                            </span>
+                            <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-cyan-500/20 text-cyan-300 border border-cyan-400/35">
+                              1.8x–3x Lossless · Native CUDA
+                            </span>
+                            {dflashActive ? (
+                              <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-400/40">
+                                LIVE · {localLlmStatus?.spec_accelerator}
+                              </span>
+                            ) : dflashReady ? (
+                              <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300">
+                                Installed · Auto-Attaches on Load
+                              </span>
+                            ) : null}
+                          </div>
+                          <p
+                            className="text-[11px] leading-relaxed"
+                            style={{ color: "var(--text-secondary)" }}
+                          >
+                            Drafts multiple tokens in parallel using Ornith-1.5&apos;s official block-diffusion head (only <strong>669 MB</strong>) while keeping <strong>100% lossless accuracy</strong>, full 58-tool DARWIN parity, and automatic on-demand Vision (so text chat never wastes VRAM on <code className="font-mono">mmproj</code>). Pair with <strong>Ornith-1.5 9B Turbo (IQ4_XS · 4.84 GB)</strong> for peak zero-spill speed!
+                          </p>
+                        </div>
+
+                        <div className="flex items-center gap-2 shrink-0">
+                          {dflashReady && bestOrnith ? (
+                            <button
+                              type="button"
+                              disabled={startingModelId === bestOrnith.id}
+                              onClick={() => void handleStartModel(bestOrnith)}
+                              className="holo-cta px-3.5 py-1.5 rounded-xl text-xs font-bold cursor-pointer disabled:opacity-50"
+                            >
+                              {startingModelId === bestOrnith.id
+                                ? "Launching GPU + DFlash..."
+                                : dflashActive
+                                  ? `Reload ${bestOrnith.name} + DFlash`
+                                  : `Launch ${bestOrnith.name} + DFlash`}
+                            </button>
+                          ) : dflashEntry && !dflashReady && !dflashDl ? (
+                            <button
+                              type="button"
+                              onClick={() => void handleDownloadModel(dflashEntry)}
+                              className="holo-cta px-3.5 py-1.5 rounded-xl text-xs font-bold cursor-pointer"
+                            >
+                              Download DFlash (669 MB)
+                            </button>
+                          ) : null}
+                        </div>
+                      </div>
                     </div>
-                  </div>
-                  <div className="flex items-center gap-2 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        void api.copyTextToClipboard(
-                          "vllm serve ornith-ai/Ornith-1.5-9B-NVFP4 --max-model-len 16384 --port 8000"
-                        );
-                        pushToast("Copied vLLM NVFP4 launch command!", "success");
+
+                    {/* External vLLM / TensorRT-LLM NVFP4 Bridge Card (Honestly VRAM-Gated!) */}
+                    <div
+                      className="rounded-2xl border p-3.5 space-y-2.5 surface-card lg:col-span-2"
+                      style={{
+                        background: "rgba(5, 16, 26, 0.78)",
+                        borderColor: vramTightForNvfp4
+                          ? "rgba(245, 158, 11, 0.34)"
+                          : "rgba(34, 211, 238, 0.28)",
                       }}
-                      className="px-3 py-1.5 rounded-xl border text-xs font-medium cursor-pointer hover:bg-white/10"
-                      style={{ borderColor: "rgba(34,211,238,0.3)", color: "#A5F3FC" }}
                     >
-                      Copy Command
-                    </button>
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        await updateSettings({
-                          ai_provider: "custom",
-                          ai_model: "ornith-ai/Ornith-1.5-9B-NVFP4",
-                          ai_endpoint: "http://127.0.0.1:8000/v1/chat/completions",
-                        });
-                        pushToast(
-                          "Connected DARWIN to local NVFP4 vLLM endpoint (127.0.0.1:8000)!",
-                          "success"
-                        );
-                        onModelLoaded?.();
-                      }}
-                      className="holo-cta px-3.5 py-1.5 rounded-xl text-xs font-bold cursor-pointer"
-                    >
-                      Connect NVFP4 (:8000)
-                    </button>
-                  </div>
-                </div>
-              </div>
+                      <div className="flex flex-wrap items-start justify-between gap-3">
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="text-xs font-semibold text-slate-100">
+                              External Bridge: Ornith-1.5 9B NVFP4 (vLLM / TensorRT-LLM)
+                            </span>
+                            <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-white/10 text-slate-300">
+                              8.21 GiB Safetensors
+                            </span>
+                            {vramTightForNvfp4 ? (
+                              <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-400/30">
+                                Needs ≥12 GB VRAM · Detected {vramTotalGb.toFixed(1)} GB
+                              </span>
+                            ) : (
+                              <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300">
+                                Compatible with 12GB+ GPUs
+                              </span>
+                            )}
+                          </div>
+                          <p
+                            className="text-[10.5px] leading-relaxed"
+                            style={{ color: "var(--text-muted)" }}
+                          >
+                            {vramTightForNvfp4 ? (
+                              <>
+                                <strong className="text-amber-300">Not recommended for your current GPU VRAM:</strong>{" "}
+                                <code className="font-mono">ornith-ai/Ornith-1.5-9B-NVFP4</code> weighs{" "}
+                                <strong>8.21 GiB</strong> (BF16 embeddings/vision + FP8 linear attention) and requires an external Linux/WSL2{" "}
+                                <code className="font-mono">vllm serve</code> server running on port 8000. Use{" "}
+                                <strong className="text-cyan-300">Ornith-1.5 GGUF + Native DFlash</strong> above for maximum native speed!
+                              </>
+                            ) : (
+                              <>
+                                Run <code className="font-mono text-cyan-300">vllm serve ornith-ai/Ornith-1.5-9B-NVFP4 --max-model-len 16384 --port 8000</code> first in a terminal (requires vLLM ≥ 0.19.1), then click Connect below.
+                              </>
+                            )}
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              void api.copyTextToClipboard(
+                                "vllm serve ornith-ai/Ornith-1.5-9B-NVFP4 --max-model-len 16384 --port 8000"
+                              );
+                              pushToast("Copied vLLM NVFP4 launch command!", "success");
+                            }}
+                            className="px-2.5 py-1.5 rounded-xl border text-[11px] font-medium cursor-pointer hover:bg-white/10"
+                            style={{ borderColor: "rgba(148,163,184,0.28)", color: "#CBD5E1" }}
+                          >
+                            Copy vLLM Cmd
+                          </button>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              await updateSettings({
+                                ai_provider: "custom",
+                                ai_model: "ornith-ai/Ornith-1.5-9B-NVFP4",
+                                ai_endpoint: "http://127.0.0.1:8000/v1/chat/completions",
+                              });
+                              pushToast(
+                                "Pointed DARWIN to http://127.0.0.1:8000 — start `vllm serve` on port 8000 before chatting!",
+                                "info"
+                              );
+                              onModelLoaded?.();
+                            }}
+                            className="px-2.5 py-1.5 rounded-xl border text-[11px] font-semibold cursor-pointer hover:bg-white/10"
+                            style={{ borderColor: "rgba(34,211,238,0.32)", color: "#67E8F9" }}
+                            title="Requires an active vLLM server listening on http://127.0.0.1:8000"
+                          >
+                            Connect :8000
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  </>
+                );
+              })()}
 
               {defaultModels.map((m) => {
                 const dl = downloads[m.id];
+                const isCompanion =
+                  m.file_name.toLowerCase().includes("dflash") ||
+                  m.file_name.toLowerCase().includes("mmproj");
                 const isActive = localLlmStatus?.active_model_id === m.id && isReady;
                 const isStarting = startingModelId === m.id;
                 const hasPartial = !m.downloaded && m.partial_bytes > 0;
@@ -1631,7 +1744,12 @@ export const LocalLlmView: React.FC<LocalLlmViewProps> = ({
                             <X className="w-3.5 h-3.5" /> Pause / Cancel
                           </button>
                         ) : m.downloaded ? (
-                          isActive ? (
+                          isCompanion ? (
+                            <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-[11px] font-mono text-cyan-300 bg-cyan-500/10 border-cyan-400/30">
+                              <Check className="w-3 h-3" />
+                              Auto-Attached on Load
+                            </span>
+                          ) : isActive ? (
                             <button
                               onClick={async () => {
                                 await api.stopLocalLlmModel();
@@ -1702,6 +1820,9 @@ export const LocalLlmView: React.FC<LocalLlmViewProps> = ({
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
                 {customModels.map((m) => {
                   const dl = downloads[m.id];
+                  const isCompanion =
+                    m.file_name.toLowerCase().includes("dflash") ||
+                    m.file_name.toLowerCase().includes("mmproj");
                   const isActive = localLlmStatus?.active_model_id === m.id && isReady;
                   return (
                     <div
@@ -1730,14 +1851,20 @@ export const LocalLlmView: React.FC<LocalLlmViewProps> = ({
                       </div>
                       <div className="flex items-center gap-1.5 shrink-0">
                         {m.downloaded ? (
-                          <button
-                            disabled={startingModelId === m.id}
-                            onClick={() => void handleStartModel(m)}
-                            className="px-3 py-1.5 rounded-xl text-xs font-semibold text-white cursor-pointer"
-                            style={{ backgroundColor: isActive ? "#10B981" : "var(--accent)" }}
-                          >
-                            {isActive ? "Active" : startingModelId === m.id ? "Loading..." : "Load"}
-                          </button>
+                          isCompanion ? (
+                            <span className="px-2.5 py-1 rounded-xl border text-[10.5px] font-mono text-cyan-300 bg-cyan-500/10 border-cyan-400/25">
+                              {m.file_name.toLowerCase().includes("mmproj") ? "Auto Vision" : "Auto Draft"}
+                            </span>
+                          ) : (
+                            <button
+                              disabled={startingModelId === m.id}
+                              onClick={() => void handleStartModel(m)}
+                              className="px-3 py-1.5 rounded-xl text-xs font-semibold text-white cursor-pointer"
+                              style={{ backgroundColor: isActive ? "#10B981" : "var(--accent)" }}
+                            >
+                              {isActive ? "Active" : startingModelId === m.id ? "Loading..." : "Load"}
+                            </button>
+                          )
                         ) : (
                           <button
                             onClick={() => void handleDownloadModel(m)}

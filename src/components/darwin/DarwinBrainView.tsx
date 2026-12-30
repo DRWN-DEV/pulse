@@ -802,7 +802,12 @@ export const DarwinBrainView: React.FC = () => {
           ? `Local · ${localLlmStatus?.active_model_name ?? "GPU"}`
           : "Local GPU (Load Model)",
         dotColor: isLocalReady ? "#34D399" : "#64748B",
-        meta: isLocalReady ? "LIVE" : "GPU",
+        meta:
+          isLocalReady && localLlmStatus?.spec_accelerator?.toLowerCase().includes("dflash")
+            ? "DFLASH"
+            : isLocalReady
+              ? "LIVE"
+              : "GPU",
       },
       { value: "gemini", label: "Gemini API", dotColor: "#22D3EE", meta: "API" },
       { value: "anthropic", label: "Claude API", dotColor: "#F59E0B", meta: "API" },
@@ -820,7 +825,7 @@ export const DarwinBrainView: React.FC = () => {
         meta: "OAI",
       },
     ],
-    [isLocalReady, localLlmStatus?.active_model_name, settings.ai_model]
+    [isLocalReady, localLlmStatus?.active_model_name, localLlmStatus?.spec_accelerator, settings.ai_model]
   );
 
   return (

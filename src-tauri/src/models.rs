@@ -828,6 +828,8 @@ pub struct LocalLlmStatus {
     pub vision_enabled: bool,
     #[serde(default)]
     pub vision_projector: Option<String>,
+    #[serde(default)]
+    pub spec_accelerator: Option<String>,
 }
 
 /// Real-time combined PC Hardware + GPU + Local AI Neural Engine telemetry snapshot

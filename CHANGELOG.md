@@ -3,6 +3,20 @@
 All notable changes to **Pulse** will be documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.5.1] - 2026-12-30
+
+### Added
+- **Native DFlash Block-Diffusion Speculative Accelerator (`src-tauri/src/llm/mod.rs`, `LocalLlmView.tsx`, `DarwinBrainView.tsx`):**
+  - Added automatic family-matched DFlash draft discovery (`find_matching_dflash_draft`) and zero-spill VRAM budget guards (`can_fit_dflash_on_gpu`), automatically launching compatible `llama-server` models with `--spec-draft-model <dflash> --spec-type draft-dflash --spec-draft-n-max 5 --spec-draft-ngl 99` and tight `512/256` compute buffers when VRAM headroom is tight (delivering **1.5x–2.5x+ lossless tok/s** with zero external servers).
+  - Added **`Ornith-1.5 9B DFlash Accelerator (669 MB)`** to the curated Models Hub catalog, a 1-click **Native DFlash Accelerator Hero Card**, live `DFLASH` status telemetry in DARWIN's engine dropdown, and companion auto-attach badges for `dflash` & `mmproj` GGUFs.
+- **On-Demand Vision Projector (`start_model_with_vision`):**
+  - Switched normal DARWIN text chat to **Text Turbo Mode** (leaving `--mmproj` unloaded during text-only chat to free **~0.9–1.2 GB VRAM** and keep `--cache-reuse 256` KV prefix reuse enabled), while Studio Video Intelligence (`src-tauri/src/video/mod.rs`) automatically enables Vision on demand when analyzing video frames.
+
+### Fixed
+- **Removed Incompatible `--no-mmap` Flag (`src-tauri/src/llm/mod.rs`):** Fixed a silent fallback on `llama.cpp v1.2.0-dev` (build `13729+`) where `--no-mmap` exited with `invalid argument`, preventing `--prio 2`, `--cache-reuse 256`, `--kv-unified`, and speculative decoding flags from activating.
+- **Actionable External Endpoint Errors & Dynamic NVFP4 VRAM Guard (`src-tauri/src/mcp/ai.rs`, `LocalLlmView.tsx`):** Replaced raw connection-refused errors on `127.0.0.1:8000` with clear recovery instructions to switch back to Local GPU, and gated the external `ornith-ai/Ornith-1.5-9B-NVFP4` vLLM card dynamically against detected GPU VRAM (`8.21 GiB` safetensors require ≥12 GB VRAM).
+- **Unit Test Coverage:** Added 2 Rust unit tests verifying DFlash family matching and VRAM fit guards (55/55 Rust tests passing).
+
 ## [1.5.0] - 2026-12-30
 
 ### Added

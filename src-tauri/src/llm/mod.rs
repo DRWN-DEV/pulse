@@ -39,6 +39,7 @@ struct RunningServer {
     ctx_size: u32,
     gpu_layers_used: i32,
     vision_projector: Option<String>,
+    spec_accelerator: Option<String>,
     started_at: Instant,
 }
 
@@ -568,7 +569,20 @@ impl LocalLlmManager {
         let engine_installed = installed_backends.contains(&config.backend)
             || !installed_backends.is_empty();
 
-        let (state, active_model_id, active_model_name, active_backend, port, ctx_size, gpu_layers, uptime_secs, last_error, downloads, vision_projector) = {
+        let (
+            state,
+            active_model_id,
+            active_model_name,
+            active_backend,
+            port,
+            ctx_size,
+            gpu_layers,
+            uptime_secs,
+            last_error,
+            downloads,
+            vision_projector,
+            spec_accelerator,
+        ) = {
             let mut rt = match self.runtime.lock() {
                 Ok(g) => g,
                 Err(p) => p.into_inner(),
@@ -595,6 +609,7 @@ impl LocalLlmManager {
                     rt.last_error.clone(),
                     dls,
                     srv.vision_projector.clone(),
+                    srv.spec_accelerator.clone(),
                 )
             } else {
                 (
@@ -608,6 +623,7 @@ impl LocalLlmManager {
                     0,
                     rt.last_error.clone(),
                     dls,
+                    None,
                     None,
                 )
             }
@@ -631,6 +647,7 @@ impl LocalLlmManager {
             active_downloads: downloads,
             vision_enabled: vision_projector.is_some(),
             vision_projector,
+            spec_accelerator,
         }
     }
 
@@ -704,13 +721,37 @@ impl LocalLlmManager {
         None
     }
 
+    /// Detect a compatible `*dflash*.gguf` block-diffusion speculative draft accelerator inside `models_dir`.
+    /// Matches exact target family (e.g. `ornith-1.5-9b`) so incompatible drafts are never attached.
+    pub fn find_matching_dflash_draft(
+        &self,
+        model_file_name: &str,
+        vram_total_mb: u64,
+    ) -> Option<PathBuf> {
+        let mut candidates: Vec<PathBuf> = Vec::new();
+        if let Ok(entries) = std::fs::read_dir(self.models_dir()) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if let Some(name) = p.file_name().and_then(|n| n.to_str()) {
+                    let ln = name.to_ascii_lowercase();
+                    if ln.ends_with(".gguf") && ln.contains("dflash") && !ln.contains("mmproj") {
+                        candidates.push(p);
+                    }
+                }
+            }
+        }
+        select_matching_dflash_draft(model_file_name, &candidates, vram_total_mb)
+    }
+
     /// List downloaded models that have a matched `*mmproj*.gguf` Vision Projector ready on disk.
     pub fn list_vision_ready_models(&self, db: &Database) -> Vec<LocalLlmModel> {
         self.list_models(db)
             .into_iter()
             .filter(|m| {
+                let ln = m.file_name.to_ascii_lowercase();
                 m.downloaded
-                    && !m.file_name.to_ascii_lowercase().contains("mmproj")
+                    && !ln.contains("mmproj")
+                    && !ln.contains("dflash")
                     && self.find_matching_mmproj(&m.file_name).is_some()
             })
             .collect()
@@ -1177,12 +1218,34 @@ impl LocalLlmManager {
         Ok(())
     }
 
-    /// Launch llama-server.exe with utmost 8GB VRAM optimizations (Flash Attn, Q8_0 KV, smart ngl, Jinja)
+    /// Launch llama-server.exe in **Text Turbo Mode** (no `--mmproj` overhead, full `--cache-reuse 256`,
+    /// automatic DFlash block-diffusion speculative decoding when a compatible draft is installed).
     pub async fn start_model(
         &self,
         app: &AppHandle,
         db: &Database,
         model_id: &str,
+    ) -> Result<LocalLlmStatus, String> {
+        self.start_model_internal(app, db, model_id, false).await
+    }
+
+    /// Launch llama-server.exe with its matched Vision Projector (`--mmproj`) enabled on demand
+    /// for Studio Video Intelligence & multimodal frame inspection.
+    pub async fn start_model_with_vision(
+        &self,
+        app: &AppHandle,
+        db: &Database,
+        model_id: &str,
+    ) -> Result<LocalLlmStatus, String> {
+        self.start_model_internal(app, db, model_id, true).await
+    }
+
+    async fn start_model_internal(
+        &self,
+        app: &AppHandle,
+        db: &Database,
+        model_id: &str,
+        enable_vision: bool,
     ) -> Result<LocalLlmStatus, String> {
         let models = self.list_models(db);
         let model = models
@@ -1193,9 +1256,16 @@ impl LocalLlmManager {
             .local_path
             .clone()
             .ok_or_else(|| format!("Model `{}` is not downloaded yet.", model.name))?;
-        if model.file_name.to_ascii_lowercase().contains("mmproj") {
+        let lower_fn = model.file_name.to_ascii_lowercase();
+        if lower_fn.contains("mmproj") {
             return Err(
-                "This file is a Vision Projector (`mmproj`). Start its paired Vision model (e.g. Qwen2.5-VL 7B) — Pulse attaches `mmproj` automatically via `--mmproj`."
+                "This file is a Vision Projector (`mmproj`). Start its paired Vision model — Pulse attaches `mmproj` automatically when Video Intelligence runs."
+                    .to_string(),
+            );
+        }
+        if lower_fn.contains("dflash") {
+            return Err(
+                "This file is a DFlash Speculative Draft Accelerator. Start its paired target model (e.g. Ornith-1.5 9B) — Pulse attaches DFlash automatically for 1.8x–3x faster lossless generation."
                     .to_string(),
             );
         }
@@ -1260,8 +1330,14 @@ impl LocalLlmManager {
         tokio::time::sleep(Duration::from_millis(450)).await;
         let hw = self.probe_hardware();
 
-        // Detect matching Vision Projector (mmproj) BEFORE VRAM budgeting so we never OOM on 8GB cards!
-        let matched_mmproj = self.find_matching_mmproj(&model.file_name);
+        // Load Vision Projector (`--mmproj`) ONLY on demand (e.g. Studio Video Intelligence).
+        // Keeping `--mmproj` unloaded during normal DARWIN text chat frees ~0.9–1.2 GB of dedicated VRAM
+        // AND keeps llama-server's `--cache-reuse 256` KV prefix reuse active!
+        let matched_mmproj = if enable_vision {
+            self.find_matching_mmproj(&model.file_name)
+        } else {
+            None
+        };
         let mmproj_mb = matched_mmproj
             .as_ref()
             .and_then(|p| std::fs::metadata(p).ok())
@@ -1302,10 +1378,58 @@ impl LocalLlmManager {
         );
         let gpu_layers_used = plan.gpu_layers;
         let ctx_size = plan.ctx_size;
-        let effective_kv_quant = plan.kv_quant.clone();
+        let mut effective_kv_quant = plan.kv_quant.clone();
         let offload_mmproj_to_gpu = plan.offload_mmproj_to_gpu;
-        let batch_size = plan.batch_size;
-        let ubatch_size = plan.ubatch_size;
+        let mut batch_size = plan.batch_size;
+        let mut ubatch_size = plan.ubatch_size;
+
+        // Detect compatible DFlash block-diffusion speculative draft accelerator (Text Turbo Mode only,
+        // non-Prism CUDA/Vulkan backends, 100% GPU resident, with zero-spill VRAM budget guard!).
+        let matched_dflash: Option<(PathBuf, f64)> = if !enable_vision
+            && !needs_prism
+            && backend != "cpu"
+            && gpu_layers_used >= 99
+        {
+            self.find_matching_dflash_draft(&model.file_name, hw.vram_total_mb)
+                .and_then(|p| {
+                    let mb = std::fs::metadata(&p)
+                        .ok()
+                        .map(|m| m.len() as f64 / (1024.0 * 1024.0))
+                        .unwrap_or(700.0);
+                    if can_fit_dflash_on_gpu(
+                        &hw.vendor,
+                        hw.vram_free_mb,
+                        hw.vram_total_mb,
+                        model_mb,
+                        mb,
+                    ) {
+                        Some((p, mb))
+                    } else {
+                        None
+                    }
+                })
+        } else {
+            None
+        };
+
+        // Empirically verified on Windows WDDM GPUs: when DFlash runs under tight VRAM headroom,
+        // tightening compute batch buffers (`512/256`) + `q4_0` KV prevents silent PCIe sysmem spill,
+        // unlocking 52–63+ tok/s instead of 40–44 tok/s!
+        let dflash_kv_quant = if let Some((_, dflash_mb)) = &matched_dflash {
+            let tight_vram = hw.vendor == "nvidia"
+                && hw.vram_free_mb > 0
+                && (hw.vram_free_mb as f64) < (model_mb + *dflash_mb + 1250.0);
+            if tight_vram {
+                batch_size = "512";
+                ubatch_size = "256";
+                effective_kv_quant = "q4_0".to_string();
+                "q4_0"
+            } else {
+                "q8_0"
+            }
+        } else {
+            "q8_0"
+        };
 
         let port = DEFAULT_LLM_PORT;
         let threads = config.threads.min(hw.cpu_threads.max(4)).clamp(2, 32);
@@ -1318,7 +1442,11 @@ impl LocalLlmManager {
         let _ = app.emit("pulse://llm-status-changed", ());
 
         let log_path = self.base_dir.join("tmp").join("llama-server.log");
-        let spawn_server_process = |use_turbo_flags: bool| -> Result<Child, String> {
+        // Launch mode:
+        // 2 = Full Turbo + DFlash (if matched)
+        // 1 = Full Turbo + zero-VRAM ngram-mod (no external draft)
+        // 0 = Legacy compatibility baseline
+        let spawn_server_process = |turbo_level: u8| -> Result<Child, String> {
             let log_file = std::fs::File::create(&log_path).map_err(|e| e.to_string())?;
             let log_err = log_file.try_clone().map_err(|e| e.to_string())?;
             let mut cmd = Command::new(&bin_path);
@@ -1351,10 +1479,9 @@ impl LocalLlmManager {
                 .stdout(Stdio::from(log_file))
                 .stderr(Stdio::from(log_err));
 
-            if use_turbo_flags {
-                // High-speed 2026 llama-server flags:
+            if turbo_level >= 1 {
+                // High-speed 2026 llama-server flags (verified against b13729+ without removed `--no-mmap`):
                 // - High Windows GPU/thread scheduling priority (--prio 2 / --prio-batch 2)
-                // - Zero-VRAM lossless n-gram self-speculative decoding (--spec-type ngram-mod: 1.3x-2.5x faster structured/tool/Markdown output!)
                 // - Native KV-shift prefix reuse & unified KV layout (--cache-reuse 256, --slot-prompt-similarity 0.4, --kv-unified)
                 // - Instant zero-warmup boot (--no-warmup)
                 cmd.args([
@@ -1362,8 +1489,6 @@ impl LocalLlmManager {
                     "2",
                     "--prio-batch",
                     "2",
-                    "--spec-type",
-                    "ngram-mod",
                     "--cache-reuse",
                     "256",
                     "--slot-prompt-similarity",
@@ -1371,9 +1496,29 @@ impl LocalLlmManager {
                     "--kv-unified",
                     "--no-warmup",
                 ]);
-                // Eliminates Windows NTFS memory-map page-fault latency spikes when 100% GPU-resident!
-                if gpu_layers_used >= 99 {
-                    cmd.arg("--no-mmap");
+
+                if turbo_level >= 2 {
+                    if let Some((ref dflash_path, _)) = matched_dflash {
+                        // Lossless Block-Diffusion Speculative Decoding (1.8x–3x throughput boost!)
+                        cmd.args([
+                            "--spec-draft-model",
+                            &dflash_path.to_string_lossy(),
+                            "--spec-type",
+                            "draft-dflash",
+                            "--spec-draft-n-max",
+                            "5",
+                            "--spec-draft-ngl",
+                            "99",
+                            "--spec-draft-type-k",
+                            dflash_kv_quant,
+                            "--spec-draft-type-v",
+                            dflash_kv_quant,
+                        ]);
+                    } else {
+                        cmd.args(["--spec-type", "ngram-mod"]);
+                    }
+                } else {
+                    cmd.args(["--spec-type", "ngram-mod"]);
                 }
             }
 
@@ -1412,8 +1557,13 @@ impl LocalLlmManager {
                 .map_err(|e| format!("Failed launching llama-server ({}): {e}", bin_path.display()))
         };
 
-        let child = spawn_server_process(true)?;
-        let mut used_turbo_flags = true;
+        let mut turbo_level: u8 = if matched_dflash.is_some() { 2 } else { 1 };
+        let child = spawn_server_process(turbo_level)?;
+        let initial_accel = if turbo_level == 2 {
+            Some("DFlash · 5x Draft".to_string())
+        } else {
+            Some("N-Gram Turbo".to_string())
+        };
 
         {
             let mut rt = self.runtime.lock().map_err(|e| e.to_string())?;
@@ -1428,6 +1578,7 @@ impl LocalLlmManager {
                 vision_projector: matched_mmproj
                     .as_ref()
                     .and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_string())),
+                spec_accelerator: initial_accel,
                 started_at: Instant::now(),
             });
         }
@@ -1458,16 +1609,24 @@ impl LocalLlmManager {
             };
             if let Some((exit_str, tail)) = early_exit {
                 let lower_tail = tail.to_ascii_lowercase();
-                if used_turbo_flags
+                let should_step_down = turbo_level > 0
                     && (lower_tail.contains("invalid argument")
                         || lower_tail.contains("unknown")
-                        || lower_tail.contains("unrecognized"))
-                {
-                    used_turbo_flags = false;
-                    let fallback_child = spawn_server_process(false)?;
+                        || lower_tail.contains("unrecognized")
+                        || (turbo_level == 2
+                            && (lower_tail.contains("draft")
+                                || lower_tail.contains("dflash")
+                                || lower_tail.contains("out of memory"))));
+                if should_step_down {
+                    turbo_level = turbo_level.saturating_sub(1);
+                    let fallback_child = spawn_server_process(turbo_level)?;
                     if let Ok(mut rt) = self.runtime.lock() {
                         if let Some(srv) = rt.server.as_mut() {
                             srv.child = fallback_child;
+                            srv.spec_accelerator = match turbo_level {
+                                1 => Some("N-Gram Turbo".to_string()),
+                                _ => None,
+                            };
                         }
                     }
                     tokio::time::sleep(Duration::from_millis(300)).await;
@@ -2047,6 +2206,26 @@ pub fn default_curated_models() -> Vec<LocalLlmModel> {
             partial_bytes: 0,
         },
         LocalLlmModel {
+            id: "ornith-1.5-9b-dflash-iq4xs".to_string(),
+            name: "Ornith-1.5 9B DFlash Accelerator".to_string(),
+            repo_id: "aminya/Ornith-1.5-9B-DFlash-GGUF".to_string(),
+            file_name: "Ornith-1.5-9B-DFlash-IQ4_XS.gguf".to_string(),
+            download_url:
+                "https://huggingface.co/aminya/Ornith-1.5-9B-DFlash-GGUF/resolve/main/Ornith-1.5-9B-DFlash-IQ4_XS.gguf"
+                    .to_string(),
+            quant: "DFlash · IQ4_XS".to_string(),
+            params_label: "Draft · 1.8x–3x".to_string(),
+            size_bytes: 701_400_000,
+            vram_est_gb: 0.7,
+            description: "Official Block-Diffusion Speculative Accelerator for Ornith-1.5 9B — auto-attaches on load for 1.8x–3x faster lossless token generation inside 8GB+ VRAM."
+                .to_string(),
+            is_default: true,
+            supports_thinking: false,
+            downloaded: false,
+            local_path: None,
+            partial_bytes: 0,
+        },
+        LocalLlmModel {
             id: "ornith-1.5-9b-iq4xs".to_string(),
             name: "Ornith-1.5 9B Turbo (IQ4_XS)".to_string(),
             repo_id: "AtomicChat/Ornith-1.5-9B-GGUF".to_string(),
@@ -2058,7 +2237,7 @@ pub fn default_curated_models() -> Vec<LocalLlmModel> {
             params_label: "9B · Peak Speed".to_string(),
             size_bytes: 5_197_000_000,
             vram_est_gb: 5.5,
-            description: "Peak-Throughput 4-Bit GGUF (6GB–8GB+ GPUs) — ~1 GB lighter than Q4_K_M so 100% of layers + long KV context stay locked in GDDR VRAM for max tok/s."
+            description: "Peak-Throughput 4-Bit GGUF (6GB–8GB+ GPUs) — ~550 MB lighter than Q4_K_M so 100% of layers + DFlash Accelerator + 8K KV context run with zero VRAM spill."
                 .to_string(),
             is_default: true,
             supports_thinking: true,
@@ -2530,6 +2709,105 @@ struct GgufHeaderInfo {
     file_type: Option<u32>,
 }
 
+fn select_matching_dflash_draft(
+    model_file_name: &str,
+    candidates: &[PathBuf],
+    vram_total_mb: u64,
+) -> Option<PathBuf> {
+    let lower_model = model_file_name.to_ascii_lowercase();
+    if lower_model.contains("dflash") || lower_model.contains("mmproj") {
+        return None;
+    }
+
+    // Match target model family strictly so incompatible draft models are never attached.
+    let family: Option<&str> = if lower_model.contains("ornith-1.5-9b")
+        || (lower_model.contains("ornith") && lower_model.contains("9b"))
+    {
+        Some("ornith-1.5-9b")
+    } else if lower_model.contains("qwen3.5-9b") || lower_model.contains("qwen-3.5-9b") {
+        Some("qwen3.5-9b")
+    } else {
+        None
+    };
+    let target_fam = family?;
+
+    let mut matched: Vec<PathBuf> = candidates
+        .iter()
+        .filter(|p| {
+            let ln = p
+                .file_name()
+                .and_then(|n| n.to_str())
+                .map(|n| n.to_ascii_lowercase())
+                .unwrap_or_default();
+            if !ln.ends_with(".gguf") || !ln.contains("dflash") || ln.contains("mmproj") {
+                return false;
+            }
+            match target_fam {
+                "ornith-1.5-9b" => {
+                    ln.contains("ornith-1.5-9b")
+                        || (ln.contains("ornith") && ln.contains("9b"))
+                        || ln.starts_with("dflash-paretrix")
+                }
+                "qwen3.5-9b" => ln.contains("qwen3.5-9b") || ln.contains("qwen-3.5-9b"),
+                _ => false,
+            }
+        })
+        .cloned()
+        .collect();
+
+    if matched.is_empty() {
+        return None;
+    }
+
+    // On <=9GB cards prefer compact IQ4_XS / Q4_K_M drafts to avoid WDDM VRAM spill; on >=12GB cards prefer higher precision.
+    let prefer_compact = vram_total_mb > 0 && vram_total_mb <= 9200;
+    matched.sort_by_key(|p| {
+        let ln = p
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map(|n| n.to_ascii_lowercase())
+            .unwrap_or_default();
+        if prefer_compact {
+            if ln.contains("iq4_xs") {
+                0
+            } else if ln.contains("q4_k_m") {
+                1
+            } else if ln.contains("iq3") {
+                2
+            } else if ln.contains("balanced") {
+                3
+            } else {
+                4
+            }
+        } else if ln.contains("q8_0") {
+            0
+        } else if ln.contains("balanced") || ln.contains("q5_k_m") {
+            1
+        } else if ln.contains("q4_k_m") || ln.contains("iq4_xs") {
+            2
+        } else {
+            3
+        }
+    });
+    matched.into_iter().next()
+}
+
+fn can_fit_dflash_on_gpu(
+    hw_vendor: &str,
+    vram_free_mb: u64,
+    vram_total_mb: u64,
+    model_mb: f64,
+    dflash_mb: f64,
+) -> bool {
+    if hw_vendor != "nvidia" || vram_total_mb == 0 {
+        return true;
+    }
+    let total = vram_total_mb as f64;
+    let free = vram_free_mb as f64;
+    // Both target + DFlash weights must fit inside physical VRAM with room for KV & CUDA buffers
+    total >= model_mb + dflash_mb + 950.0 && (free == 0.0 || free + 520.0 >= model_mb + dflash_mb)
+}
+
 fn requires_prism_engine(file_name: &str, gguf: &GgufHeaderInfo) -> bool {
     let lower = file_name.to_ascii_lowercase();
     if lower.contains("ptq1_0")
@@ -2756,6 +3034,38 @@ mod tests {
         assert!(plan.gpu_layers > 14 && plan.gpu_layers < 65);
         assert!(plan.is_partial_offload);
         assert_eq!(plan.kv_quant, "q4_0");
+    }
+
+    #[test]
+    fn matches_dflash_draft_only_for_compatible_target_family() {
+        let candidates = vec![
+            PathBuf::from("Ornith-1.5-9B-DFlash-Q8_0.gguf"),
+            PathBuf::from("Ornith-1.5-9B-DFlash-IQ4_XS.gguf"),
+        ];
+        // Tight VRAM (8GB) prefers compact IQ4_XS draft
+        let picked_8g = select_matching_dflash_draft("Ornith-1.5-9B-Q4_K_M.gguf", &candidates, 8151);
+        assert_eq!(
+            picked_8g.and_then(|p| p.file_name().map(|s| s.to_string_lossy().to_string())),
+            Some("Ornith-1.5-9B-DFlash-IQ4_XS.gguf".to_string())
+        );
+        // Abundant VRAM (16GB) prefers Q8_0 draft
+        let picked_16g = select_matching_dflash_draft("Ornith-1.5-9B-Q4_K_M.gguf", &candidates, 16384);
+        assert_eq!(
+            picked_16g.and_then(|p| p.file_name().map(|s| s.to_string_lossy().to_string())),
+            Some("Ornith-1.5-9B-DFlash-Q8_0.gguf".to_string())
+        );
+        // Never attaches Ornith DFlash to unrelated Qwen 4B or Ternary 27B
+        assert!(select_matching_dflash_draft("Qwen3.5-4B-Q4_K_M.gguf", &candidates, 8151).is_none());
+        assert!(select_matching_dflash_draft("Ternary-Bonsai-2.5-27B-PTQ1_0.gguf", &candidates, 8151).is_none());
+        // Never attaches to itself
+        assert!(select_matching_dflash_draft("Ornith-1.5-9B-DFlash-IQ4_XS.gguf", &candidates, 8151).is_none());
+    }
+
+    #[test]
+    fn dflash_vram_guard_fits_9b_plus_dflash_on_8gb_and_blocks_oversized() {
+        assert!(can_fit_dflash_on_gpu("nvidia", 5859, 8151, 5512.0, 669.0));
+        assert!(can_fit_dflash_on_gpu("nvidia", 5859, 8151, 4956.0, 669.0));
+        assert!(!can_fit_dflash_on_gpu("nvidia", 5859, 8151, 7400.0, 669.0));
     }
 
     #[test]

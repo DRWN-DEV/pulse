@@ -583,6 +583,7 @@ export interface LocalLlmStatus {
   active_downloads: LocalLlmDownloadProgress[];
   vision_enabled?: boolean;
   vision_projector?: string | null;
+  spec_accelerator?: string | null;
 }
 
 export interface HfModelSearchHit {

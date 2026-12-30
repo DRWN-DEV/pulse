@@ -2178,10 +2178,18 @@ async fn run_openai_compat_loop(
                 .header("HTTP-Referer", "https://pulse-command.local")
                 .header("X-Title", "Pulse Command OS");
         }
-        let resp = req_builder
-            .send()
-            .await
-            .map_err(|e| format!("LLM request failed: {e}"))?;
+        let resp = req_builder.send().await.map_err(|e| {
+            let url_lower = endpoint.to_ascii_lowercase();
+            if provider_name == "custom"
+                && (url_lower.contains("127.0.0.1") || url_lower.contains("localhost"))
+            {
+                format!(
+                    "Could not reach `{endpoint}` — no external OpenAI-compatible server (e.g. vLLM) is listening on that port. Switch the AI Engine selector to **Local GPU** and load **Ornith-1.5 9B** (with Pulse's built-in DFlash accelerator) to run directly on your GPU without an external server."
+                )
+            } else {
+                format!("LLM request failed: {e}")
+            }
+        })?;
 
         let status = resp.status();
         let val: Value = resp
