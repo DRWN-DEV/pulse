@@ -14,6 +14,7 @@ pub mod trends;
 pub mod updater;
 pub mod vault;
 pub mod video;
+pub mod voice;
 pub mod windows;
 
 use automations::AutomationManager;
@@ -34,6 +35,7 @@ use tauri::{LogicalPosition, LogicalSize, Manager, WebviewUrl};
 use trends::TrendEngine;
 use updater::UpdaterManager;
 use vault::{spawn_background_automations, spawn_clipboard_watcher, AssetVault};
+use voice::VoiceManager;
 
 pub fn default_db_path_headless() -> PathBuf {
     #[cfg(windows)]
@@ -134,6 +136,8 @@ pub fn run() {
             let mcp_mgr = McpManager::new();
             let llm_mgr =
                 LocalLlmManager::init(&data_dir).expect("Failed initializing Local LLM Engine");
+            let voice_mgr = VoiceManager::init(&data_dir, Some(llm_mgr.clone()))
+                .expect("Failed initializing DARWIN Voice Engine");
             let automations_mgr = AutomationManager::new(
                 db.clone(),
                 social.clone(),
@@ -183,7 +187,7 @@ pub fn run() {
                 .as_ref()
                 .map(|s| s.global_hotkey.clone())
                 .unwrap_or_else(|| "Ctrl+Shift+Space".to_string());
-            sync_all_global_hotkeys(&handle, &hotkey, &db, &automations_mgr);
+            sync_all_global_hotkeys(&handle, &hotkey, &db, &automations_mgr, &voice_mgr);
 
             // Background Rust Daemons: Social RAM Hibernation, Native Clipboard History Watcher,
             // Auto-Backups + Scheduled Task OS Reminders, and Native Automations Engine!
@@ -234,6 +238,7 @@ pub fn run() {
                 browser,
                 mcp: mcp_mgr,
                 llm: llm_mgr,
+                voice: voice_mgr,
                 automations: automations_mgr,
                 brain: brain_mgr,
                 trends: trends_engine,
@@ -461,6 +466,15 @@ pub fn run() {
             commands::darwin_evolve,
             commands::darwin_ask,
             commands::darwin_update_settings,
+            // DARWIN Live Voice Link (100% CPU-Only, 0 MB VRAM)
+            commands::voice_get_status,
+            commands::voice_update_config,
+            commands::voice_install_pack,
+            commands::voice_set_mode,
+            commands::voice_set_muted,
+            commands::voice_interrupt,
+            commands::voice_speak_text,
+            commands::voice_preview,
             // Floating Windows, Backups, Vault Secrets & System
             commands::toggle_quick_capture_bar,
             commands::hide_quick_capture_bar,
@@ -499,6 +513,7 @@ pub fn run() {
         .run(|app_handle, event| {
             if let tauri::RunEvent::Exit = event {
                 if let Some(state) = app_handle.try_state::<AppState>() {
+                    state.voice.shutdown_silent();
                     state.llm.stop_server();
                     let _ = state.social.sleep_all(app_handle);
                     let _ = state.browser.sleep_all(app_handle);

@@ -425,18 +425,60 @@ pub fn register_global_hotkey(app: &AppHandle, shortcut_str: &str) -> Result<(),
     Ok(())
 }
 
-/// Register both the main Quick-Capture global hotkey and any enabled Automation global hotkeys.
+/// Register the main Quick-Capture global hotkey, DARWIN Voice Link hotkey, and Automation hotkeys.
 pub fn sync_all_global_hotkeys(
     app: &AppHandle,
     main_hotkey: &str,
     db: &crate::db::Database,
     automations: &crate::automations::AutomationManager,
+    voice: &crate::voice::VoiceManager,
 ) {
     let _ = register_global_hotkey(app, main_hotkey);
     let gs = app.global_shortcut();
     let autos = db.list_automations().unwrap_or_default();
     let mut used = std::collections::HashSet::new();
     used.insert(main_hotkey.trim().to_ascii_lowercase());
+
+    // Register DARWIN Live Voice Link global hotkey (default: Ctrl+Shift+V)
+    let voice_cfg = voice.get_config(db);
+    let voice_hk = voice_cfg.global_voice_hotkey.trim().to_string();
+    if !voice_hk.is_empty() && used.insert(voice_hk.to_ascii_lowercase()) {
+        let app_v = app.clone();
+        let db_v = db.clone();
+        let voice_v = voice.clone();
+        let _ = gs.on_shortcut(voice_hk.as_str(), move |_app, _shortcut, event| {
+            if event.state == ShortcutState::Pressed {
+                let app_run = app_v.clone();
+                let db_run = db_v.clone();
+                let voice_run = voice_v.clone();
+                tauri::async_runtime::spawn(async move {
+                    let st = voice_run.status(&db_run);
+                    if !st.pack_installed || !st.whisper_installed {
+                        let _ = app_run.emit(
+                            "pulse://voice-hotkey",
+                            serde_json::json!({ "action": "needs_install" }),
+                        );
+                        return;
+                    }
+                    let next_mode = if st.mode == "live" {
+                        if st.config.wake_word_enabled {
+                            "wake_standby"
+                        } else {
+                            "off"
+                        }
+                    } else {
+                        "live"
+                    };
+                    if let Ok(updated) = voice_run.set_mode(&app_run, &db_run, next_mode).await {
+                        let _ = app_run.emit(
+                            "pulse://voice-hotkey",
+                            serde_json::json!({ "action": "toggled", "mode": updated.mode }),
+                        );
+                    }
+                });
+            }
+        });
+    }
 
     for auto in autos.into_iter().filter(|a| a.enabled) {
         let ttype = auto

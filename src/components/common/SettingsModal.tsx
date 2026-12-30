@@ -9,6 +9,7 @@ import {
   Download,
   FileDown,
   KeyRound,
+  Mic,
   Palette,
   PlugZap,
   RefreshCw,
@@ -17,12 +18,14 @@ import {
   Sliders,
   Sparkles,
   Trash2,
+  Volume2,
   X,
 } from "lucide-react";
 import { backdropVariants, modalVariants, springs } from "../../lib/motion";
 import { api } from "../../lib/tauri";
 import { usePulse } from "../../store/PulseContext";
-import type { AccentTheme, AppSettings, ThemeMode } from "../../types";
+import type { AccentTheme, AppSettings, ThemeMode, VoiceConfig, VoiceStatus } from "../../types";
+import { HoloSelect, type HoloSelectOption } from "./HoloSelect";
 import { PulseManual } from "./PulseManual";
 
 type SettingsTab = "general" | "ai" | "vault" | "manual";
@@ -149,6 +152,35 @@ export const SettingsModal: React.FC = () => {
   const [exporting, setExporting] = useState(false);
   const [installingEngine, setInstallingEngine] = useState<string | null>(null);
   const [reloadingEngine, setReloadingEngine] = useState(false);
+  const [voiceStatus, setVoiceStatus] = useState<VoiceStatus | null>(null);
+  const [installingVoice, setInstallingVoice] = useState(false);
+  const [previewingVoice, setPreviewingVoice] = useState(false);
+
+  const VOICE_ID_OPTIONS: HoloSelectOption[] = [
+    { value: "bm_george", label: "George — Refined British Butler", dotColor: "#22D3EE", meta: "Default" },
+    { value: "bm_daniel", label: "Daniel — Crisp British Tactician", dotColor: "#34D399", meta: "UK-M" },
+    { value: "bm_lewis", label: "Lewis — Deep British Baritone", dotColor: "#38BDF8", meta: "UK-M" },
+    { value: "bm_fable", label: "Fable — Warm British Narrator", dotColor: "#A78BFA", meta: "UK-M" },
+    { value: "bf_emma", label: "Emma — Composed British Aide", dotColor: "#2DD4BF", meta: "UK-F" },
+    { value: "bf_alice", label: "Alice — Clear British Executive", dotColor: "#67E8F9", meta: "UK-F" },
+  ];
+
+  const VOICE_PERSONA_OPTIONS: HoloSelectOption[] = [
+    { value: "butler", label: "Refined British Butler (Dry Wit · 'Sir')", dotColor: "#22D3EE", meta: "Default" },
+    { value: "tactician", label: "Mission Tactician (Crisp & Composed)", dotColor: "#34D399" },
+    { value: "baritone", label: "Command Intelligence (Calm & Authoritative)", dotColor: "#38BDF8" },
+    { value: "concise", label: "Ultra-Concise (1-2 Brief Sentences)", dotColor: "#94A3B8" },
+  ];
+
+  const patchVoiceConfig = async (patch: Partial<VoiceConfig>) => {
+    if (!voiceStatus) return;
+    try {
+      const updated = await api.voiceUpdateConfig({ ...voiceStatus.config, ...patch });
+      setVoiceStatus(updated);
+    } catch (e) {
+      pushToast(`Voice config error: ${String(e)}`, "error");
+    }
+  };
 
   const selectedProviderMeta =
     AI_PROVIDER_CATALOG.find((p) => p.id === settings.ai_provider) ?? AI_PROVIDER_CATALOG[0];
@@ -158,7 +190,16 @@ export const SettingsModal: React.FC = () => {
       setConnResult(null);
       void api.listNamedSecrets().then(setSecretNames).catch(() => {});
       void api.getConfiguredAiProviders().then(setConfiguredProviders).catch(() => {});
+      void api.voiceGetStatus().then(setVoiceStatus).catch(() => {});
     }
+  }, [settingsOpen]);
+
+  useEffect(() => {
+    if (!settingsOpen) return;
+    const unsubPromise = api.onEvent<VoiceStatus>("pulse://voice-state", setVoiceStatus);
+    return () => {
+      void unsubPromise.then((fn) => fn()).catch(() => {});
+    };
   }, [settingsOpen]);
 
   const handleSaveKey = async () => {
@@ -984,6 +1025,254 @@ export const SettingsModal: React.FC = () => {
                             className="w-4 h-4 accent-indigo-500"
                           />
                         </label>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* DARWIN Live Voice Link & British Butler Persona (100% CPU-Only, 0 MB GPU VRAM) */}
+                  {voiceStatus && (
+                    <div
+                      className="rounded-2xl border p-4 space-y-3.5"
+                      style={{
+                        backgroundColor: "var(--bg-surface)",
+                        borderColor: "rgba(34, 211, 238, 0.24)",
+                      }}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <div className="font-semibold text-[12.5px] flex items-center gap-1.5">
+                            <Mic className="w-3.5 h-3.5 text-cyan-400" />
+                            DARWIN Live Voice Link &amp; Persona
+                            <span className="px-1.5 py-0.5 rounded-full font-mono text-[9px] bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                              0 MB GPU VRAM · CPU-ONLY
+                            </span>
+                          </div>
+                          <div className="text-[10.5px] mt-0.5" style={{ color: "var(--text-muted)" }}>
+                            Full-duplex conversational voice (Kokoro-82M British Neural TTS + Silero VAD + Whisper CPU + &ldquo;Hey Darwin&rdquo; wake word). Preserves 100% GPU LLM speed.
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          {voiceStatus.pack_installed && voiceStatus.whisper_installed ? (
+                            <button
+                              type="button"
+                              disabled={previewingVoice}
+                              onClick={async () => {
+                                setPreviewingVoice(true);
+                                try {
+                                  await api.voicePreview(
+                                    voiceStatus.config.voice_id,
+                                    voiceStatus.config.speed
+                                  );
+                                } catch (e) {
+                                  pushToast(String(e), "error");
+                                } finally {
+                                  setPreviewingVoice(false);
+                                }
+                              }}
+                              className="px-3 py-1.5 rounded-xl border text-[11px] font-semibold text-cyan-300 hover:bg-cyan-500/15 flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                              style={{ borderColor: "rgba(34,211,238,0.4)" }}
+                            >
+                              <Volume2 className="w-3.5 h-3.5" />
+                              {previewingVoice ? "Speaking..." : "Test Voice"}
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={installingVoice || voiceStatus.downloading}
+                              onClick={async () => {
+                                setInstallingVoice(true);
+                                try {
+                                  const st = await api.voiceInstallPack();
+                                  setVoiceStatus(st);
+                                  pushToast("DARWIN CPU Voice Pack installed & ready!", "success");
+                                } catch (e) {
+                                  pushToast(`Voice Pack install failed: ${String(e)}`, "error");
+                                } finally {
+                                  setInstallingVoice(false);
+                                }
+                              }}
+                              className="px-3 py-1.5 rounded-xl text-[11px] font-semibold text-slate-950 bg-cyan-400 hover:brightness-110 flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                            >
+                              <Download className="w-3.5 h-3.5" />
+                              {voiceStatus.downloading
+                                ? `${Math.round(voiceStatus.download_percent)}%`
+                                : "Install Voice Pack (~350 MB)"}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      {voiceStatus.downloading && (
+                        <div className="space-y-1">
+                          <div className="flex justify-between text-[10.5px] font-mono text-cyan-300">
+                            <span>{voiceStatus.download_stage ?? "Downloading CPU Voice Pack..."}</span>
+                            <span>{Math.round(voiceStatus.download_percent)}%</span>
+                          </div>
+                          <div className="h-1.5 rounded-full bg-slate-800 overflow-hidden">
+                            <div
+                              className="h-full bg-gradient-to-r from-cyan-400 to-emerald-400 transition-all duration-200"
+                              style={{ width: `${Math.max(4, voiceStatus.download_percent)}%` }}
+                            />
+                          </div>
+                        </div>
+                      )}
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div className="space-y-1">
+                          <span className="text-[11px]" style={{ color: "var(--text-muted)" }}>
+                            British Neural Voice (Kokoro-82M)
+                          </span>
+                          <HoloSelect
+                            value={voiceStatus.config.voice_id}
+                            options={VOICE_ID_OPTIONS}
+                            onChange={(val) => void patchVoiceConfig({ voice_id: val })}
+                            size="sm"
+                            accentBorder
+                            className="w-full rounded-xl"
+                            ariaLabel="DARWIN Voice Timbre"
+                          />
+                        </div>
+
+                        <div className="space-y-1">
+                          <span className="text-[11px]" style={{ color: "var(--text-muted)" }}>
+                            Spoken Character &amp; Persona
+                          </span>
+                          <HoloSelect
+                            value={voiceStatus.config.persona}
+                            options={VOICE_PERSONA_OPTIONS}
+                            onChange={(val) => void patchVoiceConfig({ persona: val })}
+                            size="sm"
+                            accentBorder
+                            className="w-full rounded-xl"
+                            ariaLabel="DARWIN Voice Persona"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                        <label className="space-y-1">
+                          <span className="text-[11px]" style={{ color: "var(--text-muted)" }}>
+                            Speech Speed ({voiceStatus.config.speed.toFixed(2)}x)
+                          </span>
+                          <input
+                            type="range"
+                            min={0.8}
+                            max={1.35}
+                            step={0.02}
+                            value={voiceStatus.config.speed}
+                            onChange={(e) => void patchVoiceConfig({ speed: Number(e.target.value) })}
+                            className="w-full accent-cyan-400 mt-1"
+                          />
+                        </label>
+
+                        <label className="space-y-1">
+                          <span className="text-[11px]" style={{ color: "var(--text-muted)" }}>
+                            Voice Volume ({Math.round(voiceStatus.config.volume * 100)}%)
+                          </span>
+                          <input
+                            type="range"
+                            min={0.2}
+                            max={1.0}
+                            step={0.05}
+                            value={voiceStatus.config.volume}
+                            onChange={(e) => void patchVoiceConfig({ volume: Number(e.target.value) })}
+                            className="w-full accent-cyan-400 mt-1"
+                          />
+                        </label>
+
+                        <label className="space-y-1">
+                          <span className="text-[11px]" style={{ color: "var(--text-muted)" }}>
+                            Follow-Up Listen ({voiceStatus.config.follow_up_window_secs}s)
+                          </span>
+                          <input
+                            type="range"
+                            min={4}
+                            max={30}
+                            step={1}
+                            value={voiceStatus.config.follow_up_window_secs}
+                            onChange={(e) =>
+                              void patchVoiceConfig({ follow_up_window_secs: Number(e.target.value) })
+                            }
+                            className="w-full accent-cyan-400 mt-1"
+                          />
+                        </label>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <label className="space-y-1">
+                          <span className="text-[11px]" style={{ color: "var(--text-muted)" }}>
+                            Wake Phrase (Standby Mode)
+                          </span>
+                          <input
+                            value={voiceStatus.config.wake_phrase}
+                            onChange={(e) => void patchVoiceConfig({ wake_phrase: e.target.value })}
+                            placeholder="Hey Darwin"
+                            className="w-full rounded-xl border px-3 py-1.5 font-mono text-[11px] outline-none"
+                            style={{ backgroundColor: "var(--bg-canvas)", borderColor: "var(--border-subtle)" }}
+                          />
+                        </label>
+
+                        <label className="space-y-1">
+                          <span className="text-[11px]" style={{ color: "var(--text-muted)" }}>
+                            Global Voice Hotkey (OS-Wide)
+                          </span>
+                          <input
+                            value={voiceStatus.config.global_voice_hotkey}
+                            onChange={(e) =>
+                              void patchVoiceConfig({ global_voice_hotkey: e.target.value })
+                            }
+                            placeholder="Ctrl+Shift+V"
+                            className="w-full rounded-xl border px-3 py-1.5 font-mono text-[11px] outline-none"
+                            style={{ backgroundColor: "var(--bg-canvas)", borderColor: "var(--border-subtle)" }}
+                          />
+                        </label>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        {[
+                          {
+                            key: "wake_word_enabled" as const,
+                            title: `"${voiceStatus.config.wake_phrase}" Wake Word`,
+                            desc: "Relax into ultra-low-CPU standby after follow-up timeout",
+                          },
+                          {
+                            key: "barge_in_enabled" as const,
+                            title: "Instant Barge-In Interrupt",
+                            desc: "Start speaking over DARWIN to cut speech & stream in <20ms",
+                          },
+                          {
+                            key: "holo_dsp" as const,
+                            title: "Holo-Comm Vocal Polish",
+                            desc: "Crisp studio high-pass & subtle presence clarity DSP",
+                          },
+                          {
+                            key: "auto_speak_replies" as const,
+                            title: "Stream Spoken Replies",
+                            desc: "Speak clause-by-clause while DARWIN generates tokens",
+                          },
+                        ].map((item) => (
+                          <label
+                            key={item.key}
+                            className="flex items-center justify-between p-2.5 rounded-xl border cursor-pointer"
+                            style={{
+                              backgroundColor: "var(--bg-canvas)",
+                              borderColor: "var(--border-subtle)",
+                            }}
+                          >
+                            <div>
+                              <div className="font-medium text-[11px]">{item.title}</div>
+                              <div className="text-[10px] opacity-65">{item.desc}</div>
+                            </div>
+                            <input
+                              type="checkbox"
+                              checked={voiceStatus.config[item.key]}
+                              onChange={(e) =>
+                                void patchVoiceConfig({ [item.key]: e.target.checked })
+                              }
+                              className="w-4 h-4 accent-cyan-400"
+                            />
+                          </label>
+                        ))}
                       </div>
                     </div>
                   )}

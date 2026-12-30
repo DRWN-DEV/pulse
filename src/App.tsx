@@ -1,5 +1,6 @@
-import React, { Suspense, lazy, useEffect, useRef } from "react";
+import React, { Suspense, lazy, useEffect, useRef, useState } from "react";
 import { AnimatePresence, MotionConfig, motion } from "motion/react";
+import { Mic, MicOff, Radio, VolumeX, X } from "lucide-react";
 import { ErrorBoundary } from "./components/common/ErrorBoundary";
 import { ToastContainer } from "./components/common/ToastContainer";
 import { LeftRail } from "./components/layout/LeftRail";
@@ -9,6 +10,7 @@ import { TodayView } from "./components/productivity/TodayView";
 import { pageVariants, springs } from "./lib/motion";
 import { api } from "./lib/tauri";
 import { PulseProvider, usePulse } from "./store/PulseContext";
+import type { VoiceStatus, VoiceTranscriptEvent } from "./types";
 
 // Lazy-loaded modals & drawers: zero parse/eval cost during cold boot, instant load from local assets on first open
 const SettingsModal = lazy(() =>
@@ -161,8 +163,85 @@ const PulseShell: React.FC = () => {
     activeReviewRunId,
     setActiveReviewRunId,
     refreshAutomations,
+    refreshAll,
+    refreshLocalLlm,
+    localLlmStatus,
+    localLlmModels,
     pushToast,
   } = usePulse();
+
+  // Global cross-chamber DARWIN Voice Link state & background transcript handler
+  // (when on DARWIN tab, DarwinBrainView owns transcripts directly; on any other chamber, App.tsx handles hands-free voice!)
+  const [globalVoiceStatus, setGlobalVoiceStatus] = useState<VoiceStatus | null>(null);
+  const [bgVoiceRunning, setBgVoiceRunning] = useState(false);
+  const sectionRef = useRef(section);
+  sectionRef.current = section;
+  const settingsRef = useRef(settings);
+  settingsRef.current = settings;
+  const llmStatusRef = useRef(localLlmStatus);
+  llmStatusRef.current = localLlmStatus;
+  const llmModelsRef = useRef(localLlmModels);
+  llmModelsRef.current = localLlmModels;
+  const bgVoiceRunningRef = useRef(bgVoiceRunning);
+  bgVoiceRunningRef.current = bgVoiceRunning;
+
+  useEffect(() => {
+    void api.voiceGetStatus().then(setGlobalVoiceStatus).catch(() => {});
+    const unsubs = [
+      api.onEvent<VoiceStatus>("pulse://voice-state", (st) => {
+        setGlobalVoiceStatus(st);
+      }),
+      api.onEvent<{ action: string; mode?: string }>("pulse://voice-hotkey", (ev) => {
+        if (ev.action === "needs_install") {
+          setSection("darwin");
+          pushToast(
+            "Install DARWIN's 100% CPU Voice Pack (~350 MB) from the Voice button in DARWIN or Settings.",
+            "info"
+          );
+        } else if (ev.action === "toggled" && ev.mode === "live") {
+          pushToast("DARWIN Voice Link active (0 MB GPU VRAM) — listening...", "info");
+        }
+      }),
+      api.onEvent<VoiceTranscriptEvent>("pulse://voice-transcript", async (ev) => {
+        const spoken = (ev.text ?? "").trim();
+        if (!spoken || !ev.auto_send) return;
+        // When DARWIN chamber is mounted, DarwinBrainView handles the live turn directly
+        if (sectionRef.current === "darwin" || sectionRef.current === "local_ai") return;
+        if (bgVoiceRunningRef.current) return;
+        setBgVoiceRunning(true);
+        try {
+          const curSettings = settingsRef.current;
+          if (curSettings.ai_provider === "local" && llmStatusRef.current?.state !== "ready") {
+            const target = llmModelsRef.current.find(
+              (m) => m.downloaded && !m.id.toLowerCase().includes("dflash") && !m.name.toLowerCase().includes("draft")
+            );
+            if (target) {
+              await api.startLocalLlmModel(target.id);
+              await refreshLocalLlm();
+            }
+          }
+          await api.aiChatStream(
+            [{ role: "user", content: spoken, timestamp: new Date().toISOString() }],
+            true,
+            {
+              fastMode: true,
+              voiceMode: true,
+              providerOverride: curSettings.ai_provider,
+              modelOverride: curSettings.ai_provider === "local" ? undefined : curSettings.ai_model,
+            }
+          );
+          await refreshAll();
+        } catch (err) {
+          pushToast(`DARWIN Voice error: ${String(err)}`, "error");
+        } finally {
+          setBgVoiceRunning(false);
+        }
+      }),
+    ];
+    return () => {
+      unsubs.forEach((p) => p.then((fn) => fn()).catch(() => {}));
+    };
+  }, [pushToast, refreshAll, refreshLocalLlm, setSection]);
 
   const mountCommandPalette = useOpenedOnce(commandPaletteOpen);
   const mountTaskDrawer = useOpenedOnce(selectedTaskId !== null);
@@ -430,6 +509,88 @@ const PulseShell: React.FC = () => {
           </div>
           <StatusDeck />
         </div>
+
+        {/* Cross-Chamber Floating DARWIN Voice Pill (shown when Voice Link is live outside DARWIN view) */}
+        <AnimatePresence>
+          {section !== "darwin" &&
+            section !== "local_ai" &&
+            globalVoiceStatus &&
+            globalVoiceStatus.mode !== "off" && (
+              <motion.div
+                key="global-voice-hud"
+                initial={{ opacity: 0, y: 12, scale: 0.96 }}
+                animate={{ opacity: 1, y: 0, scale: 1 }}
+                exit={{ opacity: 0, y: 10, scale: 0.96 }}
+                transition={springs.snappy}
+                className="fixed bottom-10 left-1/2 -translate-x-1/2 z-40 flex items-center gap-2 px-3 py-1.5 rounded-2xl border backdrop-blur-2xl shadow-2xl"
+                style={{
+                  backgroundColor: "rgba(4, 15, 25, 0.92)",
+                  borderColor:
+                    globalVoiceStatus.state === "speaking"
+                      ? "rgba(52, 211, 153, 0.55)"
+                      : "rgba(34, 211, 238, 0.45)",
+                  boxShadow: "0 0 24px rgba(34, 211, 238, 0.2)",
+                }}
+              >
+                <Radio
+                  className={`w-3.5 h-3.5 ${
+                    globalVoiceStatus.state === "speaking"
+                      ? "text-emerald-400 animate-pulse"
+                      : "text-cyan-400 animate-pulse"
+                  }`}
+                />
+                <span className="text-[11px] font-medium text-cyan-50 whitespace-nowrap">
+                  DARWIN Voice ·{" "}
+                  {globalVoiceStatus.muted
+                    ? "Muted"
+                    : globalVoiceStatus.state === "speaking"
+                      ? "Speaking"
+                      : globalVoiceStatus.state === "transcribing"
+                        ? "Transcribing..."
+                        : globalVoiceStatus.state === "thinking" || bgVoiceRunning
+                          ? "Thinking..."
+                          : globalVoiceStatus.state === "standby"
+                            ? `Say "${globalVoiceStatus.config.wake_phrase}"`
+                            : "Listening..."}
+                </span>
+                {(globalVoiceStatus.speaking || bgVoiceRunning) && (
+                  <button
+                    type="button"
+                    onClick={() => void api.voiceInterrupt()}
+                    className="h-5 px-1.5 rounded-md text-[10px] font-semibold bg-amber-500/20 text-amber-300 border border-amber-400/35 cursor-pointer flex items-center gap-0.5"
+                    title="Interrupt DARWIN"
+                  >
+                    <VolumeX className="w-2.5 h-2.5" />
+                    Stop
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => void api.voiceSetMuted(!globalVoiceStatus.muted)}
+                  className="p-1 rounded-md hover:bg-white/10 cursor-pointer"
+                  style={{ color: globalVoiceStatus.muted ? "#FB7185" : "#67E8F9" }}
+                  title={globalVoiceStatus.muted ? "Unmute mic" : "Mute mic"}
+                >
+                  {globalVoiceStatus.muted ? <MicOff className="w-3 h-3" /> : <Mic className="w-3 h-3" />}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSection("darwin")}
+                  className="h-5 px-1.5 rounded-md text-[10px] font-medium text-cyan-300 hover:bg-cyan-500/15 border border-cyan-500/25 cursor-pointer"
+                >
+                  Open DARWIN
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void api.voiceSetMode("off")}
+                  className="p-0.5 rounded-md hover:bg-rose-500/20 text-slate-400 hover:text-rose-300 cursor-pointer"
+                  title="Disconnect Voice Link"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              </motion.div>
+            )}
+        </AnimatePresence>
 
         {/* Spring-Animated Modals, Drawers & Toasts (loaded lazily on first open for fast startup) */}
         <Suspense fallback={null}>

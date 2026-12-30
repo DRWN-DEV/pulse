@@ -25,8 +25,8 @@ use crate::models::{
     UpdateGoalInput, UpdateLocalLlmConfigInput, UpdateNoteInput, UpdateSettingsInput,
     UpdateStoryboardCardInput, UpdateStoryboardEdgeInput, UpdateTaskInput, UpsertAutomationInput,
     UpsertBookmarkInput, UpsertContentDraftInput, UpsertMcpMacroInput, UpsertMcpServerInput,
-    UpsertScrapeRecipeInput, UpsertTrendSourceInput, UpsertWorkspacePresetInput, VideoAnalysisResult, VideoEngineStatus,
-    WorkspacePreset,
+    UpsertScrapeRecipeInput, UpsertTrendSourceInput, UpsertWorkspacePresetInput, VideoAnalysisResult,
+    VideoEngineStatus, VoiceConfig, VoiceStatus, WorkspacePreset,
 };
 use crate::nlp::parse_quick_capture;
 use crate::social::SocialManager;
@@ -40,6 +40,7 @@ use crate::vault::{
     ingest_clipboard_image_now, list_vault_secret_names, read_vault_secret, save_vault_secret,
     write_clipboard_text, AssetVault,
 };
+use crate::voice::VoiceManager;
 use crate::windows as pulse_windows;
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -51,6 +52,7 @@ pub struct AppState {
     pub browser: BrowserManager,
     pub mcp: McpManager,
     pub llm: LocalLlmManager,
+    pub voice: VoiceManager,
     pub automations: AutomationManager,
     pub brain: BrainManager,
     pub trends: TrendEngine,
@@ -686,12 +688,21 @@ pub async fn ai_chat_stream(
     state: State<'_, AppState>,
     request: AiChatRequest,
 ) -> Result<AiChatMessage, String> {
-    run_ai_command_streaming(app, &state.db, &state.mcp, &state.llm, request).await
+    run_ai_command_streaming(
+        app,
+        &state.db,
+        &state.mcp,
+        &state.llm,
+        Some(&state.voice),
+        request,
+    )
+    .await
 }
 
 #[tauri::command]
-pub fn stop_ai_stream(state: State<'_, AppState>) {
+pub fn stop_ai_stream(app: AppHandle, state: State<'_, AppState>) {
     state.llm.cancel_active_stream();
+    state.voice.interrupt_speech(&app, &state.db, None);
 }
 
 // ============================================================
@@ -1054,7 +1065,7 @@ pub async fn update_settings(
     updated.has_api_key = has_provider_api_key(&updated.ai_provider);
 
     if let Some(hk) = new_hotkey {
-        sync_all_global_hotkeys(&app, &hk, &state.db, &state.automations);
+        sync_all_global_hotkeys(&app, &hk, &state.db, &state.automations, &state.voice);
     }
     if new_mcp_port.is_some() || new_mcp_enabled.is_some() {
         if updated.mcp_server_enabled {
@@ -1938,7 +1949,7 @@ fn resync_automation_triggers(app: &AppHandle, state: &AppState) {
         .ok()
         .flatten()
         .unwrap_or_else(|| "Ctrl+Shift+Space".to_string());
-    sync_all_global_hotkeys(app, &main_hk, &state.db, &state.automations);
+    sync_all_global_hotkeys(app, &main_hk, &state.db, &state.automations, &state.voice);
 }
 
 #[tauri::command]
@@ -2891,6 +2902,7 @@ pub async fn copilot_build_automation(
             request_id: None,
             provider_override: None,
             model_override: None,
+            voice_mode: None,
         };
 
         if let Ok(reply) = run_ai_command(&state.db, &state.mcp, &state.llm, req).await {
@@ -3197,4 +3209,98 @@ fn compile_prompt_to_automation_spec(prompt: &str, existing: Option<&Automation>
         "trigger": trigger,
         "nodes": nodes,
     })
+}
+
+// ============================================================
+// DARWIN LIVE VOICE LINK COMMANDS (100% CPU-ONLY, 0 MB VRAM)
+// ============================================================
+
+#[tauri::command]
+pub fn voice_get_status(state: State<'_, AppState>) -> VoiceStatus {
+    state.voice.status(&state.db)
+}
+
+#[tauri::command]
+pub fn voice_update_config(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    config: VoiceConfig,
+) -> Result<VoiceStatus, String> {
+    let prev = state.voice.get_config(&state.db);
+    let updated = state.voice.update_config(&state.db, config)?;
+    if prev.global_voice_hotkey != updated.global_voice_hotkey {
+        let main_hk = state
+            .db
+            .get_setting("global_hotkey")
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| "Ctrl+Shift+Space".to_string());
+        sync_all_global_hotkeys(&app, &main_hk, &state.db, &state.automations, &state.voice);
+    }
+    if prev.wake_phrase != updated.wake_phrase {
+        state.voice.reload_mic_if_active(app.clone(), state.db.clone());
+    }
+    let st = state.voice.status(&state.db);
+    let _ = app.emit("pulse://voice-state", &st);
+    Ok(st)
+}
+
+#[tauri::command]
+pub async fn voice_install_pack(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<VoiceStatus, String> {
+    state.voice.install_voice_pack(&app, &state.db).await
+}
+
+#[tauri::command]
+pub async fn voice_set_mode(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    mode: String,
+) -> Result<VoiceStatus, String> {
+    state.voice.set_mode(&app, &state.db, &mode).await
+}
+
+#[tauri::command]
+pub fn voice_set_muted(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    muted: bool,
+) -> VoiceStatus {
+    state.voice.set_muted(&app, &state.db, muted)
+}
+
+#[tauri::command]
+pub fn voice_interrupt(app: AppHandle, state: State<'_, AppState>) -> VoiceStatus {
+    state
+        .voice
+        .interrupt_speech(&app, &state.db, Some(&state.llm));
+    state.voice.status(&state.db)
+}
+
+#[tauri::command]
+pub fn voice_speak_text(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    text: String,
+) -> Result<(), String> {
+    state.voice.speak_now(&app, &state.db, &text, None, None)
+}
+
+#[tauri::command]
+pub fn voice_preview(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    voice_id: Option<String>,
+    speed: Option<f32>,
+) -> Result<(), String> {
+    let sample = "Good evening, sir. All DARWIN neural constellations are online and operating at peak capacity.";
+    state.voice.speak_now(
+        &app,
+        &state.db,
+        sample,
+        voice_id.as_deref(),
+        speed,
+    )
 }

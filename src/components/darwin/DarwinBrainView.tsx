@@ -13,8 +13,11 @@ import {
   History,
   Link2,
   ListTodo,
+  Mic,
+  MicOff,
   Pin,
   Plus,
+  Radio,
   RefreshCw,
   Search,
   Send,
@@ -24,6 +27,8 @@ import {
   Sun,
   Trash2,
   Unlink,
+  Volume2,
+  VolumeX,
   Wrench,
   X,
   Zap,
@@ -41,6 +46,9 @@ import type {
   LlmEnginePhaseEvent,
   LlmStreamChunkEvent,
   LlmStreamDoneEvent,
+  VoiceAmplitudeEvent,
+  VoiceStatus,
+  VoiceTranscriptEvent,
 } from "../../types";
 import {
   AiActionCard,
@@ -340,6 +348,11 @@ export const DarwinBrainView: React.FC = () => {
   const [showContextMenu, setShowContextMenu] = useState(false);
   const [showModelsModal, setShowModelsModal] = useState(false);
   const [bootingLocalGpu, setBootingLocalGpu] = useState(false);
+  const [voiceStatus, setVoiceStatus] = useState<VoiceStatus | null>(null);
+  const [voiceBusy, setVoiceBusy] = useState(false);
+  const voiceVisualRef = useRef<{ state: string; level: number }>({ state: "idle", level: 0 });
+  const voiceStatusRef = useRef<VoiceStatus | null>(null);
+  voiceStatusRef.current = voiceStatus;
 
   useEffect(() => {
     if (!darwinGraph) void refreshDarwin();
@@ -348,6 +361,13 @@ export const DarwinBrainView: React.FC = () => {
   useEffect(() => {
     void refreshLocalLlm();
     void api.listAiSessions().then(setSessions).catch(() => {});
+    void api
+      .voiceGetStatus()
+      .then((st) => {
+        setVoiceStatus(st);
+        voiceVisualRef.current.state = st.state;
+      })
+      .catch(() => {});
   }, [refreshLocalLlm]);
 
   useEffect(() => {
@@ -558,9 +578,13 @@ export const DarwinBrainView: React.FC = () => {
   }, [clearStreamBuffers, persistSession, refreshDarwin, refreshProductivity, refreshStudio, scheduleStreamFlush]);
 
   const handleSendPrompt = useCallback(
-    async (overrideText?: string) => {
+    async (overrideText?: string, sendOpts?: { voiceMode?: boolean }) => {
       const raw = (overrideText ?? input).trim();
       if (!raw || streaming) return;
+
+      const isVoiceTurn = Boolean(
+        sendOpts?.voiceMode || voiceStatusRef.current?.mode === "live"
+      );
 
       const missingPins = pinnedContextTokens.filter(
         (tok) => !raw.toLowerCase().includes(tok.toLowerCase())
@@ -630,6 +654,7 @@ export const DarwinBrainView: React.FC = () => {
           requestId: reqId,
           providerOverride: settings.ai_provider,
           modelOverride: settings.ai_provider === "local" ? undefined : settings.ai_model,
+          voiceMode: isVoiceTurn,
         });
         if (activeReqIdRef.current === reqId) {
           activeReqIdRef.current = null;
@@ -689,6 +714,99 @@ export const DarwinBrainView: React.FC = () => {
     clearPendingAiPrompt();
     void handleSendPrompt(text);
   }, [pendingAiPrompt, streaming, clearPendingAiPrompt, handleSendPrompt]);
+
+  // DARWIN Live Voice Link Event Listeners (amplitude updates bypass React state via ref for 60fps!)
+  const handleSendPromptRef = useRef(handleSendPrompt);
+  handleSendPromptRef.current = handleSendPrompt;
+
+  useEffect(() => {
+    const unsubs = [
+      api.onEvent<VoiceStatus>("pulse://voice-state", (st) => {
+        setVoiceStatus(st);
+        voiceVisualRef.current.state = st.state;
+        if (st.state === "idle" || st.state === "standby") {
+          voiceVisualRef.current.level = 0;
+        }
+      }),
+      api.onEvent<VoiceAmplitudeEvent>("pulse://voice-amplitude", (ev) => {
+        voiceVisualRef.current = { state: ev.state, level: ev.level };
+      }),
+      api.onEvent<VoiceTranscriptEvent>("pulse://voice-transcript", (ev) => {
+        const spoken = (ev.text ?? "").trim();
+        if (!spoken) return;
+        if (ev.auto_send) {
+          void handleSendPromptRef.current(spoken, { voiceMode: true });
+        } else {
+          setInput((prev) => (prev.trim() ? `${prev.trim()} ${spoken}` : spoken));
+        }
+      }),
+      api.onEvent<{ keyword?: string }>("pulse://voice-wake", () => {
+        voiceVisualRef.current = { state: "listening", level: 0.85 };
+      }),
+    ];
+    return () => {
+      unsubs.forEach((p) => p.then((fn) => fn()).catch(() => {}));
+    };
+  }, []);
+
+  const voicePackReady = Boolean(voiceStatus?.pack_installed && voiceStatus?.whisper_installed);
+  const voiceIsLive = voiceStatus?.mode === "live";
+  const voiceIsStandby = voiceStatus?.mode === "wake_standby";
+  const voiceIsDictation = voiceStatus?.mode === "dictation";
+  const voiceIsActive = Boolean(voiceStatus && voiceStatus.mode !== "off");
+
+  const handleToggleVoiceLink = useCallback(async () => {
+    if (voiceBusy) return;
+    setVoiceBusy(true);
+    try {
+      const current = voiceStatusRef.current ?? (await api.voiceGetStatus());
+      if (!current.pack_installed || !current.whisper_installed) {
+        pushToast(
+          "Installing DARWIN CPU Voice Pack (~350 MB, 0 MB GPU VRAM)...",
+          "info"
+        );
+        const installed = await api.voiceInstallPack();
+        setVoiceStatus(installed);
+        pushToast("DARWIN Voice Pack ready! Activating Live Voice Link...", "success");
+        const live = await api.voiceSetMode("live");
+        setVoiceStatus(live);
+        return;
+      }
+      const nextMode = current.mode === "live" ? "off" : "live";
+      const updated = await api.voiceSetMode(nextMode);
+      setVoiceStatus(updated);
+      if (nextMode === "live") {
+        pushToast(
+          `Voice Link live (${updated.config.voice_id === "bm_george" ? "George" : updated.config.voice_id} · 0 MB VRAM) — speak anytime or say "${updated.config.wake_phrase}"`,
+          "success"
+        );
+      }
+    } catch (err) {
+      pushToast(`Voice Link error: ${String(err)}`, "error");
+    } finally {
+      setVoiceBusy(false);
+    }
+  }, [pushToast, voiceBusy]);
+
+  const handleQuickDictate = useCallback(async () => {
+    if (voiceBusy) return;
+    setVoiceBusy(true);
+    try {
+      const current = voiceStatusRef.current ?? (await api.voiceGetStatus());
+      if (!current.pack_installed || !current.whisper_installed) {
+        pushToast("Installing DARWIN CPU Voice Pack (~350 MB, 0 MB GPU VRAM)...", "info");
+        const installed = await api.voiceInstallPack();
+        setVoiceStatus(installed);
+      }
+      const nextMode = current.mode === "dictation" ? "off" : "dictation";
+      const updated = await api.voiceSetMode(nextMode);
+      setVoiceStatus(updated);
+    } catch (err) {
+      pushToast(`Dictation error: ${String(err)}`, "error");
+    } finally {
+      setVoiceBusy(false);
+    }
+  }, [pushToast, voiceBusy]);
 
   const switchToLocalGpuAndBoot = useCallback(async () => {
     setBootingLocalGpu(true);
@@ -937,9 +1055,182 @@ export const DarwinBrainView: React.FC = () => {
           activatedEdgeIds={activatedEdgeIds}
           flyToNodeId={flyToNodeId}
           inferenceActive={streaming}
+          voiceVisualRef={voiceVisualRef}
           onSelectNode={handleSelectNode}
           onPinNodePosition={handlePinNodePosition}
         />
+
+        {/* FLOATING HOLOGRAPHIC VOICE LINK HUD (Bottom-Center of 3D Constellation, 0 MB GPU VRAM) */}
+        <AnimatePresence>
+          {(voiceIsActive || voiceStatus?.downloading) && (
+            <motion.div
+              key="darwin-voice-hud"
+              initial={{ opacity: 0, y: 16, scale: 0.96 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: 12, scale: 0.96 }}
+              transition={springs.snappy}
+              className="absolute bottom-14 left-1/2 -translate-x-1/2 z-20 flex items-center gap-2.5 px-3.5 py-2 rounded-2xl border backdrop-blur-2xl shadow-2xl"
+              style={{
+                backgroundColor: "rgba(4, 15, 25, 0.9)",
+                borderColor:
+                  voiceStatus?.state === "speaking"
+                    ? "rgba(52, 211, 153, 0.55)"
+                    : voiceStatus?.state === "listening"
+                      ? "rgba(34, 211, 238, 0.6)"
+                      : "rgba(34, 211, 238, 0.3)",
+                boxShadow:
+                  voiceStatus?.state === "speaking"
+                    ? "0 0 28px rgba(52, 211, 153, 0.22)"
+                    : "0 0 28px rgba(34, 211, 238, 0.18)",
+              }}
+            >
+              {voiceStatus?.downloading ? (
+                <div className="flex items-center gap-2.5 min-w-[260px]">
+                  <Download className="w-3.5 h-3.5 text-cyan-400 animate-bounce shrink-0" />
+                  <div className="flex-1 min-w-0">
+                    <div className="flex items-center justify-between text-[10.5px] font-medium text-cyan-100">
+                      <span className="truncate">{voiceStatus.download_stage ?? "Installing Voice Pack..."}</span>
+                      <span className="font-mono text-cyan-300 ml-2">
+                        {Math.round(voiceStatus.download_percent)}%
+                      </span>
+                    </div>
+                    <div className="h-1 mt-1 rounded-full bg-slate-800 overflow-hidden">
+                      <div
+                        className="h-full bg-gradient-to-r from-cyan-400 to-emerald-400 transition-all duration-200"
+                        style={{ width: `${Math.max(4, Math.min(100, voiceStatus.download_percent))}%` }}
+                      />
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <>
+                  {/* Pulsing Holographic Status Dot + Animated Voice Bars */}
+                  <div className="flex items-center gap-2">
+                    <span
+                      className={`w-2 h-2 rounded-full ${
+                        voiceStatus?.muted
+                          ? "bg-rose-400"
+                          : voiceStatus?.state === "speaking"
+                            ? "bg-emerald-400 animate-pulse"
+                            : voiceStatus?.state === "listening"
+                              ? "bg-cyan-400 animate-pulse"
+                              : voiceStatus?.state === "transcribing" || voiceStatus?.state === "thinking"
+                                ? "bg-sky-400 animate-ping"
+                                : "bg-cyan-500/70"
+                      }`}
+                    />
+                    <div className="flex items-end gap-[2px] h-3.5">
+                      {[0.45, 0.9, 0.65, 1.0, 0.55].map((h, i) => {
+                        const activeWave =
+                          !voiceStatus?.muted &&
+                          (voiceStatus?.state === "speaking" ||
+                            voiceStatus?.state === "listening" ||
+                            voiceStatus?.state === "transcribing");
+                        return (
+                          <span
+                            key={i}
+                            className={`w-[2.5px] rounded-full transition-all ${
+                              activeWave ? "animate-pulse" : ""
+                            }`}
+                            style={{
+                              height: activeWave ? `${Math.round(h * 13)}px` : "4px",
+                              animationDelay: `${i * 95}ms`,
+                              backgroundColor:
+                                voiceStatus?.state === "speaking"
+                                  ? "#34D399"
+                                  : voiceStatus?.muted
+                                    ? "#FB7185"
+                                    : "#22D3EE",
+                            }}
+                          />
+                        );
+                      })}
+                    </div>
+                    <div className="text-[11px] font-medium text-cyan-50 whitespace-nowrap">
+                      {voiceStatus?.muted
+                        ? "Mic Muted"
+                        : voiceStatus?.mode === "dictation"
+                          ? voiceStatus.state === "transcribing"
+                            ? "Transcribing dictation..."
+                            : "Dictating to input..."
+                          : voiceStatus?.state === "speaking"
+                            ? "DARWIN Speaking"
+                            : voiceStatus?.state === "transcribing"
+                              ? "Transcribing..."
+                              : voiceStatus?.state === "thinking"
+                                ? "Thinking..."
+                                : voiceStatus?.state === "standby"
+                                  ? `Say "${voiceStatus.config.wake_phrase}"`
+                                  : "Listening..."}
+                    </div>
+                    <span className="hidden sm:inline-block px-1.5 py-0.5 rounded-md font-mono text-[9px] text-emerald-300/90 bg-emerald-500/10 border border-emerald-500/25">
+                      0 MB VRAM
+                    </span>
+                  </div>
+
+                  {/* Quick Voice Link Controls */}
+                  <div className="flex items-center gap-1 pl-1.5 border-l border-slate-700/60">
+                    {(voiceStatus?.speaking || streaming) && (
+                      <button
+                        type="button"
+                        onClick={() => void api.voiceInterrupt()}
+                        className="h-6 px-2 rounded-lg text-[10px] font-semibold bg-amber-500/20 text-amber-300 border border-amber-400/35 hover:bg-amber-500/30 flex items-center gap-1 cursor-pointer"
+                        title="Interrupt DARWIN immediately (or just start speaking to barge-in)"
+                      >
+                        <VolumeX className="w-3 h-3" />
+                        Interrupt
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void api.voiceSetMuted(!(voiceStatus?.muted ?? false)).then(setVoiceStatus)
+                      }
+                      className="p-1.5 rounded-lg hover:bg-white/10 cursor-pointer transition-colors"
+                      style={{ color: voiceStatus?.muted ? "#FB7185" : "#67E8F9" }}
+                      title={voiceStatus?.muted ? "Unmute microphone" : "Mute microphone"}
+                    >
+                      {voiceStatus?.muted ? (
+                        <MicOff className="w-3.5 h-3.5" />
+                      ) : (
+                        <Mic className="w-3.5 h-3.5" />
+                      )}
+                    </button>
+
+                    {voiceStatus?.mode !== "dictation" && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void api
+                            .voiceSetMode(voiceIsStandby ? "live" : "wake_standby")
+                            .then(setVoiceStatus)
+                        }
+                        className="h-6 px-2 rounded-lg text-[10px] font-medium border border-cyan-500/25 text-cyan-200 hover:bg-cyan-500/15 cursor-pointer"
+                        title={
+                          voiceIsStandby
+                            ? "Wake immediately and listen now"
+                            : `Switch to low-CPU "${voiceStatus?.config.wake_phrase ?? "Hey Darwin"}" standby`
+                        }
+                      >
+                        {voiceIsStandby ? "Listen Now" : "Standby"}
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={() => void api.voiceSetMode("off").then(setVoiceStatus)}
+                      className="p-1 rounded-lg hover:bg-rose-500/20 text-slate-400 hover:text-rose-300 cursor-pointer transition-colors"
+                      title="Disconnect Voice Link (frees 100% mic/audio CPU)"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </>
+              )}
+            </motion.div>
+          )}
+        </AnimatePresence>
 
         {/* TOP-LEFT MINIMAL SEARCH & SECTOR PILL */}
         <div
@@ -1432,6 +1723,52 @@ export const DarwinBrainView: React.FC = () => {
               <Download className="w-3 h-3" />
               <span>Models</span>
               <span className="font-mono text-[9.5px] opacity-70">{downloadedModelsCount}</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={voiceBusy || Boolean(voiceStatus?.downloading)}
+              onClick={() => void handleToggleVoiceLink()}
+              className="h-7 px-2 rounded-lg border text-[10.5px] font-medium flex items-center gap-1 cursor-pointer hover:bg-white/10 shrink-0 transition-all disabled:opacity-60"
+              style={{
+                color: voiceIsLive
+                  ? "#34D399"
+                  : voiceIsStandby
+                    ? "#67E8F9"
+                    : "#94A3B8",
+                backgroundColor: voiceIsLive
+                  ? "rgba(16,185,129,0.16)"
+                  : voiceIsStandby
+                    ? "rgba(34,211,238,0.12)"
+                    : "transparent",
+                borderColor: voiceIsLive
+                  ? "rgba(52,211,153,0.55)"
+                  : voiceIsStandby
+                    ? "rgba(34,211,238,0.4)"
+                    : "rgba(148,163,184,0.2)",
+              }}
+              title={
+                !voicePackReady
+                  ? "Install 100% CPU DARWIN Voice Pack (~350 MB, 0 MB GPU VRAM)"
+                  : voiceIsLive
+                    ? "DARWIN Live Voice Link active (click to stop · Ctrl+Shift+V)"
+                    : `Start DARWIN Live Voice Link (0 MB GPU VRAM · Ctrl+Shift+V · "${voiceStatus?.config.wake_phrase ?? "Hey Darwin"}")`
+              }
+            >
+              {voiceIsLive ? (
+                <Radio className="w-3 h-3 animate-pulse" />
+              ) : (
+                <Volume2 className="w-3 h-3" />
+              )}
+              <span>
+                {voiceStatus?.downloading
+                  ? `${Math.round(voiceStatus.download_percent)}%`
+                  : voiceIsLive
+                    ? "Live"
+                    : voiceIsStandby
+                      ? "Standby"
+                      : "Voice"}
+              </span>
             </button>
           </div>
 
@@ -2152,25 +2489,48 @@ export const DarwinBrainView: React.FC = () => {
                 </button>
               </div>
 
-              {streaming ? (
+              <div className="flex items-center gap-1.5">
                 <button
                   type="button"
-                  onClick={() => void api.stopAiStream()}
-                  className="h-7 px-3 rounded-xl bg-rose-500 text-white text-[11px] font-semibold flex items-center gap-1 cursor-pointer hover:brightness-110"
+                  disabled={voiceBusy || Boolean(voiceStatus?.downloading)}
+                  onClick={() => void handleQuickDictate()}
+                  className="h-7 w-7 rounded-xl border flex items-center justify-center cursor-pointer transition-all hover:bg-white/10 disabled:opacity-45"
+                  style={{
+                    color: voiceIsDictation ? "#22D3EE" : "#94A3B8",
+                    backgroundColor: voiceIsDictation ? "rgba(34,211,238,0.16)" : "transparent",
+                    borderColor: voiceIsDictation
+                      ? "rgba(34,211,238,0.55)"
+                      : "rgba(148,163,184,0.2)",
+                  }}
+                  title={
+                    voiceIsDictation
+                      ? "Listening for dictation — click to stop"
+                      : "Quick Dictation: speak into the text box (silent Text Command mode)"
+                  }
                 >
-                  <Square className="w-3 h-3" />
-                  Stop
+                  <Mic className={`w-3.5 h-3.5 ${voiceIsDictation ? "animate-pulse" : ""}`} />
                 </button>
-              ) : (
-                <button
-                  type="submit"
-                  disabled={!input.trim()}
-                  className="holo-cta h-7 px-3 rounded-xl text-[11px] font-bold flex items-center gap-1 cursor-pointer disabled:opacity-35"
-                >
-                  <Send className="w-3 h-3" />
-                  Send
-                </button>
-              )}
+
+                {streaming ? (
+                  <button
+                    type="button"
+                    onClick={() => void api.stopAiStream()}
+                    className="h-7 px-3 rounded-xl bg-rose-500 text-white text-[11px] font-semibold flex items-center gap-1 cursor-pointer hover:brightness-110"
+                  >
+                    <Square className="w-3 h-3" />
+                    Stop
+                  </button>
+                ) : (
+                  <button
+                    type="submit"
+                    disabled={!input.trim()}
+                    className="holo-cta h-7 px-3 rounded-xl text-[11px] font-bold flex items-center gap-1 cursor-pointer disabled:opacity-35"
+                  >
+                    <Send className="w-3 h-3" />
+                    Send
+                  </button>
+                )}
+              </div>
             </div>
           </form>
         </div>

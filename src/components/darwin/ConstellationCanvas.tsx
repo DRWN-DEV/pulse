@@ -69,6 +69,7 @@ interface ConstellationCanvasProps {
   activatedEdgeIds: string[];
   flyToNodeId: string | null;
   inferenceActive?: boolean;
+  voiceVisualRef?: React.MutableRefObject<{ state: string; level: number }>;
   onSelectNode: (nodeId: string | null) => void;
   onPinNodePosition: (nodeId: string, x: number, y: number) => void;
 }
@@ -107,6 +108,7 @@ const ConstellationCanvasInner: React.FC<ConstellationCanvasProps> = ({
   activatedEdgeIds,
   flyToNodeId,
   inferenceActive = false,
+  voiceVisualRef,
   onSelectNode,
   onPinNodePosition,
 }) => {
@@ -118,6 +120,7 @@ const ConstellationCanvasInner: React.FC<ConstellationCanvasProps> = ({
   const deepStarsRef = useRef<DeepStar3D[]>([]);
   const inferenceActiveRef = useRef(inferenceActive);
   inferenceActiveRef.current = inferenceActive;
+  const smoothVoiceLevelRef = useRef(0);
   const starSpriteCacheRef = useRef<Map<string, HTMLCanvasElement>>(new Map());
   const nebulaSpriteCacheRef = useRef<Map<string, HTMLCanvasElement>>(new Map());
   const edgePhaseMapRef = useRef<Map<string, number>>(new Map());
@@ -734,14 +737,36 @@ const ConstellationCanvasInner: React.FC<ConstellationCanvasProps> = ({
       drawOrbitalRing(235, -0.52, -elapsed * 0.055, "rgba(45, 212, 191, 0.095)", true);
       drawOrbitalRing(410, 0.85, elapsed * 0.025, "rgba(16, 185, 129, 0.075)", true);
 
-      // 3B. DARWIN Living Beating Heart Core at 3D Origin (0, 0, 0)
+      // 3B. DARWIN Living Beating Heart Core at 3D Origin (0, 0, 0) — Audio-Reactive at 60fps (Zero React Re-Renders)
+      const voiceVis = voiceVisualRef?.current;
+      const vState = voiceVis?.state ?? "idle";
+      const targetVoiceLvl =
+        vState === "speaking" || vState === "listening"
+          ? Math.max(0.08, Math.min(1, voiceVis?.level ?? 0))
+          : vState === "thinking" || vState === "transcribing"
+            ? 0.25 + 0.12 * Math.sin(elapsed * 5.2)
+            : vState === "standby"
+              ? 0.08
+              : 0;
+      smoothVoiceLevelRef.current += (targetVoiceLvl - smoothVoiceLevelRef.current) * 0.22;
+      const vLvl = smoothVoiceLevelRef.current;
+
       const coreProj = project3D(0, 0, 0);
       if (coreProj.visible) {
-        const beatFreq = activeBrain ? 2.4 : 1.35;
+        const beatFreq = vState === "speaking" ? 3.2 : activeBrain || vState === "listening" ? 2.4 : 1.35;
         const beat = Math.pow(0.5 + 0.5 * Math.sin(elapsed * beatFreq * Math.PI), 2);
-        const coreR = Math.max(12, Math.min(34, 24 * coreProj.scale * (0.9 + beat * 0.22)));
-        const heartSprite = getCoronaSprite("#22D3EE");
-        ctx.globalAlpha = 0.32 + beat * 0.28;
+        const voiceBoost = 1 + vLvl * 0.65;
+        const coreR = Math.max(12, Math.min(46, 24 * coreProj.scale * (0.9 + beat * 0.22) * voiceBoost));
+        const heartColor =
+          vState === "speaking"
+            ? "#34D399"
+            : vState === "listening"
+              ? "#22D3EE"
+              : vState === "transcribing"
+                ? "#38BDF8"
+                : "#22D3EE";
+        const heartSprite = getCoronaSprite(heartColor);
+        ctx.globalAlpha = Math.min(0.95, 0.32 + beat * 0.28 + vLvl * 0.38);
         ctx.drawImage(
           heartSprite,
           coreProj.sx - coreR * 2.2,
@@ -752,17 +777,50 @@ const ConstellationCanvasInner: React.FC<ConstellationCanvasProps> = ({
         ctx.globalAlpha = 1;
 
         // Expanding sonar pulse wave radiating outward from DARWIN's heart
-        const wave = (elapsed * (activeBrain ? 0.65 : 0.38)) % 1;
+        const wave = (elapsed * (vState === "speaking" ? 0.95 : activeBrain || vState === "listening" ? 0.65 : 0.38)) % 1;
         ctx.beginPath();
-        ctx.arc(coreProj.sx, coreProj.sy, coreR * 0.6 + wave * Math.min(92, 64 * coreProj.scale), 0, Math.PI * 2);
-        ctx.strokeStyle = `rgba(34, 211, 238, ${((1 - wave) * 0.34).toFixed(3)})`;
-        ctx.lineWidth = 1.25;
+        ctx.arc(
+          coreProj.sx,
+          coreProj.sy,
+          coreR * 0.6 + wave * Math.min(115, (64 + vLvl * 42) * coreProj.scale),
+          0,
+          Math.PI * 2
+        );
+        ctx.strokeStyle =
+          vState === "speaking"
+            ? `rgba(52, 211, 153, ${((1 - wave) * (0.38 + vLvl * 0.32)).toFixed(3)})`
+            : `rgba(34, 211, 238, ${((1 - wave) * (0.34 + vLvl * 0.3)).toFixed(3)})`;
+        ctx.lineWidth = 1.25 + vLvl * 1.1;
         ctx.stroke();
+
+        // Live Voice Resonance Halo (concentric audio-reactive ring during Live Voice Link)
+        if (vLvl > 0.04) {
+          ctx.beginPath();
+          ctx.arc(
+            coreProj.sx,
+            coreProj.sy,
+            coreR * (0.95 + vLvl * 0.95),
+            0,
+            Math.PI * 2
+          );
+          ctx.strokeStyle =
+            vState === "speaking"
+              ? `rgba(52, 211, 153, ${(0.28 + vLvl * 0.45).toFixed(3)})`
+              : `rgba(34, 211, 238, ${(0.25 + vLvl * 0.45).toFixed(3)})`;
+          ctx.lineWidth = 1.5 + vLvl * 1.5;
+          ctx.stroke();
+        }
 
         // Crisp glowing core nucleus
         ctx.beginPath();
-        ctx.arc(coreProj.sx, coreProj.sy, Math.max(2.6, Math.min(6.2, 4.5 * coreProj.scale)), 0, Math.PI * 2);
-        ctx.fillStyle = "#ECFEFF";
+        ctx.arc(
+          coreProj.sx,
+          coreProj.sy,
+          Math.max(2.6, Math.min(8.5, (4.5 + vLvl * 2.5) * coreProj.scale)),
+          0,
+          Math.PI * 2
+        );
+        ctx.fillStyle = vState === "speaking" ? "#D1FAE5" : "#ECFEFF";
         ctx.fill();
       }
 

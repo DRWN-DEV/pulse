@@ -1,0 +1,414 @@
+use regex::Regex;
+use std::collections::HashSet;
+use std::sync::OnceLock;
+
+/// Map Pulse voice IDs to exact `kokoro-int8-multi-lang-v1_0` speaker IDs.
+pub fn kokoro_speaker_id(voice_id: &str) -> i32 {
+    match voice_id.trim().to_ascii_lowercase().as_str() {
+        "bm_daniel" => 24,
+        "bm_fable" => 25,
+        "bm_george" => 26,
+        "bm_lewis" => 27,
+        "bf_alice" => 20,
+        "bf_emma" => 21,
+        "bf_isabella" => 22,
+        "bf_lily" => 23,
+        "am_michael" => 16,
+        "af_heart" => 3,
+        _ => 26, // Default: bm_george (Refined British Butler)
+    }
+}
+
+/// Trailing-turn spoken-style hint appended ONLY to the active user message when Voice Link is live.
+/// Never touches `messages[0]` (the static system prompt) so GPU KV prefix cache hits stay at ~93%!
+pub fn voice_persona_hint(persona: &str) -> &'static str {
+    match persona.trim().to_ascii_lowercase().as_str() {
+        "tactician" => {
+            "[VOICE LINK · Respond as DARWIN, a sharp, composed British mission tactician. Keep your spoken reply to 1-3 crisp natural sentences with zero markdown syntax, bullet symbols, raw UUIDs, or URLs. Still call tools whenever an action is requested.]"
+        }
+        "baritone" => {
+            "[VOICE LINK · Respond as DARWIN, a calm, resonant, authoritative British command intelligence. Keep replies to 1-3 clear spoken sentences, no markdown formatting or raw IDs. Still call tools directly for app commands.]"
+        }
+        "concise" => {
+            "[VOICE LINK · Reply in 1-2 ultra-brief, natural spoken sentences with zero markdown symbols or raw IDs. Still call tools directly for app commands.]"
+        }
+        _ => {
+            // Default: "butler" — composed, dry-witted British AI aide persona
+            "[VOICE LINK · Respond as DARWIN, a composed, dry-witted British AI butler & tactical aide. Address the user politely (e.g., 'sir' when natural, never overdone). Keep replies to 1-3 crisp, natural spoken sentences — no markdown asterisks, headers, tables, raw UUIDs, or URLs. Still invoke tools immediately whenever an app action is requested.]"
+        }
+    }
+}
+
+/// Clean LLM Markdown/thinking/code output into smooth, natural spoken English for Kokoro TTS.
+pub fn clean_text_for_speech(raw: &str) -> String {
+    static RE_THINK: OnceLock<Regex> = OnceLock::new();
+    static RE_UNCLOSED_THINK: OnceLock<Regex> = OnceLock::new();
+    static RE_CODE_BLOCK: OnceLock<Regex> = OnceLock::new();
+    static RE_MD_LINK: OnceLock<Regex> = OnceLock::new();
+    static RE_URL: OnceLock<Regex> = OnceLock::new();
+    static RE_UUID: OnceLock<Regex> = OnceLock::new();
+    static RE_TOOL_XML: OnceLock<Regex> = OnceLock::new();
+    static RE_MD_INLINE: OnceLock<Regex> = OnceLock::new();
+    static RE_MD_DECOR: OnceLock<Regex> = OnceLock::new();
+    static RE_WS: OnceLock<Regex> = OnceLock::new();
+
+    let mut s = raw.to_string();
+    // Strip closed and unclosed <think> blocks completely
+    let re_think = RE_THINK.get_or_init(|| Regex::new(r"(?is)<think>.*?</think>").unwrap());
+    s = re_think.replace_all(&s, " ").into_owned();
+    let re_unclosed = RE_UNCLOSED_THINK.get_or_init(|| Regex::new(r"(?is)<think>.*$").unwrap());
+    s = re_unclosed.replace_all(&s, " ").into_owned();
+
+    // Strip stray tool-call XML tags
+    let re_xml = RE_TOOL_XML.get_or_init(|| {
+        Regex::new(r"(?is)</?(tool_call|function|parameter|antml:[^>]+)>").unwrap()
+    });
+    s = re_xml.replace_all(&s, " ").into_owned();
+
+    // Replace fenced code blocks with a brief natural spoken cue
+    let re_code = RE_CODE_BLOCK.get_or_init(|| Regex::new(r"(?s)```.*?```").unwrap());
+    s = re_code
+        .replace_all(&s, " I have placed the code snippet in chat. ")
+        .into_owned();
+
+    // Markdown links `[label](url)` -> `label`
+    let re_link = RE_MD_LINK.get_or_init(|| Regex::new(r"\[([^\]]+)\]\([^)]+\)").unwrap());
+    s = re_link.replace_all(&s, "$1").into_owned();
+
+    // Remove bare URLs and UUIDs
+    let re_url = RE_URL.get_or_init(|| Regex::new(r"https?://\S+").unwrap());
+    s = re_url.replace_all(&s, "").into_owned();
+    let re_uuid = RE_UUID.get_or_init(|| {
+        Regex::new(r"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b")
+            .unwrap()
+    });
+    s = re_uuid.replace_all(&s, "").into_owned();
+
+    // Remove inline emphasis/code punctuation without inserting stray spaces before commas/periods
+    let re_inline = RE_MD_INLINE.get_or_init(|| Regex::new(r"[*_`~]+").unwrap());
+    s = re_inline.replace_all(&s, "").into_owned();
+
+    // Remove markdown headings, list bullets, blockquotes, and table pipes
+    let re_decor = RE_MD_DECOR.get_or_init(|| {
+        Regex::new(r"(?m)(^\s*#{1,6}\s+|^\s*[-•]\s+|[|>]+)").unwrap()
+    });
+    s = re_decor.replace_all(&s, " ").into_owned();
+
+    // Collapse whitespace & trim
+    let re_ws = RE_WS.get_or_init(|| Regex::new(r"\s+").unwrap());
+    let collapsed = re_ws.replace_all(&s, " ").trim().to_string();
+
+    // Don't speak punctuation-only fragments
+    if collapsed.chars().any(|c| c.is_alphanumeric()) {
+        collapsed
+    } else {
+        String::new()
+    }
+}
+
+/// Real-time streaming sentence/clause chunker for <750ms first-spoken-word pipelining.
+/// Skips `<think>...</think>` blocks and slices natural spoken clauses as LLM tokens arrive.
+#[derive(Default)]
+pub struct StreamingSentenceChunker {
+    buf: String,
+    in_think: bool,
+    in_code_block: bool,
+    emitted_count: usize,
+}
+
+impl StreamingSentenceChunker {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn push_delta(&mut self, delta: &str) -> Vec<String> {
+        self.buf.push_str(delta);
+        self.drain_ready(false)
+    }
+
+    pub fn flush(&mut self) -> Vec<String> {
+        self.drain_ready(true)
+    }
+
+    fn drain_ready(&mut self, final_flush: bool) -> Vec<String> {
+        let mut out = Vec::new();
+
+        loop {
+            if self.in_think {
+                if let Some(end_idx) = self.buf.find("</think>") {
+                    self.buf.drain(..end_idx + "</think>".len());
+                    self.in_think = false;
+                    continue;
+                } else {
+                    if final_flush {
+                        self.buf.clear();
+                    }
+                    break;
+                }
+            }
+
+            if let Some(start_idx) = self.buf.find("<think>") {
+                let before = self.buf[..start_idx].to_string();
+                self.buf.drain(..start_idx + "<think>".len());
+                self.in_think = true;
+                let cleaned = clean_text_for_speech(&before);
+                if !cleaned.is_empty() {
+                    self.emitted_count += 1;
+                    out.push(cleaned);
+                }
+                continue;
+            }
+
+            // Guard against partial `<think` tag split across chunks
+            if !final_flush && self.buf.ends_with('<') {
+                break;
+            }
+
+            // Handle fenced code blocks gracefully
+            if self.in_code_block {
+                if let Some(end_idx) = self.buf.find("```") {
+                    self.buf.drain(..end_idx + 3);
+                    self.in_code_block = false;
+                    self.emitted_count += 1;
+                    out.push("I've placed the code snippet in chat.".to_string());
+                    continue;
+                } else {
+                    if final_flush {
+                        self.buf.clear();
+                    }
+                    break;
+                }
+            }
+            if let Some(code_idx) = self.buf.find("```") {
+                let before = self.buf[..code_idx].to_string();
+                self.buf.drain(..code_idx + 3);
+                self.in_code_block = true;
+                let cleaned = clean_text_for_speech(&before);
+                if !cleaned.is_empty() {
+                    self.emitted_count += 1;
+                    out.push(cleaned);
+                }
+                continue;
+            }
+
+            // Find earliest natural speech boundary
+            let split_at = find_speech_boundary(&self.buf, self.emitted_count == 0);
+            if let Some(idx) = split_at {
+                let chunk = self.buf[..idx].to_string();
+                self.buf.drain(..idx);
+                let cleaned = clean_text_for_speech(&chunk);
+                if !cleaned.is_empty() {
+                    self.emitted_count += 1;
+                    out.push(cleaned);
+                }
+                continue;
+            }
+
+            if final_flush {
+                let rest = std::mem::take(&mut self.buf);
+                let cleaned = clean_text_for_speech(&rest);
+                if !cleaned.is_empty() {
+                    self.emitted_count += 1;
+                    out.push(cleaned);
+                }
+            }
+            break;
+        }
+
+        out
+    }
+}
+
+fn find_speech_boundary(s: &str, is_first_clause: bool) -> Option<usize> {
+    let bytes = s.as_bytes();
+    let len = bytes.len();
+    // Keep first clause brisk (~28+ chars at strong punctuation, or ~48+ chars at comma/semicolon)
+    // so DARWIN starts speaking in <750ms while preserving natural phrasing!
+    let min_strong = if is_first_clause { 14 } else { 22 };
+    let min_soft = if is_first_clause { 44 } else { 78 };
+
+    for (i, ch) in s.char_indices() {
+        let next_i = i + ch.len_utf8();
+        let followed_by_ws = next_i < len && s[next_i..].starts_with(char::is_whitespace);
+
+        if (ch == '.' || ch == '!' || ch == '?') && followed_by_ws && i >= min_strong {
+            // Avoid splitting common abbreviations like "Dr.", "Mr.", "e.g.", "v1.5"
+            let before = &s[..i];
+            if ch == '.'
+                && (before.ends_with("Mr")
+                    || before.ends_with("Ms")
+                    || before.ends_with("Dr")
+                    || before.ends_with("St")
+                    || before.ends_with("e.g")
+                    || before.ends_with("i.e")
+                    || before.chars().last().map(|c| c.is_ascii_digit()).unwrap_or(false))
+            {
+                continue;
+            }
+            return Some(next_i);
+        }
+
+        if ch == '\n' && i >= min_strong {
+            return Some(next_i);
+        }
+
+        if (ch == ';' || ch == ':' || ch == ',' || ch == '—') && followed_by_ws && i >= min_soft {
+            return Some(next_i);
+        }
+    }
+
+    // Hard safety cap so very long run-on sentences still stream promptly
+    if len >= 180 {
+        if let Some(sp) = s[..180].rfind(' ') {
+            if sp > 60 {
+                return Some(sp + 1);
+            }
+        }
+    }
+
+    None
+}
+
+/// Convert any English wake phrase (e.g. `"Hey Darwin"`, `"Darwin"`) into valid Gigaspeech 3.3M
+/// BPE keyword-spotter tokens by greedy longest-match against `tokens.txt`!
+pub fn build_gigaspeech_keywords_spec(tokens_txt: &str, wake_phrase: &str) -> String {
+    let mut vocab: HashSet<String> = HashSet::new();
+    for line in tokens_txt.lines() {
+        if let Some(tok) = line.split_whitespace().next() {
+            vocab.insert(tok.to_string());
+        }
+    }
+
+    let encode_phrase = |phrase: &str| -> Option<String> {
+        let mut out_tokens: Vec<String> = Vec::new();
+        for raw_word in phrase.split_whitespace() {
+            let clean: String = raw_word
+                .chars()
+                .filter(|c| c.is_ascii_alphabetic())
+                .map(|c| c.to_ascii_uppercase())
+                .collect();
+            if clean.is_empty() {
+                continue;
+            }
+            // SentencePiece word-start marker `▁` (U+2581)
+            let marked = format!("\u{2581}{clean}");
+            let chars: Vec<char> = marked.chars().collect();
+            let mut pos = 0usize;
+            while pos < chars.len() {
+                let mut matched: Option<(usize, String)> = None;
+                for end in (pos + 1..=chars.len()).rev() {
+                    let cand: String = chars[pos..end].iter().collect();
+                    if vocab.contains(&cand) {
+                        matched = Some((end, cand));
+                        break;
+                    }
+                }
+                if let Some((next_pos, tok)) = matched {
+                    out_tokens.push(tok);
+                    pos = next_pos;
+                } else {
+                    // Skip leading `▁` if no `▁X` token exists and match plain character
+                    pos += 1;
+                }
+            }
+        }
+        if out_tokens.is_empty() {
+            None
+        } else {
+            Some(out_tokens.join(" "))
+        }
+    };
+
+    let mut lines: Vec<String> = Vec::new();
+    let trimmed = wake_phrase.trim();
+    if let Some(primary) = encode_phrase(if trimmed.is_empty() { "Hey Darwin" } else { trimmed }) {
+        lines.push(format!("{primary} @hey-darwin"));
+    }
+    // Also register "HI DARWIN" and "OKAY DARWIN" if default Hey Darwin is active for natural pickup
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("hey darwin") {
+        if let Some(hi) = encode_phrase("Hi Darwin") {
+            lines.push(format!("{hi} @hi-darwin"));
+        }
+        if let Some(solo) = encode_phrase("Darwin") {
+            // Higher score threshold for single-word "Darwin" to avoid accidental triggers
+            lines.push(format!("{solo} :1.5 #0.35 @darwin"));
+        }
+    }
+    lines.join("\n")
+}
+
+/// Filter common Whisper hallucination strings produced on pure room noise/silence.
+pub fn is_whisper_noise_hallucination(text: &str) -> bool {
+    let t = text.trim();
+    if t.len() < 2 {
+        return true;
+    }
+    let lower = t.to_ascii_lowercase();
+    if lower.starts_with('[') && lower.ends_with(']') {
+        return true;
+    }
+    if lower.starts_with('(') && lower.ends_with(')') {
+        return true;
+    }
+    matches!(
+        lower.trim_matches(|c: char| !c.is_alphanumeric() && !c.is_whitespace()),
+        "" | "you"
+            | "thank you"
+            | "thanks for watching"
+            | "thank you for watching"
+            | "blank audio"
+            | "silence"
+            | "music"
+            | "applause"
+            | "beep"
+            | "mbc"
+            | "subtitles by"
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn speech_sanitizer_strips_think_markdown_urls_and_uuids() {
+        let raw = "<think>internal chain of thought</think>\n## Status\n- **Done**, sir! Check [Board](https://example.com) id `123e4567-e89b-12d3-a456-426614174000`.";
+        let cleaned = clean_text_for_speech(raw);
+        assert!(!cleaned.contains("internal chain"));
+        assert!(!cleaned.contains("**"));
+        assert!(!cleaned.contains("https://"));
+        assert!(!cleaned.contains("123e4567"));
+        assert!(cleaned.contains("Done, sir!"));
+        assert!(cleaned.contains("Board"));
+    }
+
+    #[test]
+    fn streaming_chunker_skips_think_and_emits_first_clause_early() {
+        let mut chunker = StreamingSentenceChunker::new();
+        assert!(chunker.push_delta("<think>planning").is_empty());
+        assert!(chunker.push_delta(" step 1</think>Good evening, sir. ").len() == 1);
+        let second = chunker.push_delta("All three tasks are scheduled for tomorrow. ");
+        assert_eq!(second, vec!["All three tasks are scheduled for tomorrow."]);
+        let rest = chunker.push_delta("Anything else?");
+        assert!(rest.is_empty());
+        assert_eq!(chunker.flush(), vec!["Anything else?"]);
+    }
+
+    #[test]
+    fn gigaspeech_bpe_tokenizer_encodes_hey_darwin_validly() {
+        let sample_vocab = "\u{2581}HE 49\nY 17\n\u{2581}DA 220\nR 24\nW 56\nIN 46\n\u{2581}HI 397\n";
+        let spec = build_gigaspeech_keywords_spec(sample_vocab, "Hey Darwin");
+        assert!(spec.contains("\u{2581}HE Y \u{2581}DA R W IN @hey-darwin"));
+        assert!(spec.contains("\u{2581}HI \u{2581}DA R W IN @hi-darwin"));
+    }
+
+    #[test]
+    fn voice_persona_hint_stays_concise_and_british_for_butler() {
+        let hint = voice_persona_hint("butler");
+        assert!(hint.contains("British"));
+        assert!(hint.contains("VOICE LINK"));
+        assert_eq!(kokoro_speaker_id("bm_george"), 26);
+        assert_eq!(kokoro_speaker_id("bm_daniel"), 24);
+        assert_eq!(kokoro_speaker_id("bm_lewis"), 27);
+    }
+}

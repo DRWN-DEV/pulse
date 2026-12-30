@@ -192,6 +192,11 @@ const MANUAL_SECTIONS: ManualSection[] = [
         body: "You can also manage Storyboards, Social Accounts, Schedules, and Automations directly:",
         example: "Delete my current storyboard and create a 5-scene 9:16 TikTok launch storyboard with flow arrows",
       },
+      {
+        heading: "DARWIN Live Voice Link (100% CPU-Only · 0 MB GPU VRAM)",
+        body: "Click Voice in DARWIN's top bar, press Ctrl+Shift+V anywhere on Windows, or say \"Hey Darwin\" in Standby mode to hold a real-time full-duplex back-and-forth conversation with DARWIN's British butler neural voice (Kokoro-82M int8 + Silero VAD + warm CPU Whisper). Because all audio runs on CPU, your GPU keeps 100% of its VRAM and tok/s speed. Supports <20ms barge-in interruption, 12s auto-follow-up listening, Quick Dictation mic in Text Command mode, and customizable voice/persona controls in Settings → AI & Cloud APIs.",
+        shortcut: "Ctrl + Shift + V",
+      },
     ],
   },
   {

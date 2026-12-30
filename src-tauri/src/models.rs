@@ -479,6 +479,8 @@ pub struct AiChatRequest {
     pub provider_override: Option<String>,
     #[serde(default)]
     pub model_override: Option<String>,
+    #[serde(default)]
+    pub voice_mode: Option<bool>,
 }
 
 // ============================================================
@@ -1682,4 +1684,94 @@ pub struct DarwinAskResponse {
     pub cited_nodes: Vec<DarwinNode>,
     pub suggested_synthesis_title: String,
     pub timestamp: String,
+}
+
+// ============================================================
+// DARWIN LIVE VOICE LINK (100% CPU-ONLY, 0 MB GPU VRAM)
+// ============================================================
+
+fn default_voice_id() -> String {
+    "bm_george".to_string()
+}
+fn default_voice_persona() -> String {
+    "butler".to_string()
+}
+fn default_voice_speed() -> f32 {
+    1.04
+}
+fn default_voice_true() -> bool {
+    true
+}
+fn default_wake_phrase() -> String {
+    "Hey Darwin".to_string()
+}
+fn default_follow_up_secs() -> u32 {
+    12
+}
+fn default_voice_hotkey() -> String {
+    "Ctrl+Shift+V".to_string()
+}
+fn default_voice_volume() -> f32 {
+    0.95
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VoiceConfig {
+    #[serde(default = "default_voice_id")]
+    pub voice_id: String,
+    #[serde(default = "default_voice_persona")]
+    pub persona: String,
+    #[serde(default = "default_voice_speed")]
+    pub speed: f32,
+    #[serde(default = "default_voice_true")]
+    pub holo_dsp: bool,
+    #[serde(default = "default_voice_true")]
+    pub wake_word_enabled: bool,
+    #[serde(default = "default_wake_phrase")]
+    pub wake_phrase: String,
+    #[serde(default = "default_voice_true")]
+    pub barge_in_enabled: bool,
+    #[serde(default = "default_follow_up_secs")]
+    pub follow_up_window_secs: u32,
+    #[serde(default = "default_voice_true")]
+    pub auto_speak_replies: bool,
+    #[serde(default = "default_voice_hotkey")]
+    pub global_voice_hotkey: String,
+    #[serde(default = "default_voice_volume")]
+    pub volume: f32,
+}
+
+impl Default for VoiceConfig {
+    fn default() -> Self {
+        Self {
+            voice_id: default_voice_id(),
+            persona: default_voice_persona(),
+            speed: default_voice_speed(),
+            holo_dsp: true,
+            wake_word_enabled: true,
+            wake_phrase: default_wake_phrase(),
+            barge_in_enabled: true,
+            follow_up_window_secs: default_follow_up_secs(),
+            auto_speak_replies: true,
+            global_voice_hotkey: default_voice_hotkey(),
+            volume: default_voice_volume(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VoiceStatus {
+    pub pack_installed: bool,
+    pub whisper_installed: bool,
+    pub downloading: bool,
+    pub download_stage: Option<String>,
+    pub download_percent: f32,
+    /// "off" | "wake_standby" | "live" | "dictation"
+    pub mode: String,
+    /// "idle" | "standby" | "listening" | "transcribing" | "thinking" | "speaking"
+    pub state: String,
+    pub muted: bool,
+    pub speaking: bool,
+    pub last_error: Option<String>,
+    pub config: VoiceConfig,
 }

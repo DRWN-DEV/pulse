@@ -3,6 +3,19 @@
 All notable changes to **Pulse** will be documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.6.0] - 2026-12-30
+
+### Added — DARWIN Live Voice Link (100% CPU-Only · 0 MB GPU VRAM)
+- **Full-Duplex Real-Time Conversational Voice Engine (`src-tauri/src/voice/`):**
+  - Engineered a zero-VRAM, 100% CPU voice pipeline (`sherpa-onnx` v1.13.8 C-API FFI via `libloading`, native WASAPI microphone capture via `cpal`, low-latency audio playback via `rodio`, and warm CPU `whisper-server.exe` on `127.0.0.1:41941`) so GPU LLMs retain **100% of their VRAM and 73–93 tok/s speed**.
+  - **Refined British Neural Voice & Persona (`Kokoro-82M FP32 AVX2` · 24 kHz):** Defaults to `bm_george` (Classic Refined British Butler, `RTF ~0.48x` / `~670 ms` first spoken clause on CPU) with selectable `bm_daniel` (Crisp Tactician), `bm_lewis` (Deep Baritone), `bm_fable` (Warm Narrator), `bf_emma`, and `bf_alice`, plus 4 spoken character personas (`butler`, `tactician`, `baritone`, `concise`) and optional pure-Rust **Holo-Comm Vocal Polish DSP** + synthesized wake/ack/close chimes.
+  - **Sentence-Level Streaming TTS & `<20 ms` Barge-In:** Feeds live LLM token deltas directly into `StreamingSentenceChunker` so DARWIN begins speaking its first clause while the GPU is still generating the rest of the reply. Speaking over DARWIN cuts audio playback and cancels the active GPU token stream immediately; after each reply DARWIN opens a configurable 12-second **auto-follow-up listening window** before relaxing into ultra-low-CPU **`"Hey Darwin"` wake-word standby** (Gigaspeech 3.3M BPE keyword spotter + Silero VAD).
+  - **0% GPU KV-Cache Invalidation:** Injects voice persona style strictly onto the trailing user turn inside `build_kv_cached_local_messages` so `messages[0]` and `core_tools` remain 100% byte-identical between typing and speaking.
+  - **OS-Wide `Ctrl+Shift+V` Hotkey & Cross-Chamber Voice HUD (`src/App.tsx`, `src-tauri/src/system/mod.rs`):** Summon or toggle Live Voice Link from anywhere on Windows and converse hands-free even while working in Plan, Studio, Social, or Browser.
+- **Audio-Reactive 60fps 3D DARWIN Heart Core & Unified Stage UI (`ConstellationCanvas.tsx`, `DarwinBrainView.tsx`, `SettingsModal.tsx`, `PulseManual.tsx`):**
+  - Added zero-React-rerender audio-reactive resonance rings and corona modulation on DARWIN's 3D beating heart core, a 1-click **`Voice`** header button (with 1-click Voice Pack installer), floating holographic Voice HUD pill (`Interrupt`, `Mute`, `Standby / Listen`, `0 MB VRAM` badge), **Quick Dictation** mic button in Text Command mode, and a complete **DARWIN Live Voice Link & Persona** configuration section in **Settings → AI & Cloud APIs** with **`Test Voice`** preview.
+- **Unit & Live Engine Verification:** Added 7 new Rust tests covering speech sanitization, streaming clause chunking, Gigaspeech BPE wake-phrase encoding, WAV encoding, resampling, voice KV-cache invariance, and a live `sherpa-onnx` Kokoro + Silero VAD + KWS smoke test (**63/63 Rust tests passing**).
+
 ## [1.5.2] - 2026-12-30
 
 ### Performance — DARWIN Hyper-Prefill & Zero-Spill Speed Engine

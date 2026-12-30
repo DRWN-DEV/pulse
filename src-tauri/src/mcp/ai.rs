@@ -234,12 +234,23 @@ pub async fn run_ai_command_streaming(
     db: &Database,
     mcp: &McpManager,
     llm: &LocalLlmManager,
+    voice: Option<&crate::voice::VoiceManager>,
     req: AiChatRequest,
 ) -> Result<AiChatMessage, String> {
     let request_id = req
         .request_id
         .clone()
         .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+    let voice_active = req.voice_mode.unwrap_or(false)
+        || voice.map(|v| v.is_live_mode()).unwrap_or(false);
+    let voice_hint: Option<&'static str> = if voice_active {
+        let persona = voice
+            .map(|v| v.get_config(db).persona)
+            .unwrap_or_else(|| "butler".to_string());
+        Some(crate::voice::text::voice_persona_hint(&persona))
+    } else {
+        None
+    };
     let last_user_text = req
         .messages
         .iter()
@@ -249,6 +260,13 @@ pub async fn run_ai_command_streaming(
         .unwrap_or_default();
 
     if let Some(local_reply) = try_offline_command(db, &last_user_text) {
+        if voice_active {
+            if let Some(v) = voice {
+                if let Some(gid) = v.begin_reply_stream(&app, db) {
+                    v.finish_reply_stream(db, gid, Some(&local_reply.content));
+                }
+            }
+        }
         let _ = app.emit(
             "pulse://llm-stream-done",
             json!({
@@ -303,6 +321,11 @@ pub async fn run_ai_command_streaming(
                 Some(raw)
             };
             let fast_mode = req.fast_mode.unwrap_or(llm_cfg.fast_mode);
+            let tts_gen_id = if voice_active {
+                voice.and_then(|v| v.begin_reply_stream(&app, db))
+            } else {
+                None
+            };
             let msg = run_local_compat_loop(
                 Some(&app),
                 db,
@@ -318,6 +341,9 @@ pub async fn run_ai_command_streaming(
                 llm_cfg.max_tokens,
                 fast_mode,
                 Some(&request_id),
+                voice,
+                tts_gen_id,
+                voice_hint,
             )
             .await?;
             return Ok(msg);
@@ -346,8 +372,11 @@ pub async fn run_ai_command_streaming(
              - Execute user requests directly and completely using the exact tools (tasks, bulk clear/complete/move via `pulse_bulk_tasks`, schedules via `pulse_create_schedule`, storyboards create/edit/delete/connect/run via `pulse_delete_storyboard` etc., multi-account socials via `pulse_manage_social_account`, Pulse Browser & Autonomous Trends Radar via `pulse_run_trend_sweep`/`pulse_list_trends`/`pulse_scrape_url`, DARWIN Evolving Constellation Brain via `pulse_darwin_absorb`/`pulse_darwin_query`/`pulse_darwin_evolve`, captions, notes, goals, focus timer/shield, clipboard, presets, automations, UI navigation via `drive_ui`, and connected MCP tools).\n\
              - For requests to post on TikTok/Instagram/X/YouTube: immediately open that Social Space in Split-View via `pulse_switch_workspace` / `drive_ui`, stage or create the Caption Vault draft via `pulse_create_content_draft`, and tell the user it is ready for 1-click publish.\n\
              - NEVER narrate intentions without calling the tool. NEVER fabricate results — execute the tool first, then confirm clearly in concise Markdown.\n\
-             - Copy exact `YYYY-MM-DD` dates from Calendar Reference and format times as 24-hour `HH:MM`.{live_ctx}",
-            chrono::Local::now().format("%Y-%m-%d (%A)")
+             - Copy exact `YYYY-MM-DD` dates from Calendar Reference and format times as 24-hour `HH:MM`.{}{live_ctx}",
+            chrono::Local::now().format("%Y-%m-%d (%A)"),
+            voice_hint
+                .map(|h| format!("\n- {h}"))
+                .unwrap_or_default()
         );
         let model = req
             .model_override
@@ -376,6 +405,11 @@ pub async fn run_ai_command_streaming(
                 "max_rounds": 10
             }),
         );
+        let cloud_tts_gen = if voice_active {
+            voice.and_then(|v| v.begin_reply_stream(&app, db))
+        } else {
+            None
+        };
         let msg = dispatch_provider_turn(
             Some(&app),
             Some(&request_id),
@@ -394,6 +428,9 @@ pub async fn run_ai_command_streaming(
             None,
         )
         .await?;
+        if let (Some(v), Some(gid)) = (voice, cloud_tts_gen) {
+            v.finish_reply_stream(db, gid, Some(&msg.content));
+        }
         let elapsed_ms = started.elapsed().as_millis() as u64;
         let _ = app.emit(
             "pulse://llm-engine-phase",
@@ -479,6 +516,7 @@ async fn collect_dispatch_tools(mcp: &McpManager, enable_mcp_tools: bool) -> Vec
 fn build_kv_cached_local_messages(
     static_system_prompt: &str,
     live_dynamic_context: Option<&str>,
+    voice_hint: Option<&str>,
     history: &[AiChatMessage],
     max_dynamic_chars: usize,
 ) -> Vec<Value> {
@@ -520,11 +558,19 @@ fn build_kv_cached_local_messages(
                     }
                 }
             } else if Some(idx) == last_user_pos {
+                let mut prefix = String::new();
                 if let Some(dyn_ctx) = live_dynamic_context.filter(|s| !s.trim().is_empty()) {
                     let trimmed: String = dyn_ctx.chars().take(max_dynamic_chars).collect();
-                    content = format!(
-                        "[LIVE PULSE SNAPSHOT — use exact IDs/dates below]\n{trimmed}\n\n[USER REQUEST]\n{content}"
-                    );
+                    prefix.push_str(&format!(
+                        "[LIVE PULSE SNAPSHOT — use exact IDs/dates below]\n{trimmed}\n\n"
+                    ));
+                }
+                if let Some(vh) = voice_hint.filter(|s| !s.trim().is_empty()) {
+                    prefix.push_str(vh);
+                    prefix.push('\n');
+                }
+                if !prefix.is_empty() {
+                    content = format!("{prefix}[USER REQUEST]\n{content}");
                 }
             }
             messages.push(json!({ "role": m.role, "content": content }));
@@ -549,6 +595,9 @@ async fn run_local_compat_loop(
     max_tokens: u32,
     fast_mode: bool,
     request_id: Option<&str>,
+    voice: Option<&crate::voice::VoiceManager>,
+    mut tts_gen_id: Option<u64>,
+    voice_hint: Option<&str>,
 ) -> Result<AiChatMessage, String> {
     let client = reqwest::Client::builder()
         .connect_timeout(std::time::Duration::from_secs(10))
@@ -562,6 +611,7 @@ async fn run_local_compat_loop(
     let mut messages = build_kv_cached_local_messages(
         system_prompt,
         live_dynamic_context,
+        voice_hint,
         history,
         max_dyn_chars,
     );
@@ -1305,6 +1355,11 @@ async fn run_local_compat_loop(
                                     "ttft_ms": first_token_ms.unwrap_or(0)
                                 }),
                             );
+                            if !content_delta.is_empty() && tool_acc.is_empty() {
+                                if let (Some(v), Some(gid)) = (voice, tts_gen_id) {
+                                    v.push_llm_delta(db, gid, content_delta);
+                                }
+                            }
                         }
 
                         if let Some(tcs) = delta.get("tool_calls").and_then(|x| x.as_array()) {
@@ -1348,6 +1403,9 @@ async fn run_local_compat_loop(
                             "pulse://llm-stream-reset",
                             json!({ "request_id": req_id_str }),
                         );
+                        if let (Some(v), Some(gid)) = (voice, tts_gen_id) {
+                            tts_gen_id = v.reset_reply_stream(gid);
+                        }
                         enforce_context_budget(
                             &mut messages,
                             (ctx_size / 2).max(1600),
@@ -1417,6 +1475,9 @@ async fn run_local_compat_loop(
                         "pulse://llm-stream-reset",
                         json!({ "request_id": req_id_str }),
                     );
+                    if let (Some(v), Some(gid)) = (voice, tts_gen_id) {
+                        tts_gen_id = v.reset_reply_stream(gid);
+                    }
                     messages.push(json!({
                         "role": "assistant",
                         "content": strip_stray_tool_call_tags(&acc_content)
@@ -1429,6 +1490,9 @@ async fn run_local_compat_loop(
                 }
 
                 if !tool_acc.is_empty() && !cancel.load(Ordering::SeqCst) {
+                    if let (Some(v), Some(gid)) = (voice, tts_gen_id) {
+                        tts_gen_id = v.reset_reply_stream(gid);
+                    }
                     // Validate every tool call's JSON BEFORE pushing into `messages` so we NEVER poison
                     // llama-server's Jinja template with malformed historical tool arguments!
                     let mut validated_calls: Vec<(String, String, Value, String)> = Vec::new();
@@ -1584,6 +1648,9 @@ async fn run_local_compat_loop(
                     };
                     let thought_snip: String = thought_src.chars().take(700).collect();
                     let _ = app_handle.emit("pulse://llm-stream-reset", json!({ "request_id": req_id_str }));
+                    if let (Some(v), Some(gid)) = (voice, tts_gen_id) {
+                        tts_gen_id = v.reset_reply_stream(gid);
+                    }
                     llm.set_inference_phase(
                         "streaming",
                         "Synthesizing final answer from reasoning...".to_string(),
@@ -1652,6 +1719,11 @@ async fn run_local_compat_loop(
                     tool_calls: if traces.is_empty() { None } else { Some(traces) },
                     timestamp: Utc::now().to_rfc3339(),
                 };
+                if !cancel.load(Ordering::SeqCst) {
+                    if let (Some(v), Some(gid)) = (voice, tts_gen_id) {
+                        v.finish_reply_stream(db, gid, Some(&msg.content));
+                    }
+                }
                 let _ = app_handle.emit(
                     "pulse://llm-stream-done",
                     json!({
@@ -1850,6 +1922,11 @@ async fn run_local_compat_loop(
             tool_calls: if traces.is_empty() { None } else { Some(traces) },
             timestamp: Utc::now().to_rfc3339(),
         };
+        if !cancel.load(Ordering::SeqCst) {
+            if let (Some(v), Some(gid)) = (voice, tts_gen_id) {
+                v.finish_reply_stream(db, gid, Some(&fallback_msg.content));
+            }
+        }
         if let Some(app_handle) = app {
             let elapsed_s = total_started.elapsed().as_secs_f64().max(0.05);
             let final_tps = ((total_gen_tokens as f64 / elapsed_s) * 10.0).round() / 10.0;
@@ -1968,6 +2045,9 @@ async fn dispatch_provider_turn(
                 llm_cfg.max_tokens,
                 fast_mode,
                 request_id,
+                None,
+                None,
+                None,
             )
             .await
         }
@@ -4373,6 +4453,7 @@ mod tests {
         let msgs = build_kv_cached_local_messages(
             "STATIC SYSTEM RULES",
             Some("LIVE WORLD MAP @ 03:12 VRAM 400MB"),
+            None,
             &hist,
             3000,
         );
@@ -4382,6 +4463,20 @@ mod tests {
         let last = msgs[3]["content"].as_str().unwrap();
         assert!(last.contains("LIVE WORLD MAP"));
         assert!(last.contains("second question"));
+
+        // Voice mode must NEVER mutate messages[0] so GPU KV prefix cache hits stay at ~93%
+        let voice_msgs = build_kv_cached_local_messages(
+            "STATIC SYSTEM RULES",
+            Some("LIVE WORLD MAP @ 03:12 VRAM 400MB"),
+            Some(crate::voice::text::voice_persona_hint("butler")),
+            &hist,
+            3000,
+        );
+        assert_eq!(voice_msgs[0]["content"], msgs[0]["content"]);
+        assert!(voice_msgs[3]["content"]
+            .as_str()
+            .unwrap()
+            .contains("VOICE LINK"));
     }
 
     #[test]

@@ -1528,3 +1528,57 @@ export interface DarwinAskResponse {
   suggested_synthesis_title: string;
   timestamp: string;
 }
+
+// ============================================================
+// DARWIN LIVE VOICE LINK (100% CPU-ONLY, 0 MB GPU VRAM)
+// ============================================================
+
+export type VoiceMode = "off" | "wake_standby" | "live" | "dictation";
+export type VoiceEngineState =
+  | "idle"
+  | "standby"
+  | "listening"
+  | "transcribing"
+  | "thinking"
+  | "speaking";
+export type VoicePersona = "butler" | "tactician" | "baritone" | "concise";
+
+export interface VoiceConfig {
+  voice_id: string;
+  persona: VoicePersona | string;
+  speed: number;
+  holo_dsp: boolean;
+  wake_word_enabled: boolean;
+  wake_phrase: string;
+  barge_in_enabled: boolean;
+  follow_up_window_secs: number;
+  auto_speak_replies: boolean;
+  global_voice_hotkey: string;
+  volume: number;
+}
+
+export interface VoiceStatus {
+  pack_installed: boolean;
+  whisper_installed: boolean;
+  downloading: boolean;
+  download_stage: string | null;
+  download_percent: number;
+  mode: VoiceMode | string;
+  state: VoiceEngineState | string;
+  muted: boolean;
+  speaking: boolean;
+  last_error: string | null;
+  config: VoiceConfig;
+}
+
+export interface VoiceAmplitudeEvent {
+  source: "mic" | "tts" | string;
+  level: number;
+  state: VoiceEngineState | string;
+}
+
+export interface VoiceTranscriptEvent {
+  text: string;
+  mode: VoiceMode | string;
+  auto_send: boolean;
+}

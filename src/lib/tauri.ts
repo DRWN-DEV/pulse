@@ -84,6 +84,8 @@ import type {
   UpsertTrendSourceInput,
   VideoAnalysisResult,
   VideoEngineStatus,
+  VoiceConfig,
+  VoiceStatus,
   WorkspacePreset,
 } from "../types";
 
@@ -492,6 +494,7 @@ export const api = {
       requestId?: string;
       providerOverride?: string;
       modelOverride?: string;
+      voiceMode?: boolean;
     }
   ) =>
     invoke<AiChatMessage>("ai_chat_stream", {
@@ -502,6 +505,7 @@ export const api = {
         request_id: opts?.requestId ?? null,
         provider_override: opts?.providerOverride ?? null,
         model_override: opts?.modelOverride ?? null,
+        voice_mode: opts?.voiceMode ?? null,
       },
     }),
   stopAiStream: () => invoke<void>("stop_ai_stream"),
@@ -764,6 +768,21 @@ export const api = {
     invoke<DarwinAskResponse>("darwin_ask", { request }),
   darwinUpdateSettings: (settings: DarwinSettings) =>
     invoke<DarwinSettings>("darwin_update_settings", { settings }),
+
+  // DARWIN Live Voice Link (100% CPU-Only, 0 MB VRAM)
+  voiceGetStatus: () => invoke<VoiceStatus>("voice_get_status"),
+  voiceUpdateConfig: (config: VoiceConfig) =>
+    invoke<VoiceStatus>("voice_update_config", { config }),
+  voiceInstallPack: () => invoke<VoiceStatus>("voice_install_pack"),
+  voiceSetMode: (mode: string) => invoke<VoiceStatus>("voice_set_mode", { mode }),
+  voiceSetMuted: (muted: boolean) => invoke<VoiceStatus>("voice_set_muted", { muted }),
+  voiceInterrupt: () => invoke<VoiceStatus>("voice_interrupt"),
+  voiceSpeakText: (text: string) => invoke<void>("voice_speak_text", { text }),
+  voicePreview: (voiceId?: string, speed?: number) =>
+    invoke<void>("voice_preview", {
+      voiceId: voiceId ?? null,
+      speed: speed ?? null,
+    }),
 
   // Settings, Keychain, Telemetry, Window
   getSettings: () => invoke<AppSettings>("get_settings"),
