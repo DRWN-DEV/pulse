@@ -786,6 +786,22 @@ export const api = {
       voiceId: voiceId ?? null,
       speed: speed ?? null,
     }),
+  voiceListCustomVoices: () =>
+    invoke<import("../types").CustomVoiceProfile[]>("voice_list_custom_voices"),
+  voiceImportCustomVoice: (input: {
+    name: string;
+    filePath?: string | null;
+    audioBase64?: string | null;
+    sourceFilename?: string | null;
+  }) =>
+    invoke<VoiceStatus>("voice_import_custom_voice", {
+      name: input.name,
+      filePath: input.filePath ?? null,
+      audioBase64: input.audioBase64 ?? null,
+      sourceFilename: input.sourceFilename ?? null,
+    }),
+  voiceDeleteCustomVoice: (id: string) =>
+    invoke<VoiceStatus>("voice_delete_custom_voice", { id }),
 
   // Settings, Keychain, Telemetry, Window
   getSettings: () => invoke<AppSettings>("get_settings"),

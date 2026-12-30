@@ -1,6 +1,6 @@
 [package]
 name = "pulse"
-version = "1.6.1"
+version = "1.7.0"
 description = "Pulse — Ultra-Fast Rust Social & Productivity Command OS"
 authors = ["DRWN (DRWN-DEV)"]
 repository = "https://github.com/DRWN-DEV/pulse"
@@ -38,6 +38,10 @@ reqwest = { version = "0.13", features = ["json", "rustls", "stream", "multipart
 cpal = "0.15"
 rodio = { version = "0.19", default-features = false }
 libloading = "0.8"
+pocket-tts = "0.6.2"
+candle-core = "0.9"
+rayon = "1.11"
+base64 = "0.22"
 axum = "0.8"
 tower-http = { version = "0.6", features = ["cors"] }
 rmcp = { version = "3.17", default-features = false, features = [
@@ -65,9 +69,31 @@ windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Gd
 [features]
 custom-protocol = ["tauri/custom-protocol"]
 
+[profile.dev.package.gemm]
+opt-level = 3
+[profile.dev.package.gemm-f32]
+opt-level = 3
+[profile.dev.package.candle-core]
+opt-level = 3
+[profile.dev.package.candle-nn]
+opt-level = 3
+[profile.dev.package.pocket-tts]
+opt-level = 3
+
 [profile.release]
 panic = "unwind"
 codegen-units = 1
 lto = true
 opt-level = "s"
 strip = true
+
+[profile.release.package.gemm]
+opt-level = 3
+[profile.release.package.gemm-f32]
+opt-level = 3
+[profile.release.package.candle-core]
+opt-level = 3
+[profile.release.package.candle-nn]
+opt-level = 3
+[profile.release.package.pocket-tts]
+opt-level = 3

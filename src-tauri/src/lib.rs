@@ -477,6 +477,9 @@ pub fn run() {
             commands::voice_interrupt,
             commands::voice_speak_text,
             commands::voice_preview,
+            commands::voice_list_custom_voices,
+            commands::voice_import_custom_voice,
+            commands::voice_delete_custom_voice,
             // Floating Windows, Backups, Vault Secrets & System
             commands::toggle_quick_capture_bar,
             commands::hide_quick_capture_bar,

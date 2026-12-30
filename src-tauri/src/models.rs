@@ -1690,14 +1690,17 @@ pub struct DarwinAskResponse {
 // DARWIN LIVE VOICE LINK (100% CPU-ONLY, 0 MB GPU VRAM)
 // ============================================================
 
+fn default_tts_engine() -> String {
+    "pocket".to_string()
+}
 fn default_voice_id() -> String {
-    "bm_george".to_string()
+    "pocket_butler".to_string()
 }
 fn default_voice_persona() -> String {
     "butler".to_string()
 }
 fn default_voice_speed() -> f32 {
-    1.04
+    1.0
 }
 fn default_voice_true() -> bool {
     true
@@ -1716,7 +1719,19 @@ fn default_voice_volume() -> f32 {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CustomVoiceProfile {
+    pub id: String,
+    pub name: String,
+    pub source_filename: String,
+    pub duration_secs: f32,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VoiceConfig {
+    /// "pocket" (Kyutai Pocket TTS in pure Rust, default) | "kokoro" (Kokoro-82M ONNX CPU)
+    #[serde(default = "default_tts_engine")]
+    pub tts_engine: String,
     #[serde(default = "default_voice_id")]
     pub voice_id: String,
     #[serde(default = "default_voice_persona")]
@@ -1744,6 +1759,7 @@ pub struct VoiceConfig {
 impl Default for VoiceConfig {
     fn default() -> Self {
         Self {
+            tts_engine: default_tts_engine(),
             voice_id: default_voice_id(),
             persona: default_voice_persona(),
             speed: default_voice_speed(),
@@ -1762,6 +1778,8 @@ impl Default for VoiceConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VoiceStatus {
     pub pack_installed: bool,
+    pub pocket_installed: bool,
+    pub kokoro_installed: bool,
     pub whisper_installed: bool,
     pub downloading: bool,
     pub download_stage: Option<String>,
@@ -1774,4 +1792,5 @@ pub struct VoiceStatus {
     pub speaking: bool,
     pub last_error: Option<String>,
     pub config: VoiceConfig,
+    pub custom_voices: Vec<CustomVoiceProfile>,
 }

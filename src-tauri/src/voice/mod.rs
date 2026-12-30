@@ -1,14 +1,21 @@
 pub mod ffi;
+pub mod pocket;
 pub mod text;
 
 use crate::db::Database;
 use crate::llm::LocalLlmManager;
-use crate::models::{VoiceConfig, VoiceStatus};
+use crate::models::{CustomVoiceProfile, VoiceConfig, VoiceStatus};
 use crate::voice::ffi::{KokoroTtsEngine, SherpaRuntime, SileroVadEngine, WakeWordEngine};
+use crate::voice::pocket::{
+    HoloStudioDsp, PocketTtsEngine, BUILTIN_EMBEDDING_FILES, BUILTIN_VCTK_VOICE_FILES,
+    KYUTAI_VCTK_VOICES_BASE_URL, POCKET_EMBEDDINGS_BASE_URL, POCKET_TOKENIZER_URL,
+    POCKET_WEIGHTS_URL,
+};
 use crate::voice::text::{
     build_gigaspeech_keywords_spec, clean_text_for_speech, is_whisper_noise_hallucination,
     kokoro_speaker_id, StreamingSentenceChunker,
 };
+use base64::Engine as _;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use futures_util::StreamExt;
 use rodio::buffer::SamplesBuffer;
@@ -49,6 +56,7 @@ enum TtsJob {
     SpeakClause {
         gen_id: u64,
         text: String,
+        tts_engine: String,
         voice_id: String,
         speed: f32,
         holo_dsp: bool,
@@ -60,6 +68,9 @@ enum TtsJob {
     PlayChime {
         kind: ChimeKind,
         volume: f32,
+    },
+    InvalidateVoice {
+        voice_id: String,
     },
     Interrupt,
     Shutdown,
@@ -126,6 +137,7 @@ impl VoiceManager {
         let whisper_dir = data_dir.join("whisper");
         std::fs::create_dir_all(voice_dir.join("bin")).map_err(|e| e.to_string())?;
         std::fs::create_dir_all(voice_dir.join("models")).map_err(|e| e.to_string())?;
+        std::fs::create_dir_all(voice_dir.join("custom_voices")).map_err(|e| e.to_string())?;
         std::fs::create_dir_all(voice_dir.join("tmp")).map_err(|e| e.to_string())?;
         Ok(Self {
             voice_dir,
@@ -144,6 +156,14 @@ impl VoiceManager {
 
     pub fn models_dir(&self) -> PathBuf {
         self.voice_dir.join("models")
+    }
+
+    pub fn pocket_dir(&self) -> PathBuf {
+        self.models_dir().join("pocket-tts")
+    }
+
+    pub fn custom_voices_dir(&self) -> PathBuf {
+        self.voice_dir.join("custom_voices")
     }
 
     pub fn kokoro_dir(&self) -> PathBuf {
@@ -184,19 +204,38 @@ impl VoiceManager {
         self.whisper_dir.join("ggml-base.bin")
     }
 
+    pub fn is_pocket_installed(&self) -> bool {
+        let pdir = self.pocket_dir();
+        let weights = pdir.join("tts_b6369a24.safetensors");
+        let tok = pdir.join("tokenizer.model");
+        let weights_ok = weights.exists()
+            && std::fs::metadata(&weights)
+                .map(|m| m.len() > 200_000_000)
+                .unwrap_or(false);
+        let has_any_voice = BUILTIN_VCTK_VOICE_FILES
+            .iter()
+            .any(|(_, f)| pdir.join("voices").join(f).exists())
+            || BUILTIN_EMBEDDING_FILES
+                .iter()
+                .any(|(_, f)| pdir.join("embeddings").join(f).exists());
+        weights_ok && tok.exists() && has_any_voice
+    }
+
+    pub fn is_kokoro_installed(&self) -> bool {
+        let kdir = self.kokoro_dir();
+        (kdir.join("model.onnx").exists() || kdir.join("model.int8.onnx").exists())
+            && kdir.join("voices.bin").exists()
+    }
+
     pub fn is_pack_installed(&self) -> bool {
         #[cfg(windows)]
         let dll = self.bin_dir().join("sherpa-onnx-c-api.dll");
         #[cfg(not(windows))]
         let dll = self.bin_dir().join("libsherpa-onnx-c-api.so");
 
-        let kdir = self.kokoro_dir();
-        let has_kokoro = (kdir.join("model.onnx").exists() || kdir.join("model.int8.onnx").exists())
-            && kdir.join("voices.bin").exists();
-
         dll.exists()
             && self.silero_vad_path().exists()
-            && has_kokoro
+            && (self.is_pocket_installed() || self.is_kokoro_installed())
             && self.kws_dir().join("tokens.txt").exists()
     }
 
@@ -218,7 +257,13 @@ impl VoiceManager {
     }
 
     pub fn update_config(&self, db: &Database, cfg: VoiceConfig) -> Result<VoiceConfig, String> {
+        let tts_engine = if cfg.tts_engine.trim().eq_ignore_ascii_case("kokoro") {
+            "kokoro".to_string()
+        } else {
+            "pocket".to_string()
+        };
         let clean = VoiceConfig {
+            tts_engine,
             speed: cfg.speed.clamp(0.75, 1.40),
             volume: cfg.volume.clamp(0.1, 1.0),
             follow_up_window_secs: cfg.follow_up_window_secs.clamp(4, 30),
@@ -234,11 +279,252 @@ impl VoiceManager {
         Ok(clean)
     }
 
+    pub fn list_custom_voices(&self) -> Vec<CustomVoiceProfile> {
+        let manifest_path = self.custom_voices_dir().join("manifest.json");
+        let Ok(raw) = std::fs::read_to_string(&manifest_path) else {
+            return Vec::new();
+        };
+        let parsed: Vec<CustomVoiceProfile> = serde_json::from_str(&raw).unwrap_or_default();
+        parsed
+            .into_iter()
+            .filter(|v| self.custom_voices_dir().join(format!("{}.wav", v.id)).exists())
+            .collect()
+    }
+
+    fn save_custom_voices_manifest(&self, list: &[CustomVoiceProfile]) -> Result<(), String> {
+        std::fs::create_dir_all(self.custom_voices_dir()).map_err(|e| e.to_string())?;
+        let manifest_path = self.custom_voices_dir().join("manifest.json");
+        let json = serde_json::to_string_pretty(list).map_err(|e| e.to_string())?;
+        std::fs::write(&manifest_path, json).map_err(|e| e.to_string())
+    }
+
+    /// Import ANY user-selected `.wav` / `.mp3` / `.m4a` / `.ogg` / `.flac` audio clip as a zero-shot
+    /// Pocket TTS cloned voice! Automatically normalizes & trims to a clean 24 kHz mono WAV via FFmpeg.
+    pub fn import_custom_voice(
+        &self,
+        app: &AppHandle,
+        db: &Database,
+        name: &str,
+        file_path: Option<&str>,
+        audio_base64: Option<&str>,
+        source_filename: Option<&str>,
+    ) -> Result<VoiceStatus, String> {
+        let clean_name = name.trim();
+        let display_name = if clean_name.is_empty() {
+            "Custom Cloned Voice".to_string()
+        } else {
+            clean_name.chars().take(48).collect()
+        };
+
+        let slug_base: String = display_name
+            .to_ascii_lowercase()
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+            .collect::<String>()
+            .trim_matches('_')
+            .to_string();
+        let short_uid = &uuid::Uuid::new_v4().to_string()[..6];
+        let id = format!(
+            "{}_{}",
+            if slug_base.is_empty() {
+                "voice"
+            } else {
+                &slug_base[..slug_base.len().min(20)]
+            },
+            short_uid
+        );
+
+        let tmp_dir = self.voice_dir.join("tmp");
+        std::fs::create_dir_all(&tmp_dir).map_err(|e| e.to_string())?;
+        std::fs::create_dir_all(self.custom_voices_dir()).map_err(|e| e.to_string())?;
+
+        let orig_filename = source_filename
+            .filter(|s| !s.trim().is_empty())
+            .map(|s| s.trim().to_string())
+            .or_else(|| {
+                file_path.and_then(|p| {
+                    Path::new(p)
+                        .file_name()
+                        .map(|n| n.to_string_lossy().to_string())
+                })
+            })
+            .unwrap_or_else(|| "reference.wav".to_string());
+
+        let ext = Path::new(&orig_filename)
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("wav")
+            .to_ascii_lowercase();
+
+        let (input_path, cleanup_input) = if let Some(b64) = audio_base64 {
+            let trimmed = b64.trim();
+            let raw_b64 = trimmed
+                .split_once(";base64,")
+                .map(|(_, rest)| rest)
+                .unwrap_or(trimmed);
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(raw_b64)
+                .map_err(|e| format!("Invalid audio upload encoding: {e}"))?;
+            if bytes.len() < 1024 {
+                return Err("Audio file is too small (need at least 2 seconds of clean speech).".to_string());
+            }
+            if bytes.len() > 25 * 1024 * 1024 {
+                return Err("Audio file is larger than 25 MB. Use a clean 5-15 second speech clip.".to_string());
+            }
+            let tmp_in = tmp_dir.join(format!("import_{id}.{ext}"));
+            std::fs::write(&tmp_in, bytes).map_err(|e| e.to_string())?;
+            (tmp_in, true)
+        } else if let Some(fp) = file_path {
+            let p = PathBuf::from(fp);
+            if !p.exists() {
+                return Err(format!("Selected audio file not found: {}", p.display()));
+            }
+            (p, false)
+        } else {
+            return Err("No audio file provided for voice cloning.".to_string());
+        };
+
+        let dest_wav = self.custom_voices_dir().join(format!("{id}.wav"));
+
+        // Prefer bundled FFmpeg to normalize loudness, strip leading silence, convert to 24 kHz mono, and cap at 12s
+        let ffmpeg = crate::video::resolve_media_binary("ffmpeg");
+        let mut ffmpeg_ok = false;
+        let mut cmd = Command::new(&ffmpeg);
+        cmd.args([
+            "-y",
+            "-i",
+            &input_path.to_string_lossy(),
+            "-t",
+            "12",
+            "-ac",
+            "1",
+            "-ar",
+            "24000",
+            "-af",
+            "silenceremove=start_periods=1:start_silence=0.08:start_threshold=-45dB,loudnorm=I=-18:TP=-2:LRA=9",
+            "-c:a",
+            "pcm_s16le",
+            &dest_wav.to_string_lossy(),
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+        #[cfg(windows)]
+        cmd.creation_flags(CREATE_NO_WINDOW);
+
+        if let Ok(out) = cmd.output() {
+            if out.status.success() && dest_wav.exists() {
+                ffmpeg_ok = true;
+            }
+        }
+
+        if !ffmpeg_ok {
+            if ext == "wav" {
+                std::fs::copy(&input_path, &dest_wav)
+                    .map_err(|e| format!("Failed copying WAV file: {e}"))?;
+            } else {
+                if cleanup_input {
+                    let _ = std::fs::remove_file(&input_path);
+                }
+                return Err(
+                    "Could not convert non-WAV audio (FFmpeg unavailable). Please upload a standard `.wav` clip."
+                        .to_string(),
+                );
+            }
+        }
+
+        if cleanup_input {
+            let _ = std::fs::remove_file(&input_path);
+        }
+
+        // Validate WAV readability & duration using Pocket TTS's native WAV reader
+        let (tensor, sr) = pocket_tts::audio::read_wav(&dest_wav).map_err(|e| {
+            let _ = std::fs::remove_file(&dest_wav);
+            format!("Invalid WAV voice clip: {e}")
+        })?;
+        let n_samples = tensor.dims().last().copied().unwrap_or(0);
+        let duration_secs = (n_samples as f32) / (sr.max(1) as f32);
+        if duration_secs < 1.2 {
+            let _ = std::fs::remove_file(&dest_wav);
+            return Err(
+                "Voice sample is too short (<1.2s). Please upload a clean 5-12 second speech sample."
+                    .to_string(),
+            );
+        }
+
+        let mut list = self.list_custom_voices();
+        list.push(CustomVoiceProfile {
+            id: id.clone(),
+            name: display_name,
+            source_filename: orig_filename,
+            duration_secs: (duration_secs * 10.0).round() / 10.0,
+            created_at: chrono::Utc::now().to_rfc3339(),
+        });
+        self.save_custom_voices_manifest(&list)?;
+
+        // Automatically activate the newly cloned voice on Pocket TTS!
+        let mut cfg = self.get_config(db);
+        cfg.tts_engine = "pocket".to_string();
+        cfg.voice_id = format!("custom:{id}");
+        self.update_config(db, cfg)?;
+
+        if let Ok(rt) = self.runtime.lock() {
+            if let Some(ref tx) = rt.tts_tx {
+                let _ = tx.send(TtsJob::InvalidateVoice {
+                    voice_id: format!("custom:{id}"),
+                });
+            }
+        }
+
+        self.emit_state(app, db);
+        Ok(self.status(db))
+    }
+
+    pub fn delete_custom_voice(
+        &self,
+        app: &AppHandle,
+        db: &Database,
+        id: &str,
+    ) -> Result<VoiceStatus, String> {
+        let clean_id = id.trim();
+        let wav = self.custom_voices_dir().join(format!("{clean_id}.wav"));
+        let cache = wav.with_extension("prompt.safetensors");
+        let _ = std::fs::remove_file(&wav);
+        let _ = std::fs::remove_file(&cache);
+
+        let list: Vec<CustomVoiceProfile> = self
+            .list_custom_voices()
+            .into_iter()
+            .filter(|v| v.id != clean_id)
+            .collect();
+        self.save_custom_voices_manifest(&list)?;
+
+        let mut cfg = self.get_config(db);
+        let target_voice_id = format!("custom:{clean_id}");
+        if cfg.voice_id == target_voice_id {
+            cfg.voice_id = "pocket_butler".to_string();
+            self.update_config(db, cfg)?;
+        }
+
+        if let Ok(rt) = self.runtime.lock() {
+            if let Some(ref tx) = rt.tts_tx {
+                let _ = tx.send(TtsJob::InvalidateVoice {
+                    voice_id: target_voice_id,
+                });
+            }
+        }
+
+        self.emit_state(app, db);
+        Ok(self.status(db))
+    }
+
     pub fn status(&self, db: &Database) -> VoiceStatus {
         let cfg = self.get_config(db);
         let rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
         VoiceStatus {
             pack_installed: self.is_pack_installed(),
+            pocket_installed: self.is_pocket_installed(),
+            kokoro_installed: self.is_kokoro_installed(),
             whisper_installed: self.is_whisper_ready(),
             downloading: rt.downloading,
             download_stage: rt.download_stage.clone(),
@@ -249,6 +535,7 @@ impl VoiceManager {
             speaking: rt.speaking,
             last_error: rt.last_error.clone(),
             config: cfg,
+            custom_voices: self.list_custom_voices(),
         }
     }
 
@@ -394,10 +681,95 @@ impl VoiceManager {
             let _ = std::fs::remove_file(&tar_p);
         }
 
-        // Step 4: Kokoro-82M FP32 AVX2 British Neural TTS (fast native CPU SIMD, 0 MB VRAM)
-        if !self.kokoro_dir().join("model.onnx").exists()
-            && !self.kokoro_dir().join("model.int8.onnx").exists()
+        // Step 4: Kyutai Pocket TTS (Pure Rust · ~60ms TTFA · Zero-Shot Voice Cloning · 0 MB VRAM)
+        let pdir = self.pocket_dir();
+        let vdir = pdir.join("voices");
+        let edir = pdir.join("embeddings");
+        std::fs::create_dir_all(&vdir).map_err(|e| e.to_string())?;
+        std::fs::create_dir_all(&edir).map_err(|e| e.to_string())?;
+
+        let weights_dest = pdir.join("tts_b6369a24.safetensors");
+        if !weights_dest.exists()
+            || std::fs::metadata(&weights_dest)
+                .map(|m| m.len() < 200_000_000)
+                .unwrap_or(true)
         {
+            self.download_file_with_progress(
+                &client,
+                POCKET_WEIGHTS_URL,
+                &weights_dest,
+                app,
+                db,
+                "Downloading Kyutai Pocket TTS weights (225 MB · Pure Rust)...",
+                34.0,
+                78.0,
+            )
+            .await?;
+        }
+
+        let tok_dest = pdir.join("tokenizer.model");
+        if !tok_dest.exists() {
+            self.download_file_with_progress(
+                &client,
+                POCKET_TOKENIZER_URL,
+                &tok_dest,
+                app,
+                db,
+                "Downloading Pocket TTS tokenizer...",
+                78.0,
+                80.0,
+            )
+            .await?;
+        }
+
+        // Download curated British RP studio WAV reference prompts (CC-BY-4.0)
+        for (idx, (_, fname)) in BUILTIN_VCTK_VOICE_FILES.iter().enumerate() {
+            let dst = vdir.join(fname);
+            if !dst.exists()
+                || std::fs::metadata(&dst).map(|m| m.len() < 50_000).unwrap_or(true)
+            {
+                let pct0 = 80.0 + (idx as f32) * 1.6;
+                let pct1 = pct0 + 1.6;
+                let url = format!("{KYUTAI_VCTK_VOICES_BASE_URL}/{fname}");
+                self.download_file_with_progress(
+                    &client,
+                    &url,
+                    &dst,
+                    app,
+                    db,
+                    &format!("Downloading British RP studio voice ({}/{})...", idx + 1, BUILTIN_VCTK_VOICE_FILES.len()),
+                    pct0,
+                    pct1,
+                )
+                .await?;
+            }
+        }
+
+        // Download official Kyutai precomputed embeddings (`javert`, `marius`, `alba`)
+        for (idx, (_, fname)) in BUILTIN_EMBEDDING_FILES.iter().enumerate() {
+            let dst = edir.join(fname);
+            if !dst.exists()
+                || std::fs::metadata(&dst).map(|m| m.len() < 50_000).unwrap_or(true)
+            {
+                let pct0 = 88.0 + (idx as f32) * 1.3;
+                let pct1 = pct0 + 1.3;
+                let url = format!("{POCKET_EMBEDDINGS_BASE_URL}/{fname}");
+                self.download_file_with_progress(
+                    &client,
+                    &url,
+                    &dst,
+                    app,
+                    db,
+                    &format!("Downloading Kyutai voice embedding ({}/{})...", idx + 1, BUILTIN_EMBEDDING_FILES.len()),
+                    pct0,
+                    pct1,
+                )
+                .await?;
+            }
+        }
+
+        // Optional Kokoro fallback download ONLY if explicitly selected & missing
+        if self.get_config(db).tts_engine == "kokoro" && !self.is_kokoro_installed() {
             let tar_p = tmp_dir.join("kokoro-fp32.tar.bz2");
             self.download_file_with_progress(
                 &client,
@@ -405,8 +777,8 @@ impl VoiceManager {
                 &tar_p,
                 app,
                 db,
-                "Downloading Kokoro-82M British Neural Voice (FP32 AVX2)...",
-                34.0,
+                "Downloading Kokoro-82M British Neural Voice (ONNX fallback)...",
+                90.0,
                 92.0,
             )
             .await?;
@@ -605,7 +977,7 @@ impl VoiceManager {
         }
     }
 
-    /// Ensure warm Kokoro-82M CPU TTS worker thread is alive (0 MB VRAM).
+    /// Ensure warm Dual-Engine Streaming CPU TTS worker is alive (Kyutai Pocket TTS primary + Kokoro fallback, 0 MB VRAM).
     fn ensure_tts_worker(&self, app: AppHandle, db: Database) -> Result<(), String> {
         {
             let rt = self.runtime.lock().map_err(|e| e.to_string())?;
@@ -614,8 +986,16 @@ impl VoiceManager {
             }
         }
 
-        let sherpa = self.load_sherpa_runtime()?;
+        let pocket_dir = self.pocket_dir();
+        let custom_dir = self.custom_voices_dir();
         let kokoro_dir = self.kokoro_dir();
+        let initial_cfg = self.get_config(&db);
+        let pocket_ready = self.is_pocket_installed();
+        let kokoro_ready = self.is_kokoro_installed();
+        if !pocket_ready && !kokoro_ready {
+            return Err("No TTS engine installed. Click 'Install Voice Pack' first.".to_string());
+        }
+
         let (tx, rx) = mpsc::channel::<TtsJob>();
         let runtime_arc = self.runtime.clone();
         let tts_gen = self.tts_gen.clone();
@@ -625,24 +1005,61 @@ impl VoiceManager {
         let (ready_tx, ready_rx) = mpsc::channel::<Result<(), String>>();
 
         std::thread::Builder::new()
-            .name("pulse-kokoro-tts".to_string())
+            .name("pulse-voice-tts".to_string())
             .spawn(move || {
-                // Pin strictly to 4 P-core threads (2.95x faster FP32 AVX2 with zero E-core barrier stalls)
-                let threads = std::thread::available_parallelism()
-                    .map(|n| (n.get() / 2).clamp(2, 4) as i32)
+                // Pin strictly to P-core threads (peak SIMD speed, zero E-core barrier stalls, leaves CPU free for UI + Whisper)
+                let p_threads = std::thread::available_parallelism()
+                    .map(|n| (n.get() / 2).clamp(2, 4))
                     .unwrap_or(4);
-                let tts = match KokoroTtsEngine::new(sherpa, &kokoro_dir, threads) {
-                    Ok(engine) => engine,
-                    Err(e) => {
-                        let _ = ready_tx.send(Err(e));
-                        return;
+
+                let mut pocket_engine: Option<PocketTtsEngine> = None;
+                let mut kokoro_engine: Option<KokoroTtsEngine> = None;
+
+                let want_pocket = initial_cfg.tts_engine != "kokoro" || !kokoro_ready;
+                if want_pocket && pocket_ready {
+                    match PocketTtsEngine::load(&pocket_dir, &custom_dir, p_threads) {
+                        Ok(mut engine) => {
+                            // Pre-cache active voice prompt (.prompt.safetensors) + 1 tiny warmup so 1st real reply hits ~60ms TTFA!
+                            let warmup_cancel = AtomicBool::new(false);
+                            let _ = engine.ensure_voice_state(&initial_cfg.voice_id);
+                            let _ = engine.synthesize_streaming(
+                                "Ready.",
+                                &initial_cfg.voice_id,
+                                1.0,
+                                false,
+                                &warmup_cancel,
+                                |_, _| {},
+                            );
+                            pocket_engine = Some(engine);
+                        }
+                        Err(e) => {
+                            if !kokoro_ready {
+                                let _ = ready_tx.send(Err(e));
+                                return;
+                            }
+                        }
                     }
-                };
-                // Silent 2-word warm-up so ORT CPU memory arenas are hot BEFORE the first real reply!
-                let warmup_cancel = AtomicBool::new(false);
-                let _ = tts.synthesize("Ready.", 26, 1.04, &warmup_cancel);
+                }
+
+                if pocket_engine.is_none() && kokoro_ready {
+                    match self_clone
+                        .load_sherpa_runtime()
+                        .and_then(|rt| KokoroTtsEngine::new(rt, &kokoro_dir, p_threads as i32))
+                    {
+                        Ok(engine) => {
+                            let warmup_cancel = AtomicBool::new(false);
+                            let _ = engine.synthesize("Ready.", 26, 1.04, &warmup_cancel);
+                            kokoro_engine = Some(engine);
+                        }
+                        Err(e) => {
+                            let _ = ready_tx.send(Err(e));
+                            return;
+                        }
+                    }
+                }
+
                 let audio_out = rodio::OutputStream::try_default().ok();
-                let sink = audio_out
+                let mut sink = audio_out
                     .as_ref()
                     .and_then(|(_, handle)| rodio::Sink::try_new(handle).ok());
                 let _ = ready_tx.send(Ok(()));
@@ -654,6 +1071,11 @@ impl VoiceManager {
                                 s.stop();
                             }
                             break;
+                        }
+                        TtsJob::InvalidateVoice { voice_id } => {
+                            if let Some(ref mut p) = pocket_engine {
+                                p.invalidate_voice_cache(&voice_id);
+                            }
                         }
                         TtsJob::Interrupt => {
                             tts_cancel.store(true, Ordering::SeqCst);
@@ -677,6 +1099,7 @@ impl VoiceManager {
                         TtsJob::SpeakClause {
                             gen_id,
                             text,
+                            tts_engine,
                             voice_id,
                             speed,
                             holo_dsp,
@@ -686,38 +1109,100 @@ impl VoiceManager {
                                 continue;
                             }
                             tts_cancel.store(false, Ordering::SeqCst);
-                            let sid = kokoro_speaker_id(&voice_id);
-                            if let Ok((mut pcm, sr)) =
-                                tts.synthesize(&text, sid, speed, &tts_cancel)
-                            {
-                                if gen_id != tts_gen.load(Ordering::SeqCst) || pcm.is_empty() {
+
+                            let use_pocket = (tts_engine != "kokoro" || !self_clone.is_kokoro_installed())
+                                && self_clone.is_pocket_installed();
+
+                            if use_pocket {
+                                if pocket_engine.is_none() {
+                                    pocket_engine =
+                                        PocketTtsEngine::load(&pocket_dir, &custom_dir, p_threads).ok();
+                                }
+                                if let Some(ref mut pocket) = pocket_engine {
+                                    let mut announced_speaking = false;
+                                    let res = pocket.synthesize_streaming(
+                                        &text,
+                                        &voice_id,
+                                        speed,
+                                        holo_dsp,
+                                        &tts_cancel,
+                                        |chunk, sr| {
+                                            if gen_id != tts_gen.load(Ordering::SeqCst) || chunk.is_empty() {
+                                                tts_cancel.store(true, Ordering::SeqCst);
+                                                return;
+                                            }
+                                            if let Some(ref mut s) = sink {
+                                                if !announced_speaking {
+                                                    announced_speaking = true;
+                                                    if let Ok(mut rt) = runtime_arc.lock() {
+                                                        rt.speaking = true;
+                                                        if rt.mode == "live" {
+                                                            rt.state = "speaking".to_string();
+                                                        }
+                                                    }
+                                                    self_clone.emit_state(&app, &db);
+                                                }
+                                                let peak_rms = compute_rms(&chunk).min(1.0);
+                                                let _ = app.emit(
+                                                    "pulse://voice-amplitude",
+                                                    json!({
+                                                        "source": "tts",
+                                                        "level": (peak_rms * 3.4).min(1.0),
+                                                        "state": "speaking"
+                                                    }),
+                                                );
+                                                s.set_volume(volume);
+                                                s.append(SamplesBuffer::new(1, sr, chunk));
+                                                s.play();
+                                            }
+                                        },
+                                    );
+                                    if let Err(err) = res {
+                                        eprintln!("Pocket TTS stream error: {err}");
+                                    }
                                     continue;
                                 }
-                                if holo_dsp {
-                                    apply_holo_studio_polish(&mut pcm, sr);
-                                }
-                                if let Some(ref s) = sink {
-                                    if let Ok(mut rt) = runtime_arc.lock() {
-                                        rt.speaking = true;
-                                        if rt.mode == "live" {
-                                            rt.state = "speaking".to_string();
-                                        }
-                                    }
-                                    self_clone.emit_state(&app, &db);
+                            }
 
-                                    // Compute quick amplitude envelope for the 3D DARWIN Heart Core
-                                    let peak_rms = compute_rms(&pcm).min(1.0);
-                                    let _ = app.emit(
-                                        "pulse://voice-amplitude",
-                                        json!({
-                                            "source": "tts",
-                                            "level": (peak_rms * 3.2).min(1.0),
-                                            "state": "speaking"
-                                        }),
-                                    );
-                                    s.set_volume(volume);
-                                    s.append(SamplesBuffer::new(1, sr, pcm));
-                                    s.play();
+                            // Fallback: Kokoro-82M ONNX CPU
+                            if kokoro_engine.is_none() && self_clone.is_kokoro_installed() {
+                                kokoro_engine = self_clone
+                                    .load_sherpa_runtime()
+                                    .and_then(|rt| KokoroTtsEngine::new(rt, &kokoro_dir, p_threads as i32))
+                                    .ok();
+                            }
+                            if let Some(ref tts) = kokoro_engine {
+                                let sid = kokoro_speaker_id(&voice_id);
+                                if let Ok((mut pcm, sr)) =
+                                    tts.synthesize(&text, sid, speed, &tts_cancel)
+                                {
+                                    if gen_id != tts_gen.load(Ordering::SeqCst) || pcm.is_empty() {
+                                        continue;
+                                    }
+                                    if holo_dsp {
+                                        apply_holo_studio_polish(&mut pcm, sr);
+                                    }
+                                    if let Some(ref s) = sink {
+                                        if let Ok(mut rt) = runtime_arc.lock() {
+                                            rt.speaking = true;
+                                            if rt.mode == "live" {
+                                                rt.state = "speaking".to_string();
+                                            }
+                                        }
+                                        self_clone.emit_state(&app, &db);
+                                        let peak_rms = compute_rms(&pcm).min(1.0);
+                                        let _ = app.emit(
+                                            "pulse://voice-amplitude",
+                                            json!({
+                                                "source": "tts",
+                                                "level": (peak_rms * 3.2).min(1.0),
+                                                "state": "speaking"
+                                            }),
+                                        );
+                                        s.set_volume(volume);
+                                        s.append(SamplesBuffer::new(1, sr, pcm));
+                                        s.play();
+                                    }
                                 }
                             }
                         }
@@ -782,8 +1267,8 @@ impl VoiceManager {
             .map_err(|e| format!("Failed spawning TTS worker: {e}"))?;
 
         ready_rx
-            .recv_timeout(Duration::from_secs(20))
-            .map_err(|_| "Timed out initializing Kokoro-82M TTS engine".to_string())??;
+            .recv_timeout(Duration::from_secs(35))
+            .map_err(|_| "Timed out initializing DARWIN TTS engine".to_string())??;
 
         let mut rt = self.runtime.lock().map_err(|e| e.to_string())?;
         rt.tts_tx = Some(tx);
@@ -1360,6 +1845,7 @@ impl VoiceManager {
                 let _ = tx.send(TtsJob::SpeakClause {
                     gen_id,
                     text: clause,
+                    tts_engine: cfg.tts_engine.clone(),
                     voice_id: cfg.voice_id.clone(),
                     speed: cfg.speed,
                     holo_dsp: cfg.holo_dsp,
@@ -1405,6 +1891,7 @@ impl VoiceManager {
                 let _ = tx.send(TtsJob::SpeakClause {
                     gen_id,
                     text: clause,
+                    tts_engine: cfg.tts_engine.clone(),
                     voice_id: cfg.voice_id.clone(),
                     speed: cfg.speed,
                     holo_dsp: cfg.holo_dsp,
@@ -1441,6 +1928,7 @@ impl VoiceManager {
                 let _ = tx.send(TtsJob::SpeakClause {
                     gen_id,
                     text: cleaned,
+                    tts_engine: cfg.tts_engine,
                     voice_id: voice_id_override
                         .map(str::to_string)
                         .unwrap_or(cfg.voice_id),
@@ -1541,29 +2029,13 @@ fn compute_rms(samples: &[f32]) -> f32 {
     (sum_sq / samples.len() as f32).sqrt()
 }
 
-/// Subtle pure-Rust Studio Vocal Polish DSP:
-/// 1) 85 Hz gentle high-pass (clears low rumble)
-/// 2) Crisp studio presence air + soft-knee peak limiter (sounds refined, cinematic & crystal clear)
+/// Stateful 4-Stage Studio Holo-Chamber Vocal Mastering DSP (82 Hz HPF + 185 Hz baritone chest + 340 Hz de-mud + 3.7 kHz crisp RP shelf + subtle holo shimmer + soft limiter).
 fn apply_holo_studio_polish(samples: &mut [f32], sample_rate: u32) {
     if samples.len() < 4 {
         return;
     }
-    let sr = sample_rate.max(16000) as f32;
-    // 1st-order high-pass at 85 Hz
-    let rc = 1.0 / (2.0 * std::f32::consts::PI * 85.0);
-    let dt = 1.0 / sr;
-    let alpha = rc / (rc + dt);
-    let mut prev_in = samples[0];
-    let mut prev_out = 0.0f32;
-    for s in samples.iter_mut() {
-        let cur = *s;
-        let hp = alpha * (prev_out + cur - prev_in);
-        prev_in = cur;
-        prev_out = hp;
-        // Subtle crisp studio presence + soft clip
-        let polished = (hp * 1.08).tanh();
-        *s = polished;
-    }
+    let mut dsp = HoloStudioDsp::new(sample_rate);
+    dsp.process_in_place(samples);
 }
 
 /// Pure-Rust futuristic holographic chime synthesizer (zero external `.wav` files!).
@@ -1697,24 +2169,67 @@ mod tests {
             .expect("WakeWordEngine::new failed");
         assert!(kws.process_chunk(&vec![0.0f32; 1600]).is_none());
 
-        let tts = KokoroTtsEngine::new(rt, &mgr.kokoro_dir(), 4)
-            .expect("KokoroTtsEngine::new failed");
-        let cancel = AtomicBool::new(false);
-        let _ = tts.synthesize("Ready.", 26, 1.04, &cancel);
-        let t0 = Instant::now();
-        let (pcm, sr) = tts
-            .synthesize("Good evening, sir. All systems are online.", 26, 1.04, &cancel)
-            .expect("Kokoro synthesize failed");
-        let elapsed_ms = t0.elapsed().as_millis();
-        assert_eq!(sr, 24000);
-        assert!(pcm.len() > 24000);
-        let dur_s = pcm.len() as f64 / sr as f64;
-        eprintln!(
-            "[VOICE SMOKE TEST OK] Kokoro {:?} (nt=4): {:.2}s of 24kHz audio in {}ms (RTF={:.2}x, 0 MB GPU VRAM)",
-            mgr.kokoro_dir().file_name().unwrap_or_default(),
-            dur_s,
-            elapsed_ms,
-            (elapsed_ms as f64 / 1000.0) / dur_s
-        );
+        if mgr.is_kokoro_installed() {
+            let tts = KokoroTtsEngine::new(rt, &mgr.kokoro_dir(), 4)
+                .expect("KokoroTtsEngine::new failed");
+            let cancel = AtomicBool::new(false);
+            let _ = tts.synthesize("Ready.", 26, 1.04, &cancel);
+            let t0 = Instant::now();
+            let (pcm, sr) = tts
+                .synthesize("Good evening, sir. All systems are online.", 26, 1.04, &cancel)
+                .expect("Kokoro synthesize failed");
+            let elapsed_ms = t0.elapsed().as_millis();
+            assert_eq!(sr, 24000);
+            assert!(pcm.len() > 24000);
+            let dur_s = pcm.len() as f64 / sr as f64;
+            eprintln!(
+                "[VOICE SMOKE TEST OK] Kokoro {:?} (nt=4): {:.2}s of 24kHz audio in {}ms (RTF={:.2}x, 0 MB GPU VRAM)",
+                mgr.kokoro_dir().file_name().unwrap_or_default(),
+                dur_s,
+                elapsed_ms,
+                (elapsed_ms as f64 / 1000.0) / dur_s
+            );
+        }
+
+        if mgr.is_pocket_installed() {
+            let mut pocket = PocketTtsEngine::load(&mgr.pocket_dir(), &mgr.custom_voices_dir(), 4)
+                .expect("PocketTtsEngine::load failed");
+            let cancel = AtomicBool::new(false);
+            let _ = pocket.ensure_voice_state("pocket_butler");
+            let _ = pocket.synthesize_streaming("Ready.", "pocket_butler", 1.0, true, &cancel, |_, _| {});
+
+            let t0 = Instant::now();
+            let mut ttfa_ms: Option<u128> = None;
+            let mut total_samples = 0usize;
+            let mut chunk_count = 0usize;
+            pocket
+                .synthesize_streaming(
+                    "Good evening, sir. All DARWIN constellations are online.",
+                    "pocket_butler",
+                    1.0,
+                    true,
+                    &cancel,
+                    |chunk, sr| {
+                        assert_eq!(sr, 24000);
+                        if ttfa_ms.is_none() {
+                            ttfa_ms = Some(t0.elapsed().as_millis());
+                        }
+                        total_samples += chunk.len();
+                        chunk_count += 1;
+                    },
+                )
+                .expect("Pocket TTS streaming failed");
+            let elapsed_ms = t0.elapsed().as_millis();
+            let dur_s = total_samples as f64 / 24000.0;
+            assert!(total_samples > 24000 && chunk_count >= 2);
+            eprintln!(
+                "[POCKET TTS SMOKE TEST OK] pocket_butler (London RP + Holo DSP): {:.2}s in {}ms | TTFA={}ms | chunks={} | RTF={:.2}x (0 MB GPU VRAM)",
+                dur_s,
+                elapsed_ms,
+                ttfa_ms.unwrap_or(0),
+                chunk_count,
+                (elapsed_ms as f64 / 1000.0) / dur_s
+            );
+        }
     }
 }

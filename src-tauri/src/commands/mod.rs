@@ -13,7 +13,8 @@ use crate::models::{
     AutomationEngineStatus, AutomationRun, BackupInfo, BrainStatus, BrowserBookmark,
     BrowserHistoryEntry, BrowserSettings, BrowserTab, BuiltInMcpStatus, ClipboardItem,
     ContentDraft, CreateGoalInput, CreateHabitInput, CreateNoteInput, CreateSocialAccountInput,
-    CreateStoryboardCardInput, CreateStoryboardEdgeInput, CreateTaskInput, DarwinAbsorbInput,
+    CreateStoryboardCardInput, CreateStoryboardEdgeInput, CreateTaskInput, CustomVoiceProfile,
+    DarwinAbsorbInput,
     DarwinAskRequest, DarwinAskResponse, DarwinEdge, DarwinEvolutionEvent, DarwinGraphPayload,
     DarwinNode, DarwinSettings, DarwinUpdateNodeInput, FocusSession,
     GlobalSearchResult, Goal, Habit, HfModelSearchHit, HfRepoGgufFile, LocalLlmConfig,
@@ -3345,4 +3346,37 @@ pub fn voice_preview(
         voice_id.as_deref(),
         speed,
     )
+}
+
+#[tauri::command]
+pub fn voice_list_custom_voices(state: State<'_, AppState>) -> Vec<CustomVoiceProfile> {
+    state.voice.list_custom_voices()
+}
+
+#[tauri::command]
+pub fn voice_import_custom_voice(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    name: String,
+    file_path: Option<String>,
+    audio_base64: Option<String>,
+    source_filename: Option<String>,
+) -> Result<VoiceStatus, String> {
+    state.voice.import_custom_voice(
+        &app,
+        &state.db,
+        &name,
+        file_path.as_deref(),
+        audio_base64.as_deref(),
+        source_filename.as_deref(),
+    )
+}
+
+#[tauri::command]
+pub fn voice_delete_custom_voice(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<VoiceStatus, String> {
+    state.voice.delete_custom_voice(&app, &state.db, &id)
 }

@@ -33,8 +33,8 @@ pub fn voice_persona_hint(persona: &str) -> &'static str {
             "[VOICE LINK · Reply in 1-2 ultra-brief, natural spoken sentences with zero markdown symbols or raw IDs. Still call tools directly for app commands.]"
         }
         _ => {
-            // Default: "butler" — composed, dry-witted British AI aide persona
-            "[VOICE LINK · Respond as DARWIN, a composed, dry-witted British AI butler & tactical aide. Address the user politely (e.g., 'sir' when natural, never overdone). Keep replies to 1-3 crisp, natural spoken sentences — no markdown asterisks, headers, tables, raw UUIDs, or URLs. Still invoke tools immediately whenever an app action is requested.]"
+            // Default: "butler" — composed, dry-witted British AI butler & tactical aide
+            "[VOICE LINK · Respond as DARWIN, a poised, articulate British AI butler and tactical aide with understated dry wit and effortless composure. Address the user politely as 'sir' when natural, never overdone, using crisp natural British phrasing (e.g., 'Very good, sir', 'Right away', 'All systems are nominal'). Keep replies to 1-3 measured spoken sentences with clean commas and periods for natural cadence — zero markdown asterisks, bullet lists, tables, raw UUIDs, or URLs. Still invoke tools immediately whenever an app action is requested.]"
         }
     }
 }
@@ -94,6 +94,9 @@ pub fn clean_text_for_speech(raw: &str) -> String {
     });
     s = re_decor.replace_all(&s, " ").into_owned();
 
+    // Expand technical acronyms & telemetry units cleanly so Pocket TTS pronounces them effortlessly
+    s = normalize_tech_speech_terms(&s);
+
     // Collapse whitespace & trim
     let re_ws = RE_WS.get_or_init(|| Regex::new(r"\s+").unwrap());
     let collapsed = re_ws.replace_all(&s, " ").trim().to_string();
@@ -104,6 +107,54 @@ pub fn clean_text_for_speech(raw: &str) -> String {
     } else {
         String::new()
     }
+}
+
+/// Normalize technical abbreviations and telemetry units for crisp, natural British speech synthesis.
+fn normalize_tech_speech_terms(input: &str) -> String {
+    static RE_TOKS: OnceLock<Regex> = OnceLock::new();
+    static RE_MS: OnceLock<Regex> = OnceLock::new();
+    static RE_GB: OnceLock<Regex> = OnceLock::new();
+    static RE_MB: OnceLock<Regex> = OnceLock::new();
+    static RE_PCT: OnceLock<Regex> = OnceLock::new();
+    static RE_ACR: OnceLock<Regex> = OnceLock::new();
+
+    let mut out = RE_TOKS
+        .get_or_init(|| Regex::new(r"(?i)\btok/s\b").unwrap())
+        .replace_all(input, "tokens per second")
+        .into_owned();
+    out = RE_MS
+        .get_or_init(|| Regex::new(r"(\d)\s*ms\b").unwrap())
+        .replace_all(&out, "$1 milliseconds")
+        .into_owned();
+    out = RE_GB
+        .get_or_init(|| Regex::new(r"(\d)\s*GB\b").unwrap())
+        .replace_all(&out, "$1 gigabytes")
+        .into_owned();
+    out = RE_MB
+        .get_or_init(|| Regex::new(r"(\d)\s*MB\b").unwrap())
+        .replace_all(&out, "$1 megabytes")
+        .into_owned();
+    out = RE_PCT
+        .get_or_init(|| Regex::new(r"(\d)%").unwrap())
+        .replace_all(&out, "$1 percent")
+        .into_owned();
+    out = RE_ACR
+        .get_or_init(|| Regex::new(r"\b(VRAM|GPU|CPU|MCP|API|OKR|URL|TTS|STT|VAD)\b").unwrap())
+        .replace_all(&out, |caps: &regex::Captures<'_>| match &caps[1] {
+            "VRAM" => "V-RAM".to_string(),
+            "GPU" => "G P U".to_string(),
+            "CPU" => "C P U".to_string(),
+            "MCP" => "M C P".to_string(),
+            "API" => "A P I".to_string(),
+            "OKR" => "O K R".to_string(),
+            "URL" => "U R L".to_string(),
+            "TTS" => "T T S".to_string(),
+            "STT" => "S T T".to_string(),
+            "VAD" => "V A D".to_string(),
+            other => other.to_string(),
+        })
+        .into_owned();
+    out
 }
 
 /// Real-time streaming sentence/clause chunker for <750ms first-spoken-word pipelining.
@@ -410,5 +461,15 @@ mod tests {
         assert_eq!(kokoro_speaker_id("bm_george"), 26);
         assert_eq!(kokoro_speaker_id("bm_daniel"), 24);
         assert_eq!(kokoro_speaker_id("bm_lewis"), 27);
+    }
+
+    #[test]
+    fn normalizes_tech_units_and_acronyms_for_crisp_speech() {
+        let cleaned = clean_text_for_speech("Running at 85 tok/s with 0 MB VRAM and 94% GPU cache in 65ms via MCP.");
+        assert!(cleaned.contains("85 tokens per second"));
+        assert!(cleaned.contains("0 megabytes V-RAM"));
+        assert!(cleaned.contains("94 percent G P U"));
+        assert!(cleaned.contains("65 milliseconds"));
+        assert!(cleaned.contains("M C P"));
     }
 }

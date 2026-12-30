@@ -603,10 +603,10 @@ export const DarwinChatProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     try {
       const current = voiceStatusRef.current ?? (await api.voiceGetStatus());
       if (!current.pack_installed || !current.whisper_installed) {
-        pushToast("Installing DARWIN CPU Voice Pack (~350 MB, 0 MB GPU VRAM)...", "info");
+        pushToast("Installing DARWIN Pocket TTS Voice Pack (~265 MB, 0 MB GPU VRAM)...", "info");
         const installed = await api.voiceInstallPack();
         setVoiceStatus(installed);
-        pushToast("DARWIN Voice Pack ready! Activating Live Voice Link...", "success");
+        pushToast("DARWIN Pocket TTS Voice Pack ready! Activating Live Voice Link...", "success");
         const live = await api.voiceSetMode("live");
         setVoiceStatus(live);
         return;
@@ -615,8 +615,18 @@ export const DarwinChatProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       const updated = await api.voiceSetMode(nextMode);
       setVoiceStatus(updated);
       if (nextMode === "live") {
+        const customMatch = updated.custom_voices?.find(
+          (v) => `custom:${v.id}` === updated.config.voice_id
+        );
+        const voiceLabel = customMatch
+          ? customMatch.name
+          : updated.config.voice_id === "pocket_butler"
+            ? "DARWIN Butler (Pocket TTS)"
+            : updated.config.voice_id === "bm_george"
+              ? "George"
+              : updated.config.voice_id;
         pushToast(
-          `Voice Link live (${updated.config.voice_id === "bm_george" ? "George" : updated.config.voice_id} · 0 MB VRAM) — speak anytime or say "${updated.config.wake_phrase}"`,
+          `Voice Link live (${voiceLabel} · 0 MB VRAM) — speak anytime or say "${updated.config.wake_phrase}"`,
           "success"
         );
       }
@@ -633,7 +643,7 @@ export const DarwinChatProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     try {
       const current = voiceStatusRef.current ?? (await api.voiceGetStatus());
       if (!current.pack_installed || !current.whisper_installed) {
-        pushToast("Installing DARWIN CPU Voice Pack (~350 MB, 0 MB GPU VRAM)...", "info");
+        pushToast("Installing DARWIN Pocket TTS Voice Pack (~265 MB, 0 MB GPU VRAM)...", "info");
         const installed = await api.voiceInstallPack();
         setVoiceStatus(installed);
       }

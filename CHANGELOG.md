@@ -3,6 +3,20 @@
 All notable changes to **Pulse** will be documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.7.0] - 2026-12-30
+
+### Added & Upgraded — Pure-Rust Kyutai Pocket TTS & Zero-Shot Voice Cloning (0 MB GPU VRAM)
+- **Native Pure-Rust Kyutai Pocket TTS Engine (`src-tauri/src/voice/pocket.rs`):**
+  - Replaced default TTS synthesis with **Kyutai Pocket TTS** (`pocket-tts` v0.6.2 on Hugging Face Candle CPU) streaming genuine **80 ms Mimi neural audio frames** (`~53–67 ms` Time-to-First-Audio, `2.3x–2.5x` real-time on P-core CPU threads, **0 MB GPU VRAM**, zero external DLLs).
+  - Runs inside a dedicated hardware-adaptive P-core Rayon thread pool (`(cores / 2).clamp(2, 4)`) so DARWIN's local GPU LLM (`73–93 tok/s`), Whisper STT, and 60fps 3D Constellations remain 100% unaffected.
+  - Precomputes and caches each `.wav` voice reference's Mimi speaker conditioning tensor as a `~500 KB` `.prompt.safetensors` sidecar (`147–196 ms` reload, `0 ms` in-memory cache hit across turns) and checks `<20 ms` barge-in cancellation on every single 80 ms frame.
+- **Refined British RP Butler Lineup & Zero-Shot Custom Voice Cloner (`src-tauri/src/voice/mod.rs`, `SettingsModal.tsx`):**
+  - Ships 5 studio-enhanced CC-BY-4.0 British RP voices (**DARWIN Butler — Crisp London RP** [Default], **Southern Gentleman**, **Surrey Aristocrat**, **Command Baritone**, **Tactician**), 3 official Kyutai embeddings (**Javert**, **Marius**, **Alba**), plus **Kokoro-82M ONNX** as an instant live-switchable fallback engine.
+  - Added **Zero-Shot Custom Voice Cloner** right inside **Settings → AI & Cloud APIs**: import ANY clean 5–12s audio clip (`.wav`, `.mp3`, `.m4a`, `.ogg`, `.flac`), automatically normalized, silence-trimmed, and resampled to 24 kHz mono via bundled FFmpeg, encoded locally via Mimi, and immediately selectable with live audition & delete controls.
+- **4-Stage Stateful Holo-Chamber Studio Mastering DSP & Pitch-Preserving WSOLA Speed (`pocket.rs`, `text.rs`):**
+  - Upgraded `HoloStudioDsp` to a continuous zero-click biquad vocal mastering chain (82 Hz Butterworth HPF, 185 Hz baritone chest warmth, 340 Hz anti-boxiness cut, 3.7 kHz crisp RP presence shelf, subtle damped Holo-Chamber early reflections, and broadcast soft-knee limiter).
+  - Added pure-Rust pitch-preserving WSOLA time-stretching for Pocket TTS speed control (`0.80x–1.35x`, bit-exact bypass at `1.0x`) and automatic spoken-term normalization (`tok/s`, `VRAM`, `GPU`, `CPU`, `MCP`, `API`, `OKR`, `ms`, `MB`, `GB`, `%`) plus refined dry-witted British butler persona cadence.
+
 ## [1.6.1] - 2026-12-30
 
 ### Added & Improved

@@ -1533,6 +1533,7 @@ export interface DarwinAskResponse {
 // DARWIN LIVE VOICE LINK (100% CPU-ONLY, 0 MB GPU VRAM)
 // ============================================================
 
+export type VoiceTtsEngine = "pocket" | "kokoro";
 export type VoiceMode = "off" | "wake_standby" | "live" | "dictation";
 export type VoiceEngineState =
   | "idle"
@@ -1543,7 +1544,16 @@ export type VoiceEngineState =
   | "speaking";
 export type VoicePersona = "butler" | "tactician" | "baritone" | "concise";
 
+export interface CustomVoiceProfile {
+  id: string;
+  name: string;
+  source_filename: string;
+  duration_secs: number;
+  created_at: string;
+}
+
 export interface VoiceConfig {
+  tts_engine: VoiceTtsEngine | string;
   voice_id: string;
   persona: VoicePersona | string;
   speed: number;
@@ -1559,6 +1569,8 @@ export interface VoiceConfig {
 
 export interface VoiceStatus {
   pack_installed: boolean;
+  pocket_installed: boolean;
+  kokoro_installed: boolean;
   whisper_installed: boolean;
   downloading: boolean;
   download_stage: string | null;
@@ -1569,6 +1581,7 @@ export interface VoiceStatus {
   speaking: boolean;
   last_error: string | null;
   config: VoiceConfig;
+  custom_voices: CustomVoiceProfile[];
 }
 
 export interface VoiceAmplitudeEvent {

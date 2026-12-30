@@ -11,6 +11,7 @@ import {
   KeyRound,
   Mic,
   Palette,
+  Play,
   PlugZap,
   RefreshCw,
   Shield,
@@ -18,6 +19,7 @@ import {
   Sliders,
   Sparkles,
   Trash2,
+  Upload,
   Volume2,
   X,
 } from "lucide-react";
@@ -155,8 +157,27 @@ export const SettingsModal: React.FC = () => {
   const [voiceStatus, setVoiceStatus] = useState<VoiceStatus | null>(null);
   const [installingVoice, setInstallingVoice] = useState(false);
   const [previewingVoice, setPreviewingVoice] = useState(false);
+  const [cloneVoiceName, setCloneVoiceName] = useState("");
+  const [cloningVoice, setCloningVoice] = useState(false);
 
-  const VOICE_ID_OPTIONS: HoloSelectOption[] = [
+  const POCKET_VOICE_OPTIONS: HoloSelectOption[] = [
+    ...(voiceStatus?.custom_voices ?? []).map((cv) => ({
+      value: `custom:${cv.id}`,
+      label: `${cv.name} (Cloned)`,
+      dotColor: "#C084FC",
+      meta: `${cv.duration_secs.toFixed(1)}s WAV`,
+    })),
+    { value: "pocket_butler", label: "DARWIN Butler — Crisp London RP", dotColor: "#22D3EE", meta: "Default" },
+    { value: "pocket_southern", label: "Southern Gentleman — Warm British RP", dotColor: "#34D399", meta: "UK-M" },
+    { value: "pocket_surrey", label: "Surrey Aristocrat — Poised British RP", dotColor: "#38BDF8", meta: "UK-M" },
+    { value: "pocket_baritone", label: "Command Baritone — Deep British", dotColor: "#818CF8", meta: "UK-M" },
+    { value: "pocket_tactician", label: "Tactician — Measured Southern RP", dotColor: "#2DD4BF", meta: "UK-M" },
+    { value: "pocket_javert", label: "Javert — Authoritative Theatrical", dotColor: "#F59E0B", meta: "Kyutai" },
+    { value: "pocket_marius", label: "Marius — Warm Expressive Male", dotColor: "#A78BFA", meta: "Kyutai" },
+    { value: "pocket_alba", label: "Alba — Crisp Studio Female", dotColor: "#67E8F9", meta: "Kyutai" },
+  ];
+
+  const KOKORO_VOICE_OPTIONS: HoloSelectOption[] = [
     { value: "bm_george", label: "George — Refined British Butler", dotColor: "#22D3EE", meta: "Default" },
     { value: "bm_daniel", label: "Daniel — Crisp British Tactician", dotColor: "#34D399", meta: "UK-M" },
     { value: "bm_lewis", label: "Lewis — Deep British Baritone", dotColor: "#38BDF8", meta: "UK-M" },
@@ -164,6 +185,39 @@ export const SettingsModal: React.FC = () => {
     { value: "bf_emma", label: "Emma — Composed British Aide", dotColor: "#2DD4BF", meta: "UK-F" },
     { value: "bf_alice", label: "Alice — Clear British Executive", dotColor: "#67E8F9", meta: "UK-F" },
   ];
+
+  const isPocketEngine = (voiceStatus?.config.tts_engine ?? "pocket") !== "kokoro";
+  const activeVoiceOptions = isPocketEngine ? POCKET_VOICE_OPTIONS : KOKORO_VOICE_OPTIONS;
+
+  const handleImportCustomVoiceFile = async (file: File | null | undefined) => {
+    if (!file) return;
+    setCloningVoice(true);
+    try {
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result ?? ""));
+        reader.onerror = () => reject(new Error("Could not read selected audio file."));
+        reader.readAsDataURL(file);
+      });
+      const inferredName =
+        cloneVoiceName.trim() || file.name.replace(/\.[^.]+$/, "").replace(/[_-]+/g, " ").trim();
+      const updated = await api.voiceImportCustomVoice({
+        name: inferredName || "Custom Voice",
+        audioBase64: dataUrl,
+        sourceFilename: file.name,
+      });
+      setVoiceStatus(updated);
+      setCloneVoiceName("");
+      pushToast(
+        `Cloned "${inferredName || "Custom Voice"}" into Pocket TTS! Click Test Voice to audition.`,
+        "success"
+      );
+    } catch (e) {
+      pushToast(`Voice clone failed: ${String(e)}`, "error");
+    } finally {
+      setCloningVoice(false);
+    }
+  };
 
   const VOICE_PERSONA_OPTIONS: HoloSelectOption[] = [
     { value: "butler", label: "Refined British Butler (Dry Wit · 'Sir')", dotColor: "#22D3EE", meta: "Default" },
@@ -1048,11 +1102,13 @@ export const SettingsModal: React.FC = () => {
                             </span>
                           </div>
                           <div className="text-[10.5px] mt-0.5" style={{ color: "var(--text-muted)" }}>
-                            Full-duplex conversational voice (Kokoro-82M British Neural TTS + Silero VAD + Whisper CPU + &ldquo;Hey Darwin&rdquo; wake word). Preserves 100% GPU LLM speed.
+                            Pure-Rust Kyutai Pocket TTS (~60ms streaming + Zero-Shot Voice Cloning) with Silero VAD, Whisper CPU &amp; &ldquo;Hey Darwin&rdquo; wake word. Preserves 100% GPU LLM speed.
                           </div>
                         </div>
                         <div className="flex items-center gap-2">
-                          {voiceStatus.pack_installed && voiceStatus.whisper_installed ? (
+                          {voiceStatus.pack_installed &&
+                          voiceStatus.whisper_installed &&
+                          (!isPocketEngine || voiceStatus.pocket_installed) ? (
                             <button
                               type="button"
                               disabled={previewingVoice}
@@ -1084,7 +1140,7 @@ export const SettingsModal: React.FC = () => {
                                 try {
                                   const st = await api.voiceInstallPack();
                                   setVoiceStatus(st);
-                                  pushToast("DARWIN CPU Voice Pack installed & ready!", "success");
+                                  pushToast("DARWIN Pocket TTS Voice Pack installed & ready!", "success");
                                 } catch (e) {
                                   pushToast(`Voice Pack install failed: ${String(e)}`, "error");
                                 } finally {
@@ -1096,9 +1152,59 @@ export const SettingsModal: React.FC = () => {
                               <Download className="w-3.5 h-3.5" />
                               {voiceStatus.downloading
                                 ? `${Math.round(voiceStatus.download_percent)}%`
-                                : "Install Voice Pack (~350 MB)"}
+                                : voiceStatus.pack_installed && !voiceStatus.pocket_installed
+                                  ? "Install Pocket TTS (~230 MB)"
+                                  : "Install Voice Pack (~265 MB)"}
                             </button>
                           )}
+                        </div>
+                      </div>
+
+                      {/* Pure-Rust TTS Engine Switcher */}
+                      <div className="flex flex-wrap items-center justify-between gap-2 p-2 rounded-xl border" style={{ backgroundColor: "var(--bg-canvas)", borderColor: "var(--border-subtle)" }}>
+                        <div className="flex items-center gap-1.5 text-[11px] font-medium">
+                          <Sparkles className="w-3.5 h-3.5 text-cyan-400" />
+                          <span>Neural Speech Engine</span>
+                        </div>
+                        <div className="flex items-center gap-1 p-0.5 rounded-lg border" style={{ borderColor: "var(--border-subtle)" }}>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void patchVoiceConfig({
+                                tts_engine: "pocket",
+                                voice_id: voiceStatus.config.voice_id.startsWith("custom:")
+                                  ? voiceStatus.config.voice_id
+                                  : voiceStatus.config.voice_id.startsWith("pocket_")
+                                    ? voiceStatus.config.voice_id
+                                    : "pocket_butler",
+                              })
+                            }
+                            className={`px-2.5 py-1 rounded-md text-[10.5px] font-semibold transition cursor-pointer ${
+                              isPocketEngine
+                                ? "bg-cyan-400/20 text-cyan-200 border border-cyan-400/40"
+                                : "text-slate-400 hover:text-slate-200"
+                            }`}
+                          >
+                            Kyutai Pocket TTS · Rust (~60ms)
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void patchVoiceConfig({
+                                tts_engine: "kokoro",
+                                voice_id: voiceStatus.config.voice_id.startsWith("b")
+                                  ? voiceStatus.config.voice_id
+                                  : "bm_george",
+                              })
+                            }
+                            className={`px-2.5 py-1 rounded-md text-[10.5px] font-semibold transition cursor-pointer ${
+                              !isPocketEngine
+                                ? "bg-indigo-400/20 text-indigo-200 border border-indigo-400/40"
+                                : "text-slate-400 hover:text-slate-200"
+                            }`}
+                          >
+                            Kokoro-82M · ONNX
+                          </button>
                         </div>
                       </div>
 
@@ -1120,11 +1226,17 @@ export const SettingsModal: React.FC = () => {
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                         <div className="space-y-1">
                           <span className="text-[11px]" style={{ color: "var(--text-muted)" }}>
-                            British Neural Voice (Kokoro-82M)
+                            {isPocketEngine
+                              ? "British RP & Cloned Voice (Kyutai Pocket TTS)"
+                              : "British Neural Voice (Kokoro-82M)"}
                           </span>
                           <HoloSelect
-                            value={voiceStatus.config.voice_id}
-                            options={VOICE_ID_OPTIONS}
+                            value={
+                              activeVoiceOptions.some((o) => o.value === voiceStatus.config.voice_id)
+                                ? voiceStatus.config.voice_id
+                                : activeVoiceOptions[0]?.value ?? "pocket_butler"
+                            }
+                            options={activeVoiceOptions}
                             onChange={(val) => void patchVoiceConfig({ voice_id: val })}
                             size="sm"
                             accentBorder
@@ -1148,6 +1260,134 @@ export const SettingsModal: React.FC = () => {
                           />
                         </div>
                       </div>
+
+                      {/* Zero-Shot Custom Voice Cloner (Kyutai Pocket TTS Mimi Encoder) */}
+                      {isPocketEngine && (
+                        <div
+                          className="rounded-xl border p-3 space-y-2.5"
+                          style={{
+                            backgroundColor: "var(--bg-canvas)",
+                            borderColor: "rgba(192, 132, 252, 0.25)",
+                          }}
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div>
+                              <div className="text-[11.5px] font-semibold text-purple-200 flex items-center gap-1.5">
+                                <Upload className="w-3.5 h-3.5 text-purple-400" />
+                                Zero-Shot Custom Voice Cloner (Local CPU)
+                              </div>
+                              <div className="text-[10px] mt-0.5" style={{ color: "var(--text-muted)" }}>
+                                Import any clean 5–12s voice clip (.wav, .mp3, .m4a, .flac). Pocket TTS normalizes &amp; clones its exact timbre and cadence locally in ~1.2s, cached for instant ~60ms streaming.
+                              </div>
+                            </div>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-2">
+                            <input
+                              value={cloneVoiceName}
+                              onChange={(e) => setCloneVoiceName(e.target.value)}
+                              placeholder="Voice label (e.g., Studio Butler)"
+                              className="flex-1 min-w-[150px] rounded-lg border px-2.5 py-1.5 text-[11px] outline-none"
+                              style={{
+                                backgroundColor: "var(--bg-surface)",
+                                borderColor: "var(--border-subtle)",
+                              }}
+                            />
+                            <label
+                              className={`px-3 py-1.5 rounded-lg border text-[11px] font-semibold flex items-center gap-1.5 transition ${
+                                cloningVoice
+                                  ? "opacity-50 pointer-events-none"
+                                  : "cursor-pointer text-purple-200 hover:bg-purple-500/15"
+                              }`}
+                              style={{ borderColor: "rgba(192,132,252,0.45)" }}
+                            >
+                              <Upload className="w-3.5 h-3.5 text-purple-300" />
+                              {cloningVoice ? "Cloning..." : "Clone Audio Clip"}
+                              <input
+                                type="file"
+                                accept="audio/*,.wav,.mp3,.m4a,.ogg,.flac"
+                                className="hidden"
+                                onChange={(e) => {
+                                  const f = e.target.files?.[0];
+                                  e.target.value = "";
+                                  void handleImportCustomVoiceFile(f);
+                                }}
+                              />
+                            </label>
+                          </div>
+
+                          {(voiceStatus.custom_voices ?? []).length > 0 && (
+                            <div className="space-y-1.5 pt-1">
+                              {voiceStatus.custom_voices.map((cv) => {
+                                const cid = `custom:${cv.id}`;
+                                const isActive = voiceStatus.config.voice_id === cid;
+                                return (
+                                  <div
+                                    key={cv.id}
+                                    className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border text-[11px]"
+                                    style={{
+                                      backgroundColor: isActive
+                                        ? "rgba(192,132,252,0.12)"
+                                        : "var(--bg-surface)",
+                                      borderColor: isActive
+                                        ? "rgba(192,132,252,0.45)"
+                                        : "var(--border-subtle)",
+                                    }}
+                                  >
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        void patchVoiceConfig({ tts_engine: "pocket", voice_id: cid })
+                                      }
+                                      className="flex items-center gap-2 text-left min-w-0 flex-1 cursor-pointer"
+                                    >
+                                      <span
+                                        className={`w-2 h-2 rounded-full shrink-0 ${
+                                          isActive ? "bg-purple-400" : "bg-slate-600"
+                                        }`}
+                                      />
+                                      <span className="font-medium truncate">{cv.name}</span>
+                                      <span className="font-mono text-[9.5px] text-slate-400 shrink-0">
+                                        {cv.duration_secs.toFixed(1)}s · {cv.source_filename}
+                                      </span>
+                                    </button>
+                                    <div className="flex items-center gap-1 shrink-0">
+                                      <button
+                                        type="button"
+                                        title="Audition cloned voice"
+                                        onClick={() =>
+                                          void api
+                                            .voicePreview(cid, voiceStatus.config.speed)
+                                            .catch((e) => pushToast(String(e), "error"))
+                                        }
+                                        className="p-1 rounded-md hover:bg-cyan-500/15 text-cyan-300 cursor-pointer"
+                                      >
+                                        <Play className="w-3 h-3" />
+                                      </button>
+                                      <button
+                                        type="button"
+                                        title="Delete cloned voice"
+                                        onClick={async () => {
+                                          try {
+                                            const st = await api.voiceDeleteCustomVoice(cv.id);
+                                            setVoiceStatus(st);
+                                            pushToast(`Removed cloned voice "${cv.name}"`, "info");
+                                          } catch (e) {
+                                            pushToast(String(e), "error");
+                                          }
+                                        }}
+                                        className="p-1 rounded-md hover:bg-rose-500/15 text-rose-300 cursor-pointer"
+                                      >
+                                        <Trash2 className="w-3 h-3" />
+                                      </button>
+                                    </div>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
+                      )}
 
                       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                         <label className="space-y-1">
@@ -1242,8 +1482,8 @@ export const SettingsModal: React.FC = () => {
                           },
                           {
                             key: "holo_dsp" as const,
-                            title: "Holo-Comm Vocal Polish",
-                            desc: "Crisp studio high-pass & subtle presence clarity DSP",
+                            title: "Holo-Chamber Studio Mastering",
+                            desc: "4-stage studio EQ, baritone warmth & subtle holographic air DSP",
                           },
                           {
                             key: "auto_speak_replies" as const,
