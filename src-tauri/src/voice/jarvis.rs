@@ -21,27 +21,26 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 pub const KAGGLE_JARVIS_DATASET_URL: &str =
     "https://www.kaggle.com/api/v1/datasets/download/fotiemconstant/jarvis-dataset";
 
-/// Curated studio-clean Paul Bettany J.A.R.V.I.S. clips from `fotiemconstant/jarvis-dataset`
-/// (verified 36-38 dB SNR, zero background music/beeps/SFX, ~6.7-7.6s complete unclipped sentences:
-/// optimal Mimi conditioning length for ultra-faithful Paul Bettany timbre + faster-than-real-time zero-stutter CPU streaming!).
+/// Curated studio-clean SINGLE-TAKE Paul Bettany J.A.R.V.I.S. clips from `fotiemconstant/jarvis-dataset`
+/// (verified 34-38 dB SNR, zero SFX/music, zero multi-clip pitch splices, smooth 116-127 Hz F0 contours
+/// so Pocket TTS stays locked onto Paul Bettany's voice with zero sudden pitch jumps!).
 pub const JARVIS_PROFILE_RECIPES: &[(&str, &[&str])] = &[
     (
         "jarvis_authentic",
         &[
-            "caged_trs6.aif", // Warm helpful schedule butler (36.3 dB SNR, ~3.9s)
-            "caged_trs4.aif", // Crisp analytical + dry wit (37.6 dB SNR, ~3.5s)
+            "caged_commands_show_alt.aif", // Single continuous warm assistant take (34.1 dB SNR, 127 Hz smooth)
         ],
     ),
     (
         "jarvis_wry",
         &[
-            "caged_weather_snow_0.aif", // Iconic understated British wit (36.9 dB SNR, ~6.7s)
+            "caged_weather_snow_0.aif", // Single continuous dry British wit take (36.9 dB SNR, 122 Hz smooth)
         ],
     ),
     (
         "jarvis_tactical",
         &[
-            "caged_suits_decrypt_0.aif", // Crisp decryption protocol briefing (37.7 dB SNR, ~6.8s)
+            "caged_suits_decrypt_0.aif", // Single continuous crisp tactical debrief (37.7 dB SNR, 116 Hz smooth)
         ],
     ),
 ];

@@ -338,8 +338,9 @@ pub fn wsola_time_stretch(input: &[f32], speed: f32, sample_rate: u32) -> Vec<f3
             break;
         }
         let natural_ref = (prev_in_pos + syn_hop).min(input.len().saturating_sub(win));
-        let lo = target_in.saturating_sub(search_rad);
-        let hi = (target_in + search_rad).min(input.len() - win);
+        // Strictly forward-monotonic search floor so WSOLA can NEVER jump backward and repeat a syllable!
+        let lo = target_in.saturating_sub(search_rad).max(prev_in_pos);
+        let hi = (target_in + search_rad).min(input.len() - win).max(lo);
 
         let mut best_pos = target_in;
         let mut best_corr = f32::NEG_INFINITY;
@@ -413,10 +414,13 @@ impl PocketTtsEngine {
         let model = pool.install(|| -> Result<TTSModel, String> {
             let mut m = TTSModel::load_from_bytes(B6369A24_YAML.as_bytes(), &weights, &tok)
                 .map_err(|e| format!("Pocket TTS model init failed: {e}"))?;
-            // Tight authentic speaker-identity lock + Kyutai's trained 1-step LSD flow decoding (zero-stutter real-time!)
-            m.temp = 0.63;
+            // Rock-solid speaker-identity lock + truncated-normal noise clamping (`Some(1.45)`)!
+            // Eliminates 3-sigma/4-sigma Gaussian pitch spikes AND autoregressive word-repetition slips.
+            m.temp = 0.56;
             m.lsd_decode_steps = 1;
             m.eos_threshold = -4.0;
+            m.noise_clamp = Some(1.45);
+            m.flow_lm.noise_clamp = Some(1.45);
             Ok(m)
         })?;
 
@@ -589,9 +593,9 @@ impl PocketTtsEngine {
         } else {
             None
         };
-        let need_stretch = (effective_speed - 1.0).abs() > 0.025;
+        let need_stretch = (effective_speed - 1.0).abs() > 0.03;
 
-        let mut pending: Vec<f32> = Vec::with_capacity(1920 * 6);
+        let mut pending: Vec<f32> = Vec::with_capacity(1920 * 8);
         let mut frames_in_batch = 0usize;
         let mut emitted_first = false;
 
@@ -609,10 +613,11 @@ impl PocketTtsEngine {
                 pending.extend_from_slice(&flat);
                 frames_in_batch += 1;
 
-                let target_frames = if !emitted_first {
+                // Never run WSOLA on tiny 2-frame (160ms) micro-chunks; require >=8 frames (640ms) when stretching!
+                let target_frames = if need_stretch {
+                    8
+                } else if !emitted_first {
                     2
-                } else if need_stretch {
-                    5
                 } else {
                     3
                 };

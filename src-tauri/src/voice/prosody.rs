@@ -34,7 +34,7 @@ pub fn plan_clause_prosody(text: &str, expressive: bool) -> ProsodyPlan {
     if !expressive {
         return ProsodyPlan {
             emotion: VocalEmotion::Composed,
-            temperature: 0.60,
+            temperature: 0.52,
             speed_bias: 1.0,
             chest_body_db: 0.8,
             post_pause_ms: 130,
@@ -44,7 +44,7 @@ pub fn plan_clause_prosody(text: &str, expressive: bool) -> ProsodyPlan {
     let trimmed = text.trim();
     let lower = trimmed.to_ascii_lowercase();
 
-    // 1. Tactical / Urgent / Warning register
+    // 1. Tactical / Urgent / Warning register (crisp, focused, zero pitch drift)
     let tactical_hits = [
         "warning",
         "alert",
@@ -66,14 +66,14 @@ pub fn plan_clause_prosody(text: &str, expressive: bool) -> ProsodyPlan {
     if tactical_hits.iter().any(|k| lower.contains(k)) {
         return ProsodyPlan {
             emotion: VocalEmotion::Tactical,
-            temperature: 0.58,
-            speed_bias: 1.03,
-            chest_body_db: 0.6,
+            temperature: 0.52,
+            speed_bias: 1.0,
+            chest_body_db: 0.7,
             post_pause_ms: 110,
         };
     }
 
-    // 2. Dry British Wit / Playful Amusement register
+    // 2. Dry British Wit / Playful Amusement register (subtle lift, capped <= 0.60 so zero stutters/pitch jumps!)
     let wry_hits = [
         "i do try",
         "if i may",
@@ -101,10 +101,10 @@ pub fn plan_clause_prosody(text: &str, expressive: bool) -> ProsodyPlan {
     {
         return ProsodyPlan {
             emotion: VocalEmotion::Wry,
-            temperature: 0.69,
-            speed_bias: 0.99,
+            temperature: 0.60,
+            speed_bias: 1.0,
             chest_body_db: 1.0,
-            post_pause_ms: 175,
+            post_pause_ms: 165,
         };
     }
 
@@ -131,10 +131,10 @@ pub fn plan_clause_prosody(text: &str, expressive: bool) -> ProsodyPlan {
     if warm_hits.iter().any(|k| lower.contains(k)) {
         return ProsodyPlan {
             emotion: VocalEmotion::Warm,
-            temperature: 0.66,
-            speed_bias: 0.99,
-            chest_body_db: 1.2,
-            post_pause_ms: 165,
+            temperature: 0.58,
+            speed_bias: 1.0,
+            chest_body_db: 1.1,
+            post_pause_ms: 155,
         };
     }
 
@@ -157,39 +157,87 @@ pub fn plan_clause_prosody(text: &str, expressive: bool) -> ProsodyPlan {
     if trimmed.ends_with('?') || thoughtful_hits.iter().any(|k| lower.contains(k)) {
         return ProsodyPlan {
             emotion: VocalEmotion::Thoughtful,
-            temperature: 0.64,
+            temperature: 0.56,
             speed_bias: 1.0,
             chest_body_db: 0.9,
-            post_pause_ms: 190,
+            post_pause_ms: 175,
         };
     }
 
-    // 5. Default: Composed, crisp, authentic J.A.R.V.I.S. poise (tight speaker-identity lock!)
+    // 5. Default: Composed, crisp, pitch-locked authentic J.A.R.V.I.S. poise
     ProsodyPlan {
         emotion: VocalEmotion::Composed,
-        temperature: 0.63,
+        temperature: 0.56,
         speed_bias: 1.0,
         chest_body_db: 0.9,
-        post_pause_ms: 150,
+        post_pause_ms: 145,
     }
 }
 
-/// Shape written clause punctuation slightly so Pocket TTS produces organic human micro-pauses
-/// and expressive vocal inflection instead of rushed monotonic reading.
+/// Shape written clause punctuation so Pocket TTS produces organic human micro-pauses
+/// WITHOUT tokenizer stutter triggers (ellipses, repeated punctuation, duplicate words, trailing commas).
 pub fn shape_human_speech_cadence(clause: &str) -> String {
     let mut s = clause.trim().to_string();
     if s.is_empty() {
         return s;
     }
-    // Em-dashes & spaced hyphens -> comma-pause rhythm Pocket TTS phrases naturally with subtle pitch lift
-    s = s.replace(" — ", ", ").replace("—", ", ").replace(" – ", ", ");
-    // Semicolons become clean breath pauses
-    s = s.replace("; ", ", ");
-    // Ensure a crisp terminal cadence mark so Pocket TTS lands with natural falling/rising intonation
-    if !matches!(s.chars().last(), Some('.' | '!' | '?' | ',' | ':')) {
-        s.push('.');
+    // Ellipses, em-dashes & spaced hyphens -> clean single comma pause (prevents FlowLM attention stutters!)
+    s = s
+        .replace("...", ",")
+        .replace('…', ",")
+        .replace(" — ", ", ")
+        .replace('—', ", ")
+        .replace(" – ", ", ")
+        .replace(" -- ", ", ")
+        .replace("--", ", ");
+    // Semicolons become clean breath pauses; strip quotes/parens that disrupt SentencePiece alignment
+    s = s
+        .replace("; ", ", ")
+        .replace(['"', '“', '”', '(', ')', '[', ']'], " ");
+
+    // Collapse accidental consecutive duplicate words ("the the" -> "the") and extra whitespace
+    let mut deduped: Vec<&str> = Vec::new();
+    for word in s.split_whitespace() {
+        let cur_clean = word
+            .trim_matches(|c: char| !c.is_alphanumeric() && c != '\'')
+            .to_ascii_lowercase();
+        let prev_clean = deduped
+            .last()
+            .map(|w| {
+                w.trim_matches(|c: char| !c.is_alphanumeric() && c != '\'')
+                    .to_ascii_lowercase()
+            })
+            .unwrap_or_default();
+        if !cur_clean.is_empty() && cur_clean == prev_clean {
+            continue;
+        }
+        deduped.push(word);
     }
-    s
+    let mut out = deduped.join(" ");
+    // Clean up stray punctuation spacing (" ,", ",,", ",.")
+    out = out
+        .replace(" ,", ",")
+        .replace(" .", ".")
+        .replace(" ?", "?")
+        .replace(" !", "!")
+        .replace(",,", ",")
+        .replace("..", ".")
+        .replace(",.", ".")
+        .replace(".,", ".")
+        .trim()
+        .to_string();
+    if out.is_empty() {
+        return out;
+    }
+    // Never end a clause on a bare comma or colon (Pocket TTS hallucinates trailing words after dangling commas!)
+    if matches!(out.chars().last(), Some(',' | ':' | ';')) {
+        out.pop();
+        out = out.trim_end().to_string();
+    }
+    if !matches!(out.chars().last(), Some('.' | '!' | '?')) {
+        out.push('.');
+    }
+    out
 }
 
 #[cfg(test)]
@@ -200,17 +248,18 @@ mod tests {
     fn classifies_butler_emotions_and_temperatures_cleanly() {
         let warm = plan_clause_prosody("Good evening, sir. Consider it done.", true);
         assert_eq!(warm.emotion, VocalEmotion::Warm);
-        assert!(warm.temperature >= 0.64);
+        assert!(warm.temperature >= 0.56 && warm.temperature <= 0.60);
         assert!(warm.chest_body_db >= 1.0);
+        assert_eq!(warm.speed_bias, 1.0);
 
         let wry = plan_clause_prosody("If I may say so, sir, that's a rather ambitious schedule!", true);
         assert_eq!(wry.emotion, VocalEmotion::Wry);
-        assert!(wry.temperature >= 0.67);
+        assert!(wry.temperature >= 0.58 && wry.temperature <= 0.62);
 
         let tactical = plan_clause_prosody("Warning: two high-priority tasks are overdue.", true);
         assert_eq!(tactical.emotion, VocalEmotion::Tactical);
-        assert!(tactical.temperature < 0.61);
-        assert!(tactical.speed_bias > 1.0);
+        assert!(tactical.temperature <= 0.54);
+        assert_eq!(tactical.speed_bias, 1.0);
 
         let thoughtful = plan_clause_prosody("Would you like me to draft the captions as well?", true);
         assert_eq!(thoughtful.emotion, VocalEmotion::Thoughtful);
@@ -225,6 +274,10 @@ mod tests {
         assert_eq!(
             shape_human_speech_cadence("Shall we begin?"),
             "Shall we begin?"
+        );
+        assert_eq!(
+            shape_human_speech_cadence("Checking the the schedule... all set,"),
+            "Checking the schedule, all set."
         );
     }
 }

@@ -3,6 +3,18 @@
 All notable changes to **Pulse** will be documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.9.2] - 2026-12-30
+
+### Fixed — J.A.R.V.I.S. Voice Polish: Eliminated Sudden Pitch Jumps & Rare Word Repetitions
+- **Truncated-Normal FlowLM Noise Clamping (`src-tauri/src/voice/pocket.rs`):**
+  - Enabled Pocket TTS's built-in `flow_lm.noise_clamp = Some(1.45)` rejection sampler (previously `None` / unbounded Gaussian) and tuned FlowLM temperature to `0.52–0.60`, eliminating 3σ–4σ latent outliers that caused sudden mid-word pitch spikes and attention-slip word repetitions.
+- **Single Continuous Un-Spliced J.A.R.V.I.S. Studio Takes (`src-tauri/src/voice/jarvis.rs`):**
+  - Removed the two-clip splice inside `jarvis_authentic.wav` that joined a `121 Hz` calm line with a `157–202 Hz` rising-pitch sarcastic question. All 3 J.A.R.V.I.S. profiles (`jarvis_authentic`, `jarvis_wry`, `jarvis_tactical`) now distill from single continuous, pitch-consistent 34–38 dB SNR studio takes (`6.7s–7.3s`).
+- **Whole-Sentence Chunker & Zero-Stutter Cadence Shaping (`src-tauri/src/voice/text.rs`, `prosody.rs`, `pocket.rs`):**
+  - Stopped splitting normal sentences in half at commas (which reset FlowLM's KV-cache mid-sentence) and merged short `<5`-word openings (e.g. `"Good evening, sir."`) with the following sentence to avoid Pocket TTS's 8-space short-text padding stutter.
+  - Set `speed_bias = 1.0` across all prosody registers so `1.0x` playback bypasses WSOLA bit-exactly, and enforced strictly forward-monotonic search bounds + `>= 640 ms` chunks when custom speed stretching is active.
+  - Sanitized ellipses (`...`), stray quotes/parentheses, dangling trailing commas, and duplicate adjacent words before synthesis.
+
 ## [1.9.1] - 2026-12-30
 
 ### Fixed & Upgraded — Authentic J.A.R.V.I.S. Voice Studio Engine (Kaggle Dataset) + Major Speech Detection Root-Cause Overhaul

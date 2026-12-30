@@ -327,17 +327,16 @@ impl StreamingSentenceChunker {
 fn find_speech_boundary(s: &str, is_first_clause: bool) -> Option<usize> {
     let bytes = s.as_bytes();
     let len = bytes.len();
-    // Keep first clause brisk (~28+ chars at strong punctuation, or ~48+ chars at comma/semicolon)
-    // so DARWIN starts speaking in <750ms while preserving natural phrasing!
-    let min_strong = if is_first_clause { 14 } else { 22 };
-    let min_soft = if is_first_clause { 44 } else { 78 };
+    // Keep every spoken clause >= 5 words (never trigger Pocket TTS's <5-word 8-space padding stutter!)
+    // and NEVER split normal sentences in half at a comma (eliminates mid-sentence pitch resets!).
+    let min_strong = if is_first_clause { 30 } else { 38 };
+    let min_soft = 135;
 
     for (i, ch) in s.char_indices() {
         let next_i = i + ch.len_utf8();
         let followed_by_ws = next_i < len && s[next_i..].starts_with(char::is_whitespace);
 
         if (ch == '.' || ch == '!' || ch == '?') && followed_by_ws && i >= min_strong {
-            // Avoid splitting common abbreviations like "Dr.", "Mr.", "e.g.", "v1.5"
             let before = &s[..i];
             if ch == '.'
                 && (before.ends_with("Mr")
@@ -348,6 +347,10 @@ fn find_speech_boundary(s: &str, is_first_clause: bool) -> Option<usize> {
                     || before.ends_with("i.e")
                     || before.chars().last().map(|c| c.is_ascii_digit()).unwrap_or(false))
             {
+                continue;
+            }
+            // Wait for >= 5 words before splitting a short opener ("Good evening, sir.") so it merges smoothly!
+            if before.split_whitespace().count() < 5 && len < 140 {
                 continue;
             }
             return Some(next_i);
@@ -363,9 +366,9 @@ fn find_speech_boundary(s: &str, is_first_clause: bool) -> Option<usize> {
     }
 
     // Hard safety cap so very long run-on sentences still stream promptly
-    if len >= 180 {
-        if let Some(sp) = s[..180].rfind(' ') {
-            if sp > 60 {
+    if len >= 210 {
+        if let Some(sp) = s[..210].rfind(' ') {
+            if sp > 80 {
                 return Some(sp + 1);
             }
         }
@@ -491,12 +494,21 @@ mod tests {
     fn streaming_chunker_skips_think_and_emits_first_clause_early() {
         let mut chunker = StreamingSentenceChunker::new();
         assert!(chunker.push_delta("<think>planning").is_empty());
-        assert!(chunker.push_delta(" step 1</think>Good evening, sir. ").len() == 1);
-        let second = chunker.push_delta("All three tasks are scheduled for tomorrow. ");
-        assert_eq!(second, vec!["All three tasks are scheduled for tomorrow."]);
-        let rest = chunker.push_delta("Anything else?");
-        assert!(rest.is_empty());
-        assert_eq!(chunker.flush(), vec!["Anything else?"]);
+        // Short 3-word opener merges with next sentence instead of triggering Pocket TTS's <5-word stutter pad!
+        assert!(chunker.push_delta(" step 1</think>Good evening, sir. ").is_empty());
+        let first = chunker.push_delta("All three tasks are scheduled for tomorrow. ");
+        assert_eq!(
+            first,
+            vec!["Good evening, sir. All three tasks are scheduled for tomorrow."]
+        );
+        // Comma mid-sentence does NOT split and reset pitch!
+        assert!(chunker
+            .push_delta("If you would like, we can review the storyboard next.")
+            .is_empty());
+        assert_eq!(
+            chunker.flush(),
+            vec!["If you would like, we can review the storyboard next."]
+        );
     }
 
     #[test]
