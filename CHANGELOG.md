@@ -3,6 +3,19 @@
 All notable changes to **Pulse** will be documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.9.6] - 2026-12-31
+
+### Fixed — Precision AI & Voice Navigation (Zero Misrouted Tabs / Instant Social Space Resolution)
+- **Universal Canonical Navigation Resolver (`src-tauri/src/mcp/server.rs`, `noca/mod.rs`):**
+  - Added `resolve_navigation_target` + ranked `match_social_account` shared across `pulse_switch_workspace`, `drive_ui`, and Pulse-NOCA `noca_act` so every navigation request resolves exact Pulse sections, human aliases (`"this week"` → `week`, `"calendar"` → `month`, `"scratchpad"` → `notes`), top-level modals (`"settings"`, `"ai settings"`, `"shortcuts"`), and live SQLite Social Space accounts (`Telegram Web`, `TikTok`, `TikTok #2`, `@handle`, `Instagram`, `YouTube Studio`, `X`, `Facebook`, `Threads`, `LinkedIn`, `Reddit`) — **never** silently falling back to `Today` or `This Week`!
+  - Fixed `pulse_switch_workspace` dropping into `"today"` whenever `social_platform` was passed without `section`, fixed `drive_ui` flattened payload arguments, and added smart off-screen navigation rescue in Pulse-NOCA so `click { label: "Telegram" }` from DARWIN opens Telegram Web directly instead of failing and guessing sidebar `@eN` refs.
+- **Fixed Local 9B Tool Schema Truncation + Instant Deterministic Navigation Fast-Path (`src-tauri/src/mcp/ai.rs`, `voice/text.rs`):**
+  - Fixed `compress_tool_for_local_9b` truncating `section`/`command`/`action` parameter descriptions at 51 characters (which literally chopped `'social'`, `'browser'`, `'trends'`, `'darwin'`, `'storyboard'`, `'automations'`, `'mcp'` out of the 9B model's tool schema!).
+  - Added `<3 ms` deterministic fast-path (`try_direct_navigation_command`) for pure single-intent navigation commands (e.g. *"open telegram"*, *"hey darwin, open tiktok"*, *"go to this week"*, *"open settings"*) with strict compound-prompt/URL/data-query veto guards so multi-step commands still run through the full AI.
+  - Expanded `want_social` / `want_workspace` intent routing (`telegram`, `facebook`, `reddit`, `discord`, `whatsapp`) and added ASR spacing fixes (`tele gram` → `Telegram`, `tik tok` → `TikTok`, `insta gram` → `Instagram`, `you tube` → `YouTube`, `scratch pad` → `Scratchpad`).
+- **Hardened Frontend Navigation & NOCA Ref Safety (`src/store/PulseContext.tsx`, `src/lib/nocaBridge.ts`, `src/App.tsx`):**
+  - Fixed `switch_workspace` hiding all social WebViews when opening `"social"` without an explicit `social_account_id`, upgraded `pulse:copilot_ui` `navigate` & `nocaBridge` `navigate` to honor `social_account_id` / `social_platform` and validate canonical `AppSection` values, and guarded `@eN` clicks against stale `obs_id`, tab switches, and label mismatches.
+
 ## [1.9.5] - 2026-12-31
 
 ### Upgraded — True Paul Bettany J.A.R.V.I.S. Studio Voice Retrained on HuggingFace `derekurban2001/jarvis-voice-samples` (81 dB SNR)

@@ -426,13 +426,167 @@ impl NocaManager {
         } else {
             // Controller 1: Pulse Desktop React UI Controller!
             let mut payload = merged.clone();
+            let mut effective_action = action.clone();
+
+            // Canonicalize navigate / open / switch commands via Pulse's universal navigation resolver
+            // so `navigate { section: "telegram" }` or `{ section: "settings" }` ALWAYS lands on the exact target!
+            if matches!(
+                effective_action.as_str(),
+                "navigate"
+                    | "open"
+                    | "goto"
+                    | "go_to"
+                    | "switch"
+                    | "switch_workspace"
+                    | "open_tab"
+                    | "open_section"
+                    | "open_social"
+            ) {
+                let raw_sec = payload
+                    .get("section")
+                    .or_else(|| payload.get("tab"))
+                    .or_else(|| payload.get("target"))
+                    .or_else(|| payload.get("destination"))
+                    .or_else(|| payload.get("label"))
+                    .and_then(|v| v.as_str());
+                let raw_plat = payload
+                    .get("social_platform")
+                    .or_else(|| payload.get("platform"))
+                    .and_then(|v| v.as_str());
+                let raw_acc = payload
+                    .get("social_account_id")
+                    .or_else(|| payload.get("account_id"))
+                    .and_then(|v| v.as_str());
+                match crate::mcp::server::resolve_navigation_target(db, raw_sec, raw_plat, raw_acc) {
+                    Ok(crate::mcp::server::ResolvedNavTarget::Social {
+                        account_id,
+                        display_name,
+                        platform,
+                    }) => {
+                        effective_action = "navigate".to_string();
+                        if let Some(obj) = payload.as_object_mut() {
+                            obj.insert("section".to_string(), json!("social"));
+                            obj.insert("social_account_id".to_string(), json!(account_id));
+                            obj.insert("social_platform".to_string(), json!(platform));
+                            obj.insert("display_name".to_string(), json!(display_name));
+                        }
+                    }
+                    Ok(crate::mcp::server::ResolvedNavTarget::Modal {
+                        modal,
+                        tab,
+                        display_name,
+                    }) => {
+                        effective_action = "open_modal".to_string();
+                        if let Some(obj) = payload.as_object_mut() {
+                            obj.insert("modal".to_string(), json!(modal));
+                            if let Some(t) = tab {
+                                obj.insert("tab".to_string(), json!(t));
+                            }
+                            obj.insert("display_name".to_string(), json!(display_name));
+                        }
+                    }
+                    Ok(crate::mcp::server::ResolvedNavTarget::Section {
+                        section,
+                        display_name,
+                    }) => {
+                        effective_action = "navigate".to_string();
+                        if let Some(obj) = payload.as_object_mut() {
+                            obj.insert("section".to_string(), json!(section));
+                            obj.insert("display_name".to_string(), json!(display_name));
+                        }
+                    }
+                    Err(err) => {
+                        return Ok(json!({
+                            "ok": false,
+                            "action": action,
+                            "error": err,
+                        }));
+                    }
+                }
+            }
+
             if let Some(obj) = payload.as_object_mut() {
                 obj.insert("kind".to_string(), json!("act"));
-                obj.insert("action".to_string(), json!(action));
+                obj.insert("action".to_string(), json!(effective_action));
                 obj.insert("highlight".to_string(), json!(cfg.highlight_actions));
             }
-            self.dispatch_app_request(&app, payload, Duration::from_millis(4500))
-                .await
+            let mut app_res = self
+                .dispatch_app_request(&app, payload, Duration::from_millis(4500))
+                .await;
+
+            // Smart off-screen navigation rescue: if an AI called `click { label: "Telegram" }` while on DARWIN
+            // (where the Social drawer isn't open), automatically resolve & navigate directly instead of failing
+            // and letting a small model hallucinate a wrong `@eN` sidebar ref!
+            if effective_action == "click" {
+                let failed = app_res
+                    .as_ref()
+                    .ok()
+                    .and_then(|v| v.get("ok").and_then(|b| b.as_bool()))
+                    == Some(false);
+                let has_explicit_ref = merged
+                    .get("ref")
+                    .and_then(|v| v.as_str())
+                    .map(|s| !s.trim().is_empty())
+                    .unwrap_or(false)
+                    || merged
+                        .get("selector")
+                        .and_then(|v| v.as_str())
+                        .map(|s| !s.trim().is_empty())
+                        .unwrap_or(false);
+                if failed && !has_explicit_ref {
+                    if let Some(lbl) = merged
+                        .get("label")
+                        .or_else(|| merged.get("target"))
+                        .and_then(|v| v.as_str())
+                    {
+                        if let Ok(resolved) =
+                            crate::mcp::server::resolve_navigation_target(db, Some(lbl), None, None)
+                        {
+                            let nav_payload = match resolved {
+                                crate::mcp::server::ResolvedNavTarget::Social {
+                                    account_id,
+                                    display_name,
+                                    platform,
+                                } => json!({
+                                    "kind": "act",
+                                    "action": "navigate",
+                                    "section": "social",
+                                    "social_account_id": account_id,
+                                    "social_platform": platform,
+                                    "display_name": display_name,
+                                    "highlight": cfg.highlight_actions,
+                                }),
+                                crate::mcp::server::ResolvedNavTarget::Modal {
+                                    modal,
+                                    tab,
+                                    display_name,
+                                } => json!({
+                                    "kind": "act",
+                                    "action": "open_modal",
+                                    "modal": modal,
+                                    "tab": tab,
+                                    "display_name": display_name,
+                                    "highlight": cfg.highlight_actions,
+                                }),
+                                crate::mcp::server::ResolvedNavTarget::Section {
+                                    section,
+                                    display_name,
+                                } => json!({
+                                    "kind": "act",
+                                    "action": "navigate",
+                                    "section": section,
+                                    "display_name": display_name,
+                                    "highlight": cfg.highlight_actions,
+                                }),
+                            };
+                            app_res = self
+                                .dispatch_app_request(&app, nav_payload, Duration::from_millis(4500))
+                                .await;
+                        }
+                    }
+                }
+            }
+            app_res
         };
 
         let elapsed = started.elapsed().as_millis() as u64;

@@ -542,18 +542,17 @@ pub fn builtin_tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "pulse_switch_workspace",
-            "description": "Navigate Pulse's live desktop UI to any view, open a Storyboard, launch a specific Social Space account in Split-View, toggle No-Feed blocker, or engage Focus Shield.",
+            "description": "Navigate Pulse's live desktop UI to any section, Social Space account (e.g. Telegram, TikTok, Instagram, YouTube, X, Facebook, Threads, LinkedIn, Reddit), modal (e.g. settings, shortcuts), or Storyboard.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "section": { "type": "string", "description": "'today', 'week', 'month', 'goals', 'notes', 'analytics', 'storyboard', 'drafts', 'clipboard', 'social', 'local_ai', 'automations', or 'mcp'" },
-                    "social_account_id": { "type": "string", "description": "Optional exact social account ID when switching among multiple accounts on the same platform" },
-                    "social_platform": { "type": "string", "description": "Optional platform, account name, or @handle label when section='social' (e.g. 'tiktok', 'TikTok Creator', '@agency')" },
+                    "section": { "type": "string", "description": "inbox|today|week|month|goals|filters|notes|analytics|storyboard|drafts|clipboard|social|browser|trends|darwin|automations|mcp (or social app / modal name)" },
+                    "social_account_id": { "type": "string", "description": "Optional exact social account ID when switching among multiple accounts" },
+                    "social_platform": { "type": "string", "description": "Social platform, account name, or @handle (e.g. 'telegram', 'tiktok', 'TikTok #2', '@drwn_ae', 'instagram', 'youtube', 'x')" },
                     "split_view": { "type": "string", "description": "'none', 'tasks', 'drafts', or 'notes'" },
                     "board_id": { "type": "string", "description": "Optional Storyboard ID to open" },
                     "focus_shield": { "type": "boolean" }
-                },
-                "required": ["section"]
+                }
             }
         }),
         json!({
@@ -2345,48 +2344,84 @@ pub fn execute_builtin_tool(db: &Database, name: &str, args: &Value) -> Result<V
             }))
         }
         "pulse_switch_workspace" => {
-            let section = args
+            let raw_section = args
                 .get("section")
-                .and_then(|v| v.as_str())
-                .unwrap_or("today");
+                .or_else(|| args.get("tab"))
+                .or_else(|| args.get("target"))
+                .or_else(|| args.get("destination"))
+                .or_else(|| args.get("view"))
+                .or_else(|| args.get("app"))
+                .or_else(|| args.get("name"))
+                .and_then(|v| v.as_str());
             let social_account_id = args
                 .get("social_account_id")
-                .and_then(|v| v.as_str())
-                .filter(|s| !s.trim().is_empty())
-                .map(|s| s.trim().to_string())
-                .or_else(|| {
-                    args.get("social_platform")
-                        .and_then(|v| v.as_str())
-                        .and_then(|plat| {
-                            let needle = plat.trim().to_ascii_lowercase();
-                            let list = db.list_social_accounts().ok()?;
-                            list.iter()
-                                .find(|a| {
-                                    (!a.account_label.is_empty()
-                                        && a.account_label.to_ascii_lowercase().contains(&needle))
-                                        || a.name.to_ascii_lowercase().contains(&needle)
-                                })
-                                .or_else(|| {
-                                    list.iter().find(|a| {
-                                        a.platform.to_ascii_lowercase().contains(&needle)
-                                    })
-                                })
-                                .map(|a| a.id.clone())
-                        })
-                });
-            Ok(json!({
-                "ok": true,
-                "section": section,
-                "social_account_id": social_account_id,
-                "ui_action": {
-                    "type": "switch_workspace",
+                .or_else(|| args.get("account_id"))
+                .and_then(|v| v.as_str());
+            let social_platform = args
+                .get("social_platform")
+                .or_else(|| args.get("platform"))
+                .or_else(|| args.get("account"))
+                .and_then(|v| v.as_str());
+
+            match resolve_navigation_target(db, raw_section, social_platform, social_account_id) {
+                Ok(ResolvedNavTarget::Social {
+                    account_id,
+                    display_name,
+                    platform,
+                }) => Ok(json!({
+                    "ok": true,
+                    "section": "social",
+                    "display_name": display_name,
+                    "social_account_id": account_id,
+                    "social_platform": platform,
+                    "ui_action": {
+                        "type": "switch_workspace",
+                        "section": "social",
+                        "social_account_id": account_id,
+                        "social_platform": platform,
+                        "display_name": display_name,
+                        "split_view": args.get("split_view").and_then(|v| v.as_str()),
+                        "board_id": args.get("board_id").and_then(|v| v.as_str()),
+                        "focus_shield": args.get("focus_shield").and_then(|v| v.as_bool())
+                    }
+                })),
+                Ok(ResolvedNavTarget::Modal {
+                    modal,
+                    tab,
+                    display_name,
+                }) => Ok(json!({
+                    "ok": true,
+                    "modal": modal,
+                    "tab": tab,
+                    "display_name": display_name,
+                    "copilot_ui": {
+                        "command": "open_modal",
+                        "payload": { "modal": modal, "tab": tab }
+                    }
+                })),
+                Ok(ResolvedNavTarget::Section {
+                    section,
+                    display_name,
+                }) => Ok(json!({
+                    "ok": true,
                     "section": section,
-                    "social_account_id": social_account_id,
-                    "split_view": args.get("split_view").and_then(|v| v.as_str()),
-                    "board_id": args.get("board_id").and_then(|v| v.as_str()),
-                    "focus_shield": args.get("focus_shield").and_then(|v| v.as_bool())
-                }
-            }))
+                    "display_name": display_name,
+                    "social_account_id": Value::Null,
+                    "ui_action": {
+                        "type": "switch_workspace",
+                        "section": section,
+                        "display_name": display_name,
+                        "date": args.get("date").and_then(|v| v.as_str()),
+                        "split_view": args.get("split_view").and_then(|v| v.as_str()),
+                        "board_id": args.get("board_id").and_then(|v| v.as_str()),
+                        "focus_shield": args.get("focus_shield").and_then(|v| v.as_bool())
+                    }
+                })),
+                Err(err) => Ok(json!({
+                    "ok": false,
+                    "error": err
+                })),
+            }
         }
         "pulse_manage_social_account" => execute_manage_social_account_tool(db, args),
         "pulse_list_automations" => {
@@ -2800,11 +2835,152 @@ pub fn execute_builtin_tool(db: &Database, name: &str, args: &Value) -> Result<V
             let command = args
                 .get("command")
                 .and_then(|v| v.as_str())
-                .unwrap_or("navigate");
-            let payload = args
+                .unwrap_or("navigate")
+                .trim();
+            let cmd_lower = command.to_ascii_lowercase();
+            let mut payload = args
                 .get("payload")
                 .cloned()
+                .filter(|v| v.is_object())
                 .unwrap_or_else(|| json!({}));
+
+            // Merge top-level flattened args into payload (9B models often omit nesting under `payload`)
+            if let (Some(src), Some(dst)) = (args.as_object(), payload.as_object_mut()) {
+                for (k, v) in src {
+                    if k != "command" && k != "payload" && !dst.contains_key(k) {
+                        dst.insert(k.clone(), v.clone());
+                    }
+                }
+            }
+
+            if matches!(
+                cmd_lower.as_str(),
+                "navigate"
+                    | "open"
+                    | "goto"
+                    | "go_to"
+                    | "switch"
+                    | "switch_workspace"
+                    | "open_tab"
+                    | "open_section"
+                    | "open_social"
+            ) {
+                let raw_section = payload
+                    .get("section")
+                    .or_else(|| payload.get("tab"))
+                    .or_else(|| payload.get("target"))
+                    .or_else(|| payload.get("destination"))
+                    .or_else(|| payload.get("view"))
+                    .or_else(|| payload.get("app"))
+                    .or_else(|| payload.get("name"))
+                    .and_then(|v| v.as_str());
+                let social_platform = payload
+                    .get("social_platform")
+                    .or_else(|| payload.get("platform"))
+                    .or_else(|| payload.get("account"))
+                    .and_then(|v| v.as_str());
+                let social_account_id = payload
+                    .get("social_account_id")
+                    .or_else(|| payload.get("account_id"))
+                    .and_then(|v| v.as_str());
+
+                return match resolve_navigation_target(db, raw_section, social_platform, social_account_id) {
+                    Ok(ResolvedNavTarget::Social {
+                        account_id,
+                        display_name,
+                        platform,
+                    }) => {
+                        let nav_payload = json!({
+                            "section": "social",
+                            "social_account_id": account_id,
+                            "social_platform": platform,
+                            "display_name": display_name,
+                            "split_view": payload.get("split_view").and_then(|v| v.as_str()),
+                        });
+                        Ok(json!({
+                            "ok": true,
+                            "command": "navigate",
+                            "section": "social",
+                            "social_account_id": account_id,
+                            "display_name": display_name,
+                            "payload": nav_payload,
+                            "copilot_ui": {
+                                "command": "navigate",
+                                "payload": nav_payload
+                            }
+                        }))
+                    }
+                    Ok(ResolvedNavTarget::Modal {
+                        modal,
+                        tab,
+                        display_name,
+                    }) => {
+                        let modal_payload = json!({ "modal": modal, "tab": tab });
+                        Ok(json!({
+                            "ok": true,
+                            "command": "open_modal",
+                            "modal": modal,
+                            "tab": tab,
+                            "display_name": display_name,
+                            "payload": modal_payload,
+                            "copilot_ui": {
+                                "command": "open_modal",
+                                "payload": modal_payload
+                            }
+                        }))
+                    }
+                    Ok(ResolvedNavTarget::Section {
+                        section,
+                        display_name,
+                    }) => {
+                        let mut nav_payload = payload.clone();
+                        if let Some(obj) = nav_payload.as_object_mut() {
+                            obj.insert("section".to_string(), json!(section));
+                            obj.insert("display_name".to_string(), json!(display_name));
+                        }
+                        Ok(json!({
+                            "ok": true,
+                            "command": "navigate",
+                            "section": section,
+                            "display_name": display_name,
+                            "payload": nav_payload,
+                            "copilot_ui": {
+                                "command": "navigate",
+                                "payload": nav_payload
+                            }
+                        }))
+                    }
+                    Err(err) => Ok(json!({
+                        "ok": false,
+                        "command": command,
+                        "error": err
+                    })),
+                };
+            }
+
+            if cmd_lower == "open_social_split" {
+                let raw_id = payload
+                    .get("social_account_id")
+                    .or_else(|| payload.get("account_id"))
+                    .and_then(|v| v.as_str());
+                let raw_plat = payload
+                    .get("social_platform")
+                    .or_else(|| payload.get("platform"))
+                    .or_else(|| payload.get("target"))
+                    .or_else(|| payload.get("name"))
+                    .and_then(|v| v.as_str());
+                let resolved_acc = raw_id
+                    .and_then(|id| match_social_account(db, id))
+                    .or_else(|| raw_plat.and_then(|p| match_social_account(db, p)));
+                if let Some(acc) = resolved_acc {
+                    if let Some(obj) = payload.as_object_mut() {
+                        obj.insert("social_account_id".to_string(), json!(acc.id));
+                        obj.insert("social_platform".to_string(), json!(acc.platform));
+                        obj.insert("display_name".to_string(), json!(acc.name));
+                    }
+                }
+            }
+
             Ok(json!({
                 "ok": true,
                 "command": command,
@@ -4533,10 +4709,13 @@ pub async fn execute_live_cognitive_tool(
             }
             let mut res = execute_builtin_tool(db, "drive_ui", args);
             if let Ok(ref mut v) = res {
-                if let Some(ui) = v.get("copilot_ui").cloned() {
-                    mcp.emit_event("pulse:copilot_ui", ui).await;
-                    if let Some(obj) = v.as_object_mut() {
-                        obj.insert("copilot_ui_emitted".to_string(), json!(true));
+                let ok = v.get("ok").and_then(|b| b.as_bool()).unwrap_or(true);
+                if ok {
+                    if let Some(ui) = v.get("copilot_ui").cloned() {
+                        mcp.emit_event("pulse:copilot_ui", ui).await;
+                        if let Some(obj) = v.as_object_mut() {
+                            obj.insert("copilot_ui_emitted".to_string(), json!(true));
+                        }
                     }
                 }
             }
@@ -4956,7 +5135,17 @@ pub fn record_tool_mutation_to_ledger(
             ("workspace", "run", None, format!("Focus {m}m"), "Today > Focus".to_string(), format!("Controlled {m}m focus timer"))
         }
         "pulse_apply_preset" | "pulse_switch_workspace" | "drive_ui" => {
-            let sec = result.get("section").or_else(|| result.pointer("/preset/name")).or_else(|| result.get("command")).and_then(|v| v.as_str()).unwrap_or("workspace");
+            if result.get("ok").and_then(|v| v.as_bool()) == Some(false) {
+                return false;
+            }
+            let sec = result
+                .get("display_name")
+                .or_else(|| result.get("section"))
+                .or_else(|| result.pointer("/preset/name"))
+                .or_else(|| result.get("modal"))
+                .or_else(|| result.get("command"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("workspace");
             ("workspace", "navigate", None, sec.to_string(), format!("Workspace > {sec}"), format!("Switched UI -> {sec}"))
         }
         "pulse_manage_social_account" => {
@@ -5772,6 +5961,443 @@ fn execute_manage_social_account_tool(db: &Database, args: &Value) -> Result<Val
     }
 }
 
+/// Canonical UI navigation destination resolved from any section, alias, modal, or live SQLite Social Space.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ResolvedNavTarget {
+    Section {
+        section: String,
+        display_name: String,
+    },
+    Social {
+        account_id: Option<String>,
+        display_name: String,
+        platform: Option<String>,
+    },
+    Modal {
+        modal: String,
+        tab: Option<String>,
+        display_name: String,
+    },
+}
+
+/// Normalize a user or LLM navigation phrase (strip filler words, punctuation, underscores/hyphens).
+pub fn normalize_nav_phrase(raw: &str) -> String {
+    let mut s = raw
+        .trim()
+        .trim_matches(['.', ',', '!', '?', ';', ':', '"', '\'', '`'])
+        .to_ascii_lowercase()
+        .replace(['_', '-'], " ");
+    s = s.split_whitespace().collect::<Vec<_>>().join(" ");
+
+    loop {
+        let before = s.clone();
+        for prefix in [
+            "the ",
+            "my ",
+            "our ",
+            "a ",
+            "an ",
+            "pulse ",
+            "pulse's ",
+            "tab ",
+            "page ",
+            "view ",
+            "section ",
+            "panel ",
+            "workspace ",
+            "chamber ",
+        ] {
+            if let Some(rest) = s.strip_prefix(prefix) {
+                let r = rest.trim();
+                if !r.is_empty() {
+                    s = r.to_string();
+                }
+            }
+        }
+        for suffix in [
+            " please",
+            " right now",
+            " now",
+            " for me",
+            " tab",
+            " page",
+            " view",
+            " section",
+            " panel",
+            " window",
+            " workspace",
+            " chamber",
+            " app",
+            " screen",
+        ] {
+            if let Some(rest) = s.strip_suffix(suffix) {
+                let r = rest.trim();
+                if !r.is_empty() {
+                    s = r.to_string();
+                }
+            }
+        }
+        if s == before {
+            break;
+        }
+    }
+    s
+}
+
+fn canonical_social_platform_alias(norm: &str) -> Option<&'static str> {
+    match norm {
+        "telegram" | "telegram web" | "tg" | "tele" => Some("telegram"),
+        "tiktok" | "tik tok" | "tiktok studio" => Some("tiktok"),
+        "instagram" | "insta" | "ig" => Some("instagram"),
+        "youtube" | "you tube" | "youtube studio" | "yt" | "yt studio" => Some("youtube"),
+        "twitter" | "x" | "x twitter" | "x / twitter" | "x/twitter" => Some("x"),
+        "facebook" | "fb" => Some("facebook"),
+        "threads" => Some("threads"),
+        "linkedin" | "linked in" => Some("linkedin"),
+        "reddit" => Some("reddit"),
+        "discord" => Some("discord"),
+        "whatsapp" | "whats app" => Some("whatsapp"),
+        _ => None,
+    }
+}
+
+/// Match a live SQLite Social Space account by exact ID, @handle, display name, multi-account qualifier (e.g. `tiktok #2`),
+/// or canonical platform key (`telegram`, `tiktok`, `instagram`, `youtube`, `x`, `facebook`, `threads`, `linkedin`, `reddit`).
+pub fn match_social_account(db: &Database, raw_query: &str) -> Option<crate::models::SocialAccount> {
+    let trimmed = raw_query.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let accounts = db.list_social_accounts().ok()?;
+    if accounts.is_empty() {
+        return None;
+    }
+
+    let raw_lower = trimmed.to_ascii_lowercase();
+    let norm = normalize_nav_phrase(trimmed);
+    let norm_no_at = norm.trim_start_matches('@');
+    let raw_no_at = raw_lower.trim_start_matches('@');
+
+    // 1. Exact account ID
+    if let Some(acc) = accounts.iter().find(|a| a.id.eq_ignore_ascii_case(trimmed)) {
+        return Some(acc.clone());
+    }
+
+    // 2. Exact @handle / account_label
+    if let Some(acc) = accounts.iter().find(|a| {
+        let lbl = a.account_label.trim().to_ascii_lowercase();
+        let lbl_no_at = lbl.trim_start_matches('@');
+        !lbl_no_at.is_empty() && (lbl == raw_lower || lbl_no_at == raw_no_at || lbl_no_at == norm_no_at)
+    }) {
+        return Some(acc.clone());
+    }
+
+    // 3. Exact display name match (normalized or raw)
+    if let Some(acc) = accounts.iter().find(|a| {
+        let name_l = a.name.trim().to_ascii_lowercase();
+        let name_norm = normalize_nav_phrase(&a.name);
+        name_l == raw_lower || name_norm == norm
+    }) {
+        return Some(acc.clone());
+    }
+
+    // 4. Multi-token specific account qualifier (e.g., "tiktok #2", "tiktok 2", "tiktok drwn_productions")
+    let tokens: Vec<String> = norm
+        .split_whitespace()
+        .map(|t| t.trim_start_matches(['@', '#']).to_string())
+        .filter(|t| !t.is_empty())
+        .collect();
+    if tokens.len() >= 2 {
+        if let Some(acc) = accounts.iter().find(|a| {
+            let hay = format!(
+                "{} {} {}",
+                a.name.to_ascii_lowercase().replace('#', ""),
+                a.account_label.to_ascii_lowercase().replace('@', ""),
+                a.platform.to_ascii_lowercase()
+            );
+            tokens.iter().all(|tok| hay.contains(tok.as_str()))
+        }) {
+            return Some(acc.clone());
+        }
+    }
+
+    // 5. Canonical platform alias match (first account by sort_order on that platform)
+    if let Some(plat) = canonical_social_platform_alias(&norm) {
+        if let Some(acc) = accounts
+            .iter()
+            .find(|a| a.platform.eq_ignore_ascii_case(plat))
+        {
+            return Some(acc.clone());
+        }
+    }
+
+    // 6. Direct platform key match (supports user-added custom platforms like "bluesky", "twitch", etc.)
+    if let Some(acc) = accounts
+        .iter()
+        .find(|a| a.platform.eq_ignore_ascii_case(&norm))
+    {
+        return Some(acc.clone());
+    }
+
+    // 7. Safe >=3-char substring match on display name or handle
+    if norm_no_at.len() >= 3 {
+        if let Some(acc) = accounts.iter().find(|a| {
+            let name_l = a.name.to_ascii_lowercase();
+            let lbl_l = a.account_label.to_ascii_lowercase();
+            name_l.contains(norm_no_at) || (!lbl_l.is_empty() && lbl_l.contains(norm_no_at))
+        }) {
+            return Some(acc.clone());
+        }
+    }
+
+    None
+}
+
+/// Canonical Pulse navigation resolver used across `pulse_switch_workspace`, `drive_ui`, Pulse-NOCA,
+/// and DARWIN's deterministic fast-path. NEVER silently falls back to `today` or `week` on unknown inputs!
+pub fn resolve_navigation_target(
+    db: &Database,
+    raw_section: Option<&str>,
+    social_platform: Option<&str>,
+    social_account_id: Option<&str>,
+) -> Result<ResolvedNavTarget, String> {
+    let acc_id_arg = social_account_id.map(str::trim).filter(|s| !s.is_empty());
+    let plat_arg = social_platform.map(str::trim).filter(|s| !s.is_empty());
+    let sec_arg = raw_section.map(str::trim).filter(|s| !s.is_empty());
+
+    // 1. Explicit `social_account_id` or `social_platform` ALWAYS wins and routes to Social Spaces!
+    if let Some(id_q) = acc_id_arg {
+        if let Some(acc) = match_social_account(db, id_q) {
+            return Ok(ResolvedNavTarget::Social {
+                account_id: Some(acc.id),
+                display_name: acc.name,
+                platform: Some(acc.platform),
+            });
+        }
+        return Ok(ResolvedNavTarget::Social {
+            account_id: Some(id_q.to_string()),
+            display_name: "Social Spaces".to_string(),
+            platform: plat_arg.map(|s| s.to_ascii_lowercase()),
+        });
+    }
+
+    if let Some(plat_q) = plat_arg {
+        if let Some(acc) = match_social_account(db, plat_q) {
+            return Ok(ResolvedNavTarget::Social {
+                account_id: Some(acc.id),
+                display_name: acc.name,
+                platform: Some(acc.platform),
+            });
+        }
+        let norm_plat = normalize_nav_phrase(plat_q);
+        return Ok(ResolvedNavTarget::Social {
+            account_id: None,
+            display_name: "Social Spaces".to_string(),
+            platform: Some(
+                canonical_social_platform_alias(&norm_plat)
+                    .map(str::to_string)
+                    .unwrap_or(norm_plat),
+            ),
+        });
+    }
+
+    let Some(raw) = sec_arg else {
+        return Err(
+            "Missing navigation destination (`section`, `social_platform`, or `social_account_id`)."
+                .to_string(),
+        );
+    };
+
+    let norm = normalize_nav_phrase(raw);
+
+    // 2. Modals (unambiguous modal names)
+    match norm.as_str() {
+        "settings" | "setting" | "preferences" | "preference" | "prefs" | "config"
+        | "configuration" => {
+            return Ok(ResolvedNavTarget::Modal {
+                modal: "settings".to_string(),
+                tab: None,
+                display_name: "Settings".to_string(),
+            });
+        }
+        "ai settings" | "api settings" | "cloud apis" | "cloud api" | "api keys" | "api key"
+        | "local engine settings" | "model settings" => {
+            return Ok(ResolvedNavTarget::Modal {
+                modal: "settings".to_string(),
+                tab: Some("ai".to_string()),
+                display_name: "Settings (AI & Cloud APIs)".to_string(),
+            });
+        }
+        "vault settings" | "backup settings" | "backups" => {
+            return Ok(ResolvedNavTarget::Modal {
+                modal: "settings".to_string(),
+                tab: Some("vault".to_string()),
+                display_name: "Settings (Vault & Backups)".to_string(),
+            });
+        }
+        "manual" | "app manual" | "user manual" | "pulse manual" | "guide" => {
+            return Ok(ResolvedNavTarget::Modal {
+                modal: "settings".to_string(),
+                tab: Some("manual".to_string()),
+                display_name: "App Manual".to_string(),
+            });
+        }
+        "shortcuts" | "shortcut" | "keyboard shortcuts" | "hotkeys" | "keybinds" => {
+            return Ok(ResolvedNavTarget::Modal {
+                modal: "shortcuts".to_string(),
+                tab: None,
+                display_name: "Keyboard Shortcuts".to_string(),
+            });
+        }
+        "command palette" | "palette" | "quick search" => {
+            return Ok(ResolvedNavTarget::Modal {
+                modal: "command_palette".to_string(),
+                tab: None,
+                display_name: "Command Palette".to_string(),
+            });
+        }
+        "triage" | "triage deck" | "inbox triage" => {
+            return Ok(ResolvedNavTarget::Modal {
+                modal: "triage".to_string(),
+                tab: None,
+                display_name: "Triage Deck".to_string(),
+            });
+        }
+        "copilot" | "co pilot" | "copilot drawer" | "ai drawer" | "assistant drawer" => {
+            return Ok(ResolvedNavTarget::Modal {
+                modal: "copilot_drawer".to_string(),
+                tab: None,
+                display_name: "Co-Pilot Drawer".to_string(),
+            });
+        }
+        "add social" | "new social" | "add social account" | "add account" => {
+            return Ok(ResolvedNavTarget::Modal {
+                modal: "add_social".to_string(),
+                tab: None,
+                display_name: "Add Social Account".to_string(),
+            });
+        }
+        "browser customize" | "browser settings" => {
+            return Ok(ResolvedNavTarget::Modal {
+                modal: "browser_customize".to_string(),
+                tab: None,
+                display_name: "Browser Settings".to_string(),
+            });
+        }
+        "rollover" | "overdue rollover" | "overdue rescue" => {
+            return Ok(ResolvedNavTarget::Modal {
+                modal: "rollover".to_string(),
+                tab: None,
+                display_name: "Overdue Rollover".to_string(),
+            });
+        }
+        "update" | "updates" | "check for updates" => {
+            return Ok(ResolvedNavTarget::Modal {
+                modal: "update".to_string(),
+                tab: None,
+                display_name: "Pulse Updates".to_string(),
+            });
+        }
+        _ => {}
+    }
+
+    // 3. Canonical Pulse sections & human aliases
+    let matched_section: Option<(&'static str, &'static str)> = match norm.as_str() {
+        "inbox" | "backlog" | "unscheduled" => Some(("inbox", "Inbox")),
+        "today" | "daily" | "day" | "plan" | "planner" | "tasks" | "task" | "reminders"
+        | "reminder" | "todo" | "to do" | "todos" => Some(("today", "Today")),
+        "week" | "this week" | "weekly" | "plan week" | "plan this week" | "weekly plan" => {
+            Some(("week", "This Week"))
+        }
+        "month" | "this month" | "monthly" | "calendar" | "schedule" | "month calendar"
+        | "monthly calendar" => Some(("month", "This Month")),
+        "goals" | "goal" | "okrs" | "okr" | "goals and okrs" | "goals & okrs" | "objectives"
+        | "milestones" => Some(("goals", "Goals & OKRs")),
+        "filters" | "filter" | "smart filters" | "smart filter" | "overdue" => {
+            Some(("filters", "Smart Filters"))
+        }
+        "notes" | "note" | "scratchpad" | "scratch pad" | "journal" | "notepad" => {
+            Some(("notes", "Scratchpad"))
+        }
+        "analytics" | "stats" | "statistics" | "metrics" | "productivity analytics" => {
+            Some(("analytics", "Analytics"))
+        }
+        "storyboard" | "storyboards" | "board" | "studio" | "creative studio" | "video studio" => {
+            Some(("storyboard", "Storyboard Studio"))
+        }
+        "drafts" | "draft" | "captions" | "caption" | "caption vault" | "content drafts" => {
+            Some(("drafts", "Caption Vault"))
+        }
+        "clipboard" | "clipboard vault" | "clips" | "snippets" => {
+            Some(("clipboard", "Clipboard Vault"))
+        }
+        "browser" | "web" | "web browser" | "pulse browser" | "internet" => {
+            Some(("browser", "Pulse Browser"))
+        }
+        "trends" | "trend" | "trends radar" | "trend radar" | "radar" | "trends dashboard"
+        | "trending" => Some(("trends", "Trends Radar")),
+        "darwin" | "local ai" | "ai" | "ai core" | "ai studio" | "brain" | "neural"
+        | "constellation" | "constellations" | "second brain" | "home" => {
+            Some(("darwin", "DARWIN"))
+        }
+        "automations" | "automation" | "workflows" | "workflow" | "flows" => {
+            Some(("automations", "Automations"))
+        }
+        "mcp" | "mcp hub" | "mcp protocol" | "mcp servers" | "integrations" => {
+            Some(("mcp", "MCP Protocol"))
+        }
+        _ => None,
+    };
+
+    if let Some((sec, label)) = matched_section {
+        return Ok(ResolvedNavTarget::Section {
+            section: sec.to_string(),
+            display_name: label.to_string(),
+        });
+    }
+
+    if matches!(
+        norm.as_str(),
+        "social" | "socials" | "social media" | "social spaces" | "social space" | "social accounts"
+    ) {
+        return Ok(ResolvedNavTarget::Social {
+            account_id: None,
+            display_name: "Social Spaces".to_string(),
+            platform: None,
+        });
+    }
+
+    // 4. Live SQLite Social Space accounts (Telegram, TikTok, TikTok #2, @drwn_ae, Instagram, X, YouTube, etc.)
+    if let Some(acc) = match_social_account(db, raw) {
+        return Ok(ResolvedNavTarget::Social {
+            account_id: Some(acc.id),
+            display_name: acc.name,
+            platform: Some(acc.platform),
+        });
+    }
+
+    if let Some(plat) = canonical_social_platform_alias(&norm) {
+        return Ok(ResolvedNavTarget::Social {
+            account_id: None,
+            display_name: "Social Spaces".to_string(),
+            platform: Some(plat.to_string()),
+        });
+    }
+
+    let configured_social: Vec<String> = db
+        .list_social_accounts()
+        .unwrap_or_default()
+        .into_iter()
+        .take(12)
+        .map(|a| a.name)
+        .collect();
+    Err(format!(
+        "Unknown Pulse navigation target '{}'. Valid sections: inbox, today, week, month, goals, filters, notes, analytics, storyboard, drafts, clipboard, social, browser, trends, darwin, automations, mcp. Valid modals: settings, shortcuts, command_palette, triage, copilot_drawer. Configured Social Spaces: [{}].",
+        raw,
+        configured_social.join(", ")
+    ))
+}
+
 #[cfg(test)]
 mod bulk_task_tests {
     use super::*;
@@ -5862,6 +6488,101 @@ mod bulk_task_tests {
         let res = inspect_pulse_sync(&db, "tasks", "").expect("inspect tasks");
         assert!(res.get("counts").is_some());
         assert!(res.get("tasks").and_then(|v| v.as_array()).is_some());
+        let _ = std::fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn resolves_telegram_social_modals_and_sections_without_misrouting() {
+        let tmp = std::env::temp_dir().join(format!(
+            "pulse_nav_resolve_test_{}.db",
+            uuid::Uuid::new_v4()
+        ));
+        let db = Database::open(&tmp).expect("open temp db");
+
+        // 1. Direct Telegram resolution via section, social_platform, and drive_ui
+        let tg = resolve_navigation_target(&db, Some("telegram"), None, None).expect("telegram");
+        match tg {
+            ResolvedNavTarget::Social {
+                account_id,
+                display_name,
+                platform,
+            } => {
+                assert_eq!(account_id.as_deref(), Some("social-telegram"));
+                assert_eq!(display_name, "Telegram Web");
+                assert_eq!(platform.as_deref(), Some("telegram"));
+            }
+            other => panic!("Expected Telegram Social Space, got {other:?}"),
+        }
+
+        // 2. pulse_switch_workspace with ONLY social_platform must NEVER fall back to "today"!
+        let sw_tg = execute_builtin_tool(
+            &db,
+            "pulse_switch_workspace",
+            &json!({ "social_platform": "telegram" }),
+        )
+        .expect("switch workspace telegram");
+        assert_eq!(sw_tg["ok"], true);
+        assert_eq!(sw_tg["section"], "social");
+        assert_eq!(sw_tg["social_account_id"], "social-telegram");
+        assert_eq!(sw_tg["ui_action"]["section"], "social");
+        assert_eq!(sw_tg["ui_action"]["social_account_id"], "social-telegram");
+
+        // 3. drive_ui("navigate", {"section": "telegram"}) AND flattened args both open Telegram!
+        let dui_tg = execute_builtin_tool(
+            &db,
+            "drive_ui",
+            &json!({ "command": "navigate", "payload": { "section": "telegram" } }),
+        )
+        .expect("drive_ui telegram");
+        assert_eq!(dui_tg["ok"], true);
+        assert_eq!(dui_tg["section"], "social");
+        assert_eq!(dui_tg["social_account_id"], "social-telegram");
+        assert_eq!(dui_tg["copilot_ui"]["payload"]["section"], "social");
+        assert_eq!(dui_tg["copilot_ui"]["payload"]["social_account_id"], "social-telegram");
+
+        let dui_flat = execute_builtin_tool(
+            &db,
+            "drive_ui",
+            &json!({ "command": "navigate", "section": "Settings" }),
+        )
+        .expect("drive_ui flattened settings");
+        assert_eq!(dui_flat["ok"], true);
+        assert_eq!(dui_flat["copilot_ui"]["command"], "open_modal");
+        assert_eq!(dui_flat["copilot_ui"]["payload"]["modal"], "settings");
+
+        // 4. Section aliases resolve to exact canonical IDs
+        assert_eq!(
+            resolve_navigation_target(&db, Some("This Week"), None, None).unwrap(),
+            ResolvedNavTarget::Section {
+                section: "week".into(),
+                display_name: "This Week".into()
+            }
+        );
+        assert_eq!(
+            resolve_navigation_target(&db, Some("calendar"), None, None).unwrap(),
+            ResolvedNavTarget::Section {
+                section: "month".into(),
+                display_name: "This Month".into()
+            }
+        );
+        assert_eq!(
+            resolve_navigation_target(&db, Some("scratchpad"), None, None).unwrap(),
+            ResolvedNavTarget::Section {
+                section: "notes".into(),
+                display_name: "Scratchpad".into()
+            }
+        );
+
+        // 5. Unknown destination returns clean error instead of jumping to a random tab!
+        let bad = execute_builtin_tool(
+            &db,
+            "drive_ui",
+            &json!({ "command": "navigate", "payload": { "section": "nonexistent_tab_xyz" } }),
+        )
+        .expect("drive_ui invalid");
+        assert_eq!(bad["ok"], false);
+        assert!(bad.get("copilot_ui").is_none());
+
         let _ = std::fs::remove_file(&tmp);
     }
 }

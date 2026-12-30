@@ -12,7 +12,12 @@ import { api } from "./tauri";
 
 export interface NocaAppCallbacks {
   getActiveSection: () => AppSection;
-  navigate: (section: AppSection, date?: string | null) => void;
+  navigate: (
+    section: AppSection,
+    date?: string | null,
+    socialAccountId?: string | null,
+    socialPlatform?: string | null
+  ) => void;
   openModal: (modal: string, tab?: string | null) => boolean;
   closeModal: (modal?: string | null) => boolean;
 }
@@ -53,6 +58,9 @@ interface NocaIncomingRequest {
   section?: string;
   tab?: string;
   date?: string;
+  social_account_id?: string | null;
+  social_platform?: string | null;
+  display_name?: string | null;
   modal?: string;
   direction?: string;
   amount?: number;
@@ -84,6 +92,7 @@ const MAX_OBSERVED_ELEMENTS = 64;
 // WeakRef registry so unmounted React DOM nodes are garbage-collected immediately (0 memory leaks!)
 let refMap = new Map<string, WeakRef<HTMLElement>>();
 let currentObsId = "";
+let currentObsSection: AppSection | "" = "";
 let currentElements: NocaElementSnapshot[] = [];
 
 function fnv1aHex(input: string): string {
@@ -297,6 +306,7 @@ export function observePulseApp(
   const obsId = `obs_a_${fnv1aHex(sigParts.join("|"))}`;
   refMap = nextRefMap;
   currentObsId = obsId;
+  currentObsSection = callbacks.getActiveSection();
   currentElements = items;
 
   const section = callbacks.getActiveSection();
@@ -318,18 +328,35 @@ function resolveTargetElement(req: NocaIncomingRequest, callbacks: NocaAppCallba
   matchedLabel: string;
   stale: boolean;
 } {
-  // 1. Direct @eN ref lookup
+  // 1. Direct @eN ref lookup (strictly guarded against stale obs_id, tab switches, or label mismatch!)
   const rawRef = (req.ref ?? "").trim();
   const normalizedRef =
     rawRef.startsWith("@") ? rawRef : rawRef.startsWith("e") && /^e\d+$/.test(rawRef) ? `@${rawRef}` : rawRef;
 
-  if (normalizedRef && refMap.has(normalizedRef)) {
-    const candidate = refMap.get(normalizedRef)?.deref() ?? null;
-    if (candidate && isElementVisible(candidate)) {
-      return { el: candidate, matchedLabel: extractElementLabel(candidate), stale: false };
+  if (normalizedRef.startsWith("@e")) {
+    const expectedObs = (req.obs_id ?? "").trim();
+    const sectionChanged = Boolean(currentObsSection && currentObsSection !== callbacks.getActiveSection());
+    if ((expectedObs && expectedObs !== currentObsId) || sectionChanged) {
+      return { el: null, matchedLabel: normalizedRef, stale: true };
     }
-    // Ref existed in an earlier snapshot, now detached or hidden -> observation drifted!
-    return { el: null, matchedLabel: normalizedRef, stale: true };
+    if (refMap.has(normalizedRef)) {
+      const candidate = refMap.get(normalizedRef)?.deref() ?? null;
+      if (candidate && isElementVisible(candidate)) {
+        const candLabel = extractElementLabel(candidate);
+        const hint = (req.label ?? req.target ?? "").trim().toLowerCase();
+        // If the caller ALSO passed a semantic label, refuse clicking a completely unrelated button
+        if (hint && !candLabel.toLowerCase().includes(hint) && !hint.includes(candLabel.toLowerCase())) {
+          // Fall through to live semantic label resolution instead of clicking the wrong control!
+        } else {
+          return { el: candidate, matchedLabel: candLabel, stale: false };
+        }
+      } else {
+        // Ref existed in an earlier snapshot, now detached or hidden -> observation drifted!
+        return { el: null, matchedLabel: normalizedRef, stale: true };
+      }
+    } else if (!req.label && !req.target && !req.selector) {
+      return { el: null, matchedLabel: normalizedRef, stale: true };
+    }
   }
 
   // 2. Explicit CSS selector
@@ -482,16 +509,17 @@ async function executeAppAction(
     if (!target) {
       return { ok: false, error: "Missing `section` for navigate action." };
     }
-    callbacks.navigate(target, req.date ?? null);
+    callbacks.navigate(target, req.date ?? null, req.social_account_id ?? null, req.social_platform ?? null);
     await sleep(140);
     const after = observePulseApp(callbacks);
+    const label = req.display_name || target;
     return {
       ok: true,
       action: "navigate",
-      matched_label: target,
+      matched_label: label,
       obs_id_after: after.obs_id,
       active_section: after.active_section,
-      evidence: `Navigated cleanly to "${target}" (${after.element_count} live controls visible).`,
+      evidence: `Navigated cleanly to "${label}" (${after.element_count} live controls visible).`,
     };
   }
 

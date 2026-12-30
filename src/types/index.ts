@@ -714,6 +714,9 @@ export interface AiUiActionEvent {
   ambience?: boolean | null;
   section?: AppSection;
   social_account_id?: string | null;
+  social_platform?: string | null;
+  display_name?: string | null;
+  date?: string | null;
   split_view?: "none" | "tasks" | "notes" | "drafts" | null;
   board_id?: string | null;
 }

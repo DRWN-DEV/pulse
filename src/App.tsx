@@ -555,6 +555,8 @@ const PulseShell: React.FC = () => {
       case "automations":
       case "mcp":
         return <DarwinHubView />;
+      default:
+        return <TodayView />;
     }
   };
 

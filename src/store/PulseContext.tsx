@@ -386,6 +386,123 @@ const TelemetryProvider: React.FC<{ children: React.ReactNode }> = ({ children }
   return <TelemetryContext.Provider value={metrics}>{children}</TelemetryContext.Provider>;
 };
 
+const VALID_APP_SECTIONS: ReadonlySet<AppSection> = new Set<AppSection>([
+  "inbox",
+  "today",
+  "week",
+  "month",
+  "goals",
+  "filters",
+  "notes",
+  "analytics",
+  "storyboard",
+  "clipboard",
+  "drafts",
+  "local_ai",
+  "automations",
+  "mcp",
+  "social",
+  "browser",
+  "trends",
+  "darwin",
+]);
+
+function normalizeFrontendSection(raw?: string | null): AppSection | null {
+  if (!raw) return null;
+  const trimmed = raw.trim().toLowerCase();
+  if (VALID_APP_SECTIONS.has(trimmed as AppSection)) {
+    return trimmed as AppSection;
+  }
+  const norm = trimmed.replace(/[_-]+/g, " ").replace(/\s+/g, " ");
+  const aliases: Record<string, AppSection> = {
+    "this week": "week",
+    weekly: "week",
+    "this month": "month",
+    monthly: "month",
+    calendar: "month",
+    plan: "today",
+    tasks: "today",
+    reminders: "today",
+    scratchpad: "notes",
+    "smart filters": "filters",
+    "goals & okrs": "goals",
+    "goals and okrs": "goals",
+    okrs: "goals",
+    studio: "storyboard",
+    storyboards: "storyboard",
+    "caption vault": "drafts",
+    captions: "drafts",
+    socials: "social",
+    "social spaces": "social",
+    "social media": "social",
+    "web browser": "browser",
+    radar: "trends",
+    "trends radar": "trends",
+    "local ai": "darwin",
+    ai: "darwin",
+    brain: "darwin",
+    neural: "darwin",
+    constellation: "darwin",
+    workflows: "automations",
+    "mcp hub": "mcp",
+    "mcp protocol": "mcp",
+  };
+  return aliases[norm] ?? null;
+}
+
+function matchSocialAccountInList(
+  accounts: SocialAccount[],
+  accountId?: string | null,
+  platformOrName?: string | null
+): SocialAccount | null {
+  const idQ = (accountId ?? "").trim().toLowerCase();
+  if (idQ) {
+    const exact = accounts.find((a) => a.id.toLowerCase() === idQ);
+    if (exact) return exact;
+  }
+  const q = (platformOrName ?? idQ).trim().toLowerCase();
+  if (!q) return null;
+  const qNoAt = q.replace(/^@/, "");
+  const platAlias: Record<string, string> = {
+    telegram: "telegram",
+    "telegram web": "telegram",
+    tg: "telegram",
+    tiktok: "tiktok",
+    "tik tok": "tiktok",
+    instagram: "instagram",
+    insta: "instagram",
+    ig: "instagram",
+    youtube: "youtube",
+    "youtube studio": "youtube",
+    yt: "youtube",
+    twitter: "x",
+    x: "x",
+    "x / twitter": "x",
+    facebook: "facebook",
+    fb: "facebook",
+    threads: "threads",
+    linkedin: "linkedin",
+    reddit: "reddit",
+    discord: "discord",
+  };
+  const canonPlat = platAlias[q] ?? q;
+  return (
+    accounts.find(
+      (a) =>
+        (a.account_label && a.account_label.toLowerCase().replace(/^@/, "") === qNoAt) ||
+        a.name.toLowerCase() === q
+    ) ??
+    accounts.find((a) => a.platform.toLowerCase() === canonPlat) ??
+    (qNoAt.length >= 3
+      ? accounts.find(
+          (a) =>
+            a.name.toLowerCase().includes(qNoAt) ||
+            (a.account_label && a.account_label.toLowerCase().includes(qNoAt))
+        ) ?? null
+      : null)
+  );
+}
+
 export const PulseProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [section, setSectionRaw] = useState<AppSection>("today");
   const [comboCount, setComboCount] = useState(0);
@@ -1342,25 +1459,53 @@ export const PulseProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         void (async () => {
           if (ev.board_id) setActiveBoardId(ev.board_id);
           if (ev.split_view) setSplitViewMode(ev.split_view);
-          if (ev.section === "social" && ev.social_account_id) {
+          if (ev.date && /^\d{4}-\d{2}-\d{2}/.test(ev.date)) {
+            setSelectedCalendarDate(ev.date.slice(0, 10));
+          }
+          const matchedSocial =
+            ev.social_account_id || ev.social_platform
+              ? matchSocialAccountInList(
+                  socialAccountsRef.current,
+                  ev.social_account_id,
+                  ev.social_platform
+                )
+              : ev.section && !normalizeFrontendSection(ev.section)
+                ? matchSocialAccountInList(socialAccountsRef.current, null, ev.section)
+                : null;
+          const resolvedSection =
+            matchedSocial || ev.section === "social"
+              ? ("social" as AppSection)
+              : normalizeFrontendSection(ev.section);
+
+          if (resolvedSection === "social") {
             await api.browserHideAll();
             if (ev.focus_shield !== undefined && ev.focus_shield !== null) {
               await toggleFocusShield(ev.focus_shield);
             }
-            selectSocialAccount(ev.social_account_id);
-          } else {
-            if (ev.section) {
-              setSectionRaw(ev.section);
-              await api.hideAllSocial(true);
-              if (ev.section !== "browser") {
-                await api.browserHideAll();
-              }
+            const targetId =
+              matchedSocial?.id ??
+              ev.social_account_id ??
+              socialAccountsRef.current[0]?.id ??
+              null;
+            if (targetId) {
+              selectSocialAccount(targetId);
+            } else {
+              setSectionRaw("social");
+            }
+          } else if (resolvedSection) {
+            setSectionRaw(resolvedSection);
+            await api.hideAllSocial(true);
+            if (resolvedSection !== "browser") {
+              await api.browserHideAll();
             }
             if (ev.focus_shield !== undefined && ev.focus_shield !== null) {
               await toggleFocusShield(ev.focus_shield);
             }
           }
-          pushToast(`AI switched workspace → ${ev.section ?? "ready"}`, "info");
+          pushToast(
+            `AI switched workspace → ${ev.display_name ?? matchedSocial?.name ?? resolvedSection ?? "ready"}`,
+            "info"
+          );
         })();
       }
     });
@@ -1415,24 +1560,50 @@ export const PulseProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       const p = ev.payload ?? {};
       switch (ev.command) {
         case "navigate": {
-          const target = String(p.section ?? p.tab ?? "") as AppSection;
+          const rawTarget = String(p.section ?? p.tab ?? p.target ?? "");
           const navDate =
             typeof p.date === "string"
               ? p.date
               : typeof p.selected_date === "string"
                 ? p.selected_date
                 : null;
-          if (navDate) {
+          if (navDate && /^\d{4}-\d{2}-\d{2}/.test(navDate)) {
             setSelectedCalendarDate(navDate.slice(0, 10));
           }
-          if (target) {
-            if (target !== "social") {
-              void api.hideAllSocial(true);
+          if (
+            typeof p.split_view === "string" &&
+            ["none", "tasks", "notes", "drafts"].includes(p.split_view)
+          ) {
+            setSplitViewMode(p.split_view as "none" | "tasks" | "notes" | "drafts");
+          }
+          const rawAccId = typeof p.social_account_id === "string" ? p.social_account_id : null;
+          const rawPlat = typeof p.social_platform === "string" ? p.social_platform : null;
+          const matchedSocial =
+            rawAccId || rawPlat
+              ? matchSocialAccountInList(socialAccountsRef.current, rawAccId, rawPlat)
+              : rawTarget && !normalizeFrontendSection(rawTarget)
+                ? matchSocialAccountInList(socialAccountsRef.current, null, rawTarget)
+                : null;
+          const resolvedSection =
+            matchedSocial || rawTarget.trim().toLowerCase() === "social"
+              ? ("social" as AppSection)
+              : normalizeFrontendSection(rawTarget);
+
+          if (resolvedSection === "social") {
+            void api.browserHideAll();
+            const targetId =
+              matchedSocial?.id ?? rawAccId ?? socialAccountsRef.current[0]?.id ?? null;
+            if (targetId) {
+              selectSocialAccount(targetId);
+            } else {
+              setSectionRaw("social");
             }
-            if (target !== "browser") {
+          } else if (resolvedSection) {
+            void api.hideAllSocial(true);
+            if (resolvedSection !== "browser") {
               void api.browserHideAll();
             }
-            setSectionRaw(target);
+            setSectionRaw(resolvedSection);
           }
           break;
         }
@@ -1587,17 +1758,44 @@ export const PulseProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   useEffect(() => {
     const callbacks = {
       getActiveSection: () => sectionRef.current,
-      navigate: (target: AppSection, date?: string | null) => {
+      navigate: (
+        target: AppSection,
+        date?: string | null,
+        socialAccountId?: string | null,
+        socialPlatform?: string | null
+      ) => {
         if (date && /^\d{4}-\d{2}-\d{2}/.test(date)) {
           setSelectedCalendarDate(date.slice(0, 10));
         }
-        if (target !== "social") {
-          void api.hideAllSocial(true);
-        }
-        if (target !== "browser") {
+        const matchedSocial =
+          socialAccountId || socialPlatform
+            ? matchSocialAccountInList(socialAccountsRef.current, socialAccountId, socialPlatform)
+            : target && !normalizeFrontendSection(target)
+              ? matchSocialAccountInList(socialAccountsRef.current, null, target)
+              : null;
+        const resolved =
+          matchedSocial || String(target).trim().toLowerCase() === "social"
+            ? ("social" as AppSection)
+            : normalizeFrontendSection(target);
+
+        if (resolved === "social") {
           void api.browserHideAll();
+          const targetId =
+            matchedSocial?.id ?? socialAccountId ?? socialAccountsRef.current[0]?.id ?? null;
+          if (targetId) {
+            selectSocialAccount(targetId);
+          } else {
+            setSectionRaw("social");
+          }
+          return;
         }
-        setSectionRaw(target);
+        if (resolved) {
+          void api.hideAllSocial(true);
+          if (resolved !== "browser") {
+            void api.browserHideAll();
+          }
+          setSectionRaw(resolved);
+        }
       },
       openModal: (rawModal: string, tab?: string | null) => {
         const modal = rawModal.trim().toLowerCase();
@@ -1677,7 +1875,7 @@ export const PulseProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     return () => {
       void unsub.then((fn) => fn());
     };
-  }, [setAddSocialOpen]);
+  }, [selectSocialAccount, setAddSocialOpen]);
 
   const openCalendarOnDate = useCallback(
     (iso?: string | null) => {

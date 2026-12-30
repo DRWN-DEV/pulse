@@ -51,6 +51,11 @@ pub fn fix_pulse_asr_terms(raw: &str) -> String {
     static RE_OKR: OnceLock<Regex> = OnceLock::new();
     static RE_VRAM: OnceLock<Regex> = OnceLock::new();
     static RE_ORNITH: OnceLock<Regex> = OnceLock::new();
+    static RE_TELEGRAM: OnceLock<Regex> = OnceLock::new();
+    static RE_TIKTOK: OnceLock<Regex> = OnceLock::new();
+    static RE_INSTAGRAM: OnceLock<Regex> = OnceLock::new();
+    static RE_YOUTUBE: OnceLock<Regex> = OnceLock::new();
+    static RE_SCRATCHPAD: OnceLock<Regex> = OnceLock::new();
 
     let mut s = raw.trim().to_string();
     if s.is_empty() {
@@ -89,6 +94,26 @@ pub fn fix_pulse_asr_terms(raw: &str) -> String {
     s = RE_ORNITH
         .get_or_init(|| Regex::new(r"(?i)\b(orneth|ornet|ornith)\b").unwrap())
         .replace_all(&s, "Ornith")
+        .into_owned();
+    s = RE_TELEGRAM
+        .get_or_init(|| Regex::new(r"(?i)\btele\s+gram\b").unwrap())
+        .replace_all(&s, "Telegram")
+        .into_owned();
+    s = RE_TIKTOK
+        .get_or_init(|| Regex::new(r"(?i)\btik\s+tok\b").unwrap())
+        .replace_all(&s, "TikTok")
+        .into_owned();
+    s = RE_INSTAGRAM
+        .get_or_init(|| Regex::new(r"(?i)\binsta\s+gram\b").unwrap())
+        .replace_all(&s, "Instagram")
+        .into_owned();
+    s = RE_YOUTUBE
+        .get_or_init(|| Regex::new(r"(?i)\byou\s+tube\b").unwrap())
+        .replace_all(&s, "YouTube")
+        .into_owned();
+    s = RE_SCRATCHPAD
+        .get_or_init(|| Regex::new(r"(?i)\bscratch\s+pad\b").unwrap())
+        .replace_all(&s, "Scratchpad")
         .into_owned();
     s
 }

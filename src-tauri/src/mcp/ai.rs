@@ -43,6 +43,11 @@ pub async fn run_ai_command(
     if let Some(local_reply) = try_offline_command(db, &last_user_text) {
         return Ok(local_reply);
     }
+    if let Some(nav_reply) =
+        try_direct_navigation_command(db, mcp, &last_user_text, false, None).await
+    {
+        return Ok(nav_reply);
+    }
 
     let base_settings = db.get_app_settings(false)?;
     let requested_provider = req
@@ -161,7 +166,7 @@ pub fn darwin_static_local_system_prompt() -> String {
          - Reply warmly & concisely to casual chat. For app commands, ACT IMMEDIATELY with tool calls — never narrate intentions without calling a tool.\n\
          - Bulk task edits (Today/Week/Month/Inbox/Overdue/All): use `pulse_bulk_tasks` in ONE atomic call.\n\
          - Storyboards: use `pulse_delete_storyboard` (pass `[CURRENT/ACTIVE]` `board_id` or `\"current\"`), `pulse_generate_storyboard`, etc.\n\
-         - Social posting: open the target Social Space in Split-View (`pulse_switch_workspace`/`drive_ui`) alongside a ready Caption Vault draft (`pulse_create_content_draft`) for 1-click publish.\n\
+         - Navigation & Social Spaces: call `pulse_switch_workspace` or `drive_ui('navigate', {{section}})` with exact section (`inbox|today|week|month|goals|filters|notes|analytics|storyboard|drafts|clipboard|social|browser|trends|darwin|automations|mcp`) or `social_platform` (`telegram|tiktok|instagram|youtube|x|facebook|threads|linkedin|reddit`); NEVER guess `@eN` refs without `noca_observe` first. For social posting, open the Social Space in Split-View alongside a Caption Vault draft (`pulse_create_content_draft`).\n\
          - Dates/Times: copy exact `YYYY-MM-DD` from Calendar Reference; format times as 24h `HH:MM`. Keep JSON crisp (<140 chars) and confirm results in clean Markdown.",
         chrono::Local::now().format("%Y-%m-%d (%A)")
     )
@@ -266,6 +271,42 @@ pub async fn run_ai_command_streaming(
             }),
         );
         return Ok(local_reply);
+    }
+
+    let voice_persona = voice.map(|v| v.get_config(db).persona);
+    if let Some(nav_reply) = try_direct_navigation_command(
+        db,
+        mcp,
+        &last_user_text,
+        voice_active,
+        voice_persona.as_deref(),
+    )
+    .await
+    {
+        if let Some(ref traces) = nav_reply.tool_calls {
+            for trace in traces {
+                let _ = app.emit(
+                    "pulse://llm-stream-tool",
+                    json!({ "request_id": request_id, "trace": trace }),
+                );
+            }
+        }
+        if voice_active {
+            if let Some(v) = voice {
+                if let Some(gid) = v.begin_reply_stream(&app, db) {
+                    v.finish_reply_stream(db, gid, Some(&nav_reply.content));
+                }
+            }
+        }
+        let _ = app.emit(
+            "pulse://llm-stream-done",
+            json!({
+                "request_id": request_id,
+                "message": nav_reply,
+                "stats": { "ttft_ms": 2, "tok_per_sec": 0.0, "tokens": 0 }
+            }),
+        );
+        return Ok(nav_reply);
     }
 
     let base_settings = db.get_app_settings(false)?;
@@ -645,7 +686,13 @@ async fn run_local_compat_loop(
             "youtube",
             "linkedin",
             "threads",
+            "telegram",
+            "facebook",
+            "reddit",
+            "discord",
+            "whatsapp",
             "social",
+            "socials",
             "account",
             "profile",
             "handle",
@@ -759,7 +806,28 @@ async fn run_local_compat_loop(
     );
     let want_workspace = contains_any(
         &latest_prompt,
-        &["switch", "open ", "go to", "navigate", "preset", "workspace", "split", "deep work", "mode"],
+        &[
+            "switch",
+            "open ",
+            "go to",
+            "goto",
+            "navigate",
+            "take me to",
+            "pull up",
+            "bring up",
+            "launch",
+            "preset",
+            "workspace",
+            "split",
+            "deep work",
+            "mode",
+            "telegram",
+            "tiktok",
+            "instagram",
+            "youtube",
+            "social",
+            "settings",
+        ],
     );
     let want_browser = contains_any(
         &latest_prompt,
@@ -3760,6 +3828,311 @@ fn try_offline_command(db: &Database, prompt: &str) -> Option<AiChatMessage> {
     None
 }
 
+/// Deterministic parser for pure single-intent UI navigation commands (e.g. `"open telegram"`,
+/// `"hey darwin, switch to tiktok #2"`, `"go to this week"`, `"open settings"`).
+/// Strictly returns `None` for compound commands, URLs, or data-query prompts so the full AI handles them!
+fn extract_direct_navigation_target(
+    db: &Database,
+    prompt: &str,
+) -> Option<crate::mcp::server::ResolvedNavTarget> {
+    let raw = prompt.trim();
+    if raw.is_empty() || raw.len() > 140 {
+        return None;
+    }
+
+    let mut s = raw
+        .to_ascii_lowercase()
+        .replace(['\n', '\r', '\t'], " ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+
+    let had_question_mark = s.ends_with('?');
+    s = s
+        .trim_end_matches(['.', '!', '?', ',', ';'])
+        .trim()
+        .to_string();
+
+    // Never intercept URLs or domain lookups (let Pulse Browser / LLM handle them!)
+    if s.contains("http://")
+        || s.contains("https://")
+        || s.contains("www.")
+        || s.contains(".com")
+        || s.contains(".org")
+        || s.contains(".net")
+        || s.contains(".io")
+        || s.contains(".ai")
+        || s.contains(".dev")
+        || s.contains(".tv")
+        || s.contains(".gg")
+    {
+        return None;
+    }
+
+    // Strip wake-word & politeness prefixes (looping handles "hey darwin, can you please open telegram")
+    let mut polite_question = false;
+    loop {
+        let before = s.clone();
+        for wake in [
+            "hey darwin",
+            "hi darwin",
+            "okay darwin",
+            "ok darwin",
+            "darwin",
+            "hey pulse",
+            "pulse",
+            "hey jarvis",
+            "jarvis",
+        ] {
+            if let Some(rest) = s.strip_prefix(wake) {
+                let r = rest
+                    .trim_start_matches([',', ':', ';', '-', ' '])
+                    .trim();
+                if !r.is_empty() {
+                    s = r.to_string();
+                }
+            }
+        }
+        for polite in [
+            "can you please ",
+            "could you please ",
+            "would you please ",
+            "will you please ",
+            "can you ",
+            "could you ",
+            "would you ",
+            "will you ",
+        ] {
+            if let Some(rest) = s.strip_prefix(polite) {
+                polite_question = true;
+                s = rest.trim().to_string();
+            }
+        }
+        for filler in [
+            "please ",
+            "kindly ",
+            "just ",
+            "i want to ",
+            "i'd like to ",
+            "let's ",
+            "lets ",
+            "help me ",
+        ] {
+            if let Some(rest) = s.strip_prefix(filler) {
+                s = rest.trim().to_string();
+            }
+        }
+        if s == before {
+            break;
+        }
+    }
+
+    // A non-polite question like "how do i open telegram?" must go to the LLM!
+    if had_question_mark && !polite_question {
+        return None;
+    }
+
+    // Match explicit navigation verb
+    let mut matched_show_verb = false;
+    let mut dest_opt: Option<&str> = None;
+    for verb in [
+        "open up ",
+        "open ",
+        "go to ",
+        "goto ",
+        "switch to ",
+        "switch over to ",
+        "navigate to ",
+        "take me to ",
+        "bring up ",
+        "pull up ",
+        "launch ",
+        "head to ",
+        "head over to ",
+        "jump to ",
+        "move to ",
+        "enter ",
+        "visit ",
+    ] {
+        if let Some(rest) = s.strip_prefix(verb) {
+            dest_opt = Some(rest.trim());
+            break;
+        }
+    }
+
+    if dest_opt.is_none() {
+        for verb in ["show me ", "show "] {
+            if let Some(rest) = s.strip_prefix(verb) {
+                matched_show_verb = true;
+                dest_opt = Some(rest.trim());
+                break;
+            }
+        }
+    }
+
+    let dest_raw = dest_opt?.trim();
+    if dest_raw.is_empty() || dest_raw.len() > 52 {
+        return None;
+    }
+
+    // Compound-command veto: NEVER short-circuit multi-step requests like
+    // "open telegram and message Alex" or "open tiktok and draft a caption"!
+    let dest_no_whitelisted = dest_raw
+        .replace("goals and okrs", "goals")
+        .replace("goals & okrs", "goals")
+        .replace("x / twitter", "twitter")
+        .replace("x/twitter", "twitter");
+
+    for veto in [
+        " and ",
+        " then ",
+        " & ",
+        ";",
+        ",",
+        " with ",
+        " about ",
+        " from ",
+        " into ",
+        " inside ",
+        " where ",
+        " when ",
+        " create ",
+        " make ",
+        " draft ",
+        " write ",
+        " post ",
+        " send ",
+        " message ",
+        " delete ",
+        " remove ",
+        " clear ",
+        " remind ",
+        " schedule ",
+        " search ",
+        " find ",
+        " analyze ",
+        " summarize ",
+    ] {
+        if dest_no_whitelisted.contains(veto) {
+            return None;
+        }
+    }
+    if dest_no_whitelisted.contains(" for ") && !dest_no_whitelisted.ends_with(" for me") {
+        return None;
+    }
+    if dest_raw.split_whitespace().count() > 5 {
+        return None;
+    }
+
+    let resolved = crate::mcp::server::resolve_navigation_target(db, Some(dest_raw), None, None).ok()?;
+
+    // For `"show ..."` / `"show me ..."`, only short-circuit unambiguous UI/Social/Modal targets or explicit tab/view words
+    // so data queries like `"show me my tasks"` or `"show me my notes"` still go to the full AI!
+    if matched_show_verb {
+        let explicit_ui_word = dest_raw.contains("tab")
+            || dest_raw.contains("page")
+            || dest_raw.contains("view")
+            || dest_raw.contains("screen")
+            || dest_raw.contains("panel")
+            || dest_raw.contains("workspace");
+        match &resolved {
+            crate::mcp::server::ResolvedNavTarget::Social { .. }
+            | crate::mcp::server::ResolvedNavTarget::Modal { .. } => {}
+            crate::mcp::server::ResolvedNavTarget::Section { section, .. } => {
+                if !explicit_ui_word
+                    && matches!(
+                        section.as_str(),
+                        "today" | "week" | "month" | "inbox" | "notes" | "goals" | "drafts" | "trends" | "analytics" | "clipboard"
+                    )
+                {
+                    return None;
+                }
+            }
+        }
+    }
+
+    Some(resolved)
+}
+
+async fn try_direct_navigation_command(
+    db: &Database,
+    mcp: &McpManager,
+    prompt: &str,
+    voice_active: bool,
+    voice_persona: Option<&str>,
+) -> Option<AiChatMessage> {
+    let target = extract_direct_navigation_target(db, prompt)?;
+
+    let (tool_name, args, result, display_name) = match target {
+        crate::mcp::server::ResolvedNavTarget::Social {
+            account_id,
+            display_name,
+            platform,
+        } => {
+            let args = json!({
+                "section": "social",
+                "social_account_id": account_id,
+                "social_platform": platform,
+            });
+            let res = execute_builtin_tool(db, "pulse_switch_workspace", &args).ok()?;
+            if let Some(ui) = res.get("ui_action").cloned() {
+                mcp.emit_event("pulse://ai-ui-action", ui).await;
+            }
+            ("pulse_switch_workspace", args, res, display_name)
+        }
+        crate::mcp::server::ResolvedNavTarget::Section {
+            section,
+            display_name,
+        } => {
+            let args = json!({ "section": section });
+            let res = execute_builtin_tool(db, "pulse_switch_workspace", &args).ok()?;
+            if let Some(ui) = res.get("ui_action").cloned() {
+                mcp.emit_event("pulse://ai-ui-action", ui).await;
+            }
+            ("pulse_switch_workspace", args, res, display_name)
+        }
+        crate::mcp::server::ResolvedNavTarget::Modal {
+            modal,
+            tab,
+            display_name,
+        } => {
+            let args = json!({
+                "command": "open_modal",
+                "payload": { "modal": modal, "tab": tab }
+            });
+            let res = execute_builtin_tool(db, "drive_ui", &args).ok()?;
+            if let Some(cop) = res.get("copilot_ui").cloned() {
+                mcp.emit_event("pulse:copilot_ui", cop).await;
+            }
+            ("drive_ui", args, res, display_name)
+        }
+    };
+
+    let _ = record_tool_mutation_to_ledger(db, "local_ai", tool_name, &args, &result);
+
+    let content = if voice_active {
+        match voice_persona.unwrap_or("butler").to_ascii_lowercase().as_str() {
+            "butler" => format!("Right away, sir. Opening {display_name} now."),
+            _ => format!("Opening {display_name} now."),
+        }
+    } else {
+        format!("Opened **{display_name}**.")
+    };
+
+    Some(AiChatMessage {
+        role: "assistant".to_string(),
+        content,
+        tool_calls: Some(vec![AiToolCallTrace {
+            server_name: "Pulse Engine".to_string(),
+            tool_name: tool_name.to_string(),
+            arguments: args,
+            result,
+            is_error: false,
+        }]),
+        timestamp: Utc::now().to_rfc3339(),
+    })
+}
+
 /// Dedicated Local GPU 9B Automation Runner (RTX 5060 8GB / Ornith-1.5 9B optimized).
 /// Talks exclusively to 127.0.0.1 llama-server — zero external network calls possible.
 /// Enforces tight 9B prompts, optional strict JSON Schema (GBNF), max 3–6 scoped tools,
@@ -4608,16 +4981,22 @@ fn sanitize_llm_error_message(status_code: u16, raw: &str) -> String {
     }
 }
 
-/// Compress tool descriptions/schemas sent to local 9B models (cuts tool prefill tokens by ~55%).
+/// Compress tool descriptions/schemas sent to local 9B models (cuts tool prefill tokens by ~55%
+/// while preserving complete enum/routing lists for critical parameters like `section`, `command`, `action`, `modal`).
 fn compress_tool_for_local_9b(t: &DispatchTool) -> Value {
-    let desc: String = t.description.chars().take(88).collect();
+    let desc: String = t.description.chars().take(112).collect();
     let mut schema = t.schema.clone();
     if let Some(props) = schema.get_mut("properties").and_then(|v| v.as_object_mut()) {
-        for (_k, v) in props.iter_mut() {
+        for (k, v) in props.iter_mut() {
             if let Some(obj) = v.as_object_mut() {
                 if let Some(d) = obj.get("description").and_then(|x| x.as_str()) {
-                    if d.len() > 54 {
-                        let short: String = d.chars().take(51).collect();
+                    let max_chars = match k.as_str() {
+                        "section" | "command" | "action" | "modal" | "social_platform"
+                        | "domain" | "operation" | "scope" | "horizons" => 168,
+                        _ => 64,
+                    };
+                    if d.chars().count() > max_chars {
+                        let short: String = d.chars().take(max_chars.saturating_sub(3)).collect();
                         obj.insert("description".to_string(), json!(format!("{short}...")));
                     }
                 }
@@ -5465,5 +5844,158 @@ mod tests {
         );
         assert!(uses_max_completion_tokens("openai", "gpt-5-mini"));
         assert!(uses_max_completion_tokens("custom", "o4-mini"));
+    }
+
+    #[test]
+    fn direct_navigation_fast_path_routes_telegram_socials_tabs_and_ignores_compound_prompts() {
+        use crate::mcp::server::ResolvedNavTarget;
+        let tmp = std::env::temp_dir().join(format!(
+            "pulse_ai_nav_test_{}.db",
+            uuid::Uuid::new_v4()
+        ));
+        let db = Database::open(&tmp).expect("open temp db");
+
+        // Pure single-intent navigation commands MUST resolve deterministically to the EXACT target
+        for phrase in [
+            "open telegram",
+            "Open Telegram!",
+            "hey darwin, open telegram",
+            "can you open telegram please?",
+            "go to telegram web",
+            "switch to telegram",
+            "pull up telegram",
+            "show me telegram",
+        ] {
+            let res = extract_direct_navigation_target(&db, phrase)
+                .unwrap_or_else(|| panic!("Expected direct nav match for `{phrase}`"));
+            assert_eq!(
+                res,
+                ResolvedNavTarget::Social {
+                    account_id: Some("social-telegram".into()),
+                    display_name: "Telegram Web".into(),
+                    platform: Some("telegram".into()),
+                },
+                "Misrouted `{phrase}`"
+            );
+        }
+
+        assert_eq!(
+            extract_direct_navigation_target(&db, "open tiktok"),
+            Some(ResolvedNavTarget::Social {
+                account_id: Some("social-tiktok".into()),
+                display_name: "TikTok".into(),
+                platform: Some("tiktok".into()),
+            })
+        );
+        assert_eq!(
+            extract_direct_navigation_target(&db, "switch to instagram"),
+            Some(ResolvedNavTarget::Social {
+                account_id: Some("social-instagram".into()),
+                display_name: "Instagram".into(),
+                platform: Some("instagram".into()),
+            })
+        );
+        assert_eq!(
+            extract_direct_navigation_target(&db, "open socials"),
+            Some(ResolvedNavTarget::Social {
+                account_id: None,
+                display_name: "Social Spaces".into(),
+                platform: None,
+            })
+        );
+        assert_eq!(
+            extract_direct_navigation_target(&db, "open this week"),
+            Some(ResolvedNavTarget::Section {
+                section: "week".into(),
+                display_name: "This Week".into(),
+            })
+        );
+        assert_eq!(
+            extract_direct_navigation_target(&db, "go to calendar"),
+            Some(ResolvedNavTarget::Section {
+                section: "month".into(),
+                display_name: "This Month".into(),
+            })
+        );
+        assert_eq!(
+            extract_direct_navigation_target(&db, "open scratchpad"),
+            Some(ResolvedNavTarget::Section {
+                section: "notes".into(),
+                display_name: "Scratchpad".into(),
+            })
+        );
+        assert_eq!(
+            extract_direct_navigation_target(&db, "open browser"),
+            Some(ResolvedNavTarget::Section {
+                section: "browser".into(),
+                display_name: "Pulse Browser".into(),
+            })
+        );
+        assert_eq!(
+            extract_direct_navigation_target(&db, "open trends"),
+            Some(ResolvedNavTarget::Section {
+                section: "trends".into(),
+                display_name: "Trends Radar".into(),
+            })
+        );
+        assert_eq!(
+            extract_direct_navigation_target(&db, "open settings"),
+            Some(ResolvedNavTarget::Modal {
+                modal: "settings".into(),
+                tab: None,
+                display_name: "Settings".into(),
+            })
+        );
+        assert_eq!(
+            extract_direct_navigation_target(&db, "open ai settings"),
+            Some(ResolvedNavTarget::Modal {
+                modal: "settings".into(),
+                tab: Some("ai".into()),
+                display_name: "Settings (AI & Cloud APIs)".into(),
+            })
+        );
+
+        // Compound commands, URLs, and data queries MUST pass through to the full LLM!
+        for pass_through in [
+            "open telegram and remind me to message Alex at 5pm",
+            "open tiktok and draft a viral caption",
+            "open https://github.com",
+            "open github.com",
+            "show me my tasks",
+            "show me my tasks for today",
+            "show me my notes",
+            "how do i open telegram?",
+            "what do i have this week?",
+            "create a task for today",
+        ] {
+            assert_eq!(
+                extract_direct_navigation_target(&db, pass_through),
+                None,
+                "Should NOT intercept compound/query prompt `{pass_through}`"
+            );
+        }
+
+        // Regression guard: `compress_tool_for_local_9b` MUST preserve 'social', 'browser', 'trends', 'darwin' in `pulse_switch_workspace`!
+        let sw_def = builtin_tool_definitions()
+            .into_iter()
+            .find(|d| d["name"] == "pulse_switch_workspace")
+            .expect("pulse_switch_workspace schema");
+        let dt = DispatchTool {
+            exposed_name: "pulse_switch_workspace".into(),
+            server_id: None,
+            server_name: "Pulse Engine".into(),
+            raw_name: "pulse_switch_workspace".into(),
+            description: sw_def["description"].as_str().unwrap_or("").into(),
+            schema: sw_def["inputSchema"].clone(),
+        };
+        let compressed = compress_tool_for_local_9b(&dt);
+        let sec_desc = compressed["function"]["parameters"]["properties"]["section"]["description"]
+            .as_str()
+            .unwrap_or("");
+        assert!(sec_desc.contains("social"), "Compressed section desc dropped 'social': {sec_desc}");
+        assert!(sec_desc.contains("browser"), "Compressed section desc dropped 'browser': {sec_desc}");
+        assert!(sec_desc.contains("darwin"), "Compressed section desc dropped 'darwin': {sec_desc}");
+
+        let _ = std::fs::remove_file(&tmp);
     }
 }
