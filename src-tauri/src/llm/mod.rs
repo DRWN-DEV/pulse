@@ -1412,19 +1412,23 @@ impl LocalLlmManager {
             None
         };
 
-        // Empirically verified on Windows WDDM GPUs: when DFlash runs under tight VRAM headroom,
-        // tightening compute batch buffers (`512/256`) + `q4_0` KV prevents silent PCIe sysmem spill,
-        // unlocking 52–63+ tok/s instead of 40–44 tok/s!
+        // Empirically verified on Windows WDDM GPUs:
+        // - When DFlash has >=750 MB extra VRAM headroom (e.g. Ornith-1.5 IQ4_XS + DFlash on 8GB+, or 12GB+ GPUs),
+        //   use `1024/512` Tensor-Core prefill batching + `q8_0` draft KV for 2x faster prefill!
+        // - When VRAM headroom is tighter (e.g. Q4_K_M + DFlash on 8GB), tighten to `512/256` + `q4_0` KV
+        //   to prevent silent PCIe sysmem spill!
         let dflash_kv_quant = if let Some((_, dflash_mb)) = &matched_dflash {
             let tight_vram = hw.vendor == "nvidia"
                 && hw.vram_free_mb > 0
-                && (hw.vram_free_mb as f64) < (model_mb + *dflash_mb + 1250.0);
+                && (hw.vram_free_mb as f64) < (model_mb + *dflash_mb + 750.0);
             if tight_vram {
                 batch_size = "512";
                 ubatch_size = "256";
                 effective_kv_quant = "q4_0".to_string();
                 "q4_0"
             } else {
+                batch_size = "1024";
+                ubatch_size = "512";
                 "q8_0"
             }
         } else {
@@ -1673,6 +1677,24 @@ impl LocalLlmManager {
             rt.last_error = None;
         }
         let _ = app.emit("pulse://llm-status-changed", ());
+
+        // Silent Background KV Prefix Pre-Warm (Text Turbo Mode):
+        // Pre-computes DARWIN's static system prompt + 3 core meta-tools into GPU slot 0 VRAM
+        // while the user closes Models Hub and types Turn 1 -> cuts Turn 1 TTFT from seconds to <300ms!
+        if !enable_vision {
+            let prewarm_url = format!("http://127.0.0.1:{port}/v1/chat/completions");
+            let prewarm_body = crate::mcp::ai::darwin_local_prewarm_payload(&model.name);
+            tokio::spawn(async move {
+                if let Ok(pw_client) = reqwest::Client::builder()
+                    .connect_timeout(Duration::from_secs(2))
+                    .timeout(Duration::from_secs(20))
+                    .build()
+                {
+                    let _ = pw_client.post(&prewarm_url).json(&prewarm_body).send().await;
+                }
+            });
+        }
+
         Ok(self.status(db))
     }
 

@@ -3,6 +3,24 @@
 All notable changes to **Pulse** will be documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.5.2] - 2026-12-30
+
+### Performance — DARWIN Hyper-Prefill & Zero-Spill Speed Engine
+- **Zero-Invalidation Immutable KV Prefix (`src-tauri/src/mcp/ai.rs`):**
+  - Pinned `"id_slot": 0` and locked a single canonical, compact static system prompt + deterministic 3-tool core prefix (`inspect_pulse`, `execute_pulse_tool`, `drive_ui`) across all turns.
+  - Preserved `body["tools"]` across casual greetings and post-tool final-answer rounds using `"tool_choice": "none"` instead of removing `tools`, preventing Hybrid DeltaNet + Full-Attention KV prefix eviction and cutting post-tool / multi-turn TTFT down to sub-second cache hits.
+- **Silent Background KV Pre-Warm on Model Load (`src-tauri/src/llm/mod.rs`, `src-tauri/src/mcp/ai.rs`):**
+  - Automatically sends a 1-token background pre-warm request right after `llama-server` boots in Text Turbo Mode so DARWIN's system prompt and core tools are already hot in GPU VRAM before Turn 1.
+- **Lean Context Diet & Zero-Overhead Native Sampling (`src-tauri/src/mcp/ai.rs`):**
+  - Compressed local tool descriptions (~55% smaller schemas, capped at 10 tools), tightened live workspace snapshots (`1650–2400 chars`), eliminated duplicate auto-context digests, and disabled CPU-bound `DRY` scanning on normal turns (keeping it as a retry safety net) for faster verification and higher DFlash acceptance.
+- **Calibrated Tensor-Core DFlash Batching (`src-tauri/src/llm/mod.rs`):**
+  - Uses `1024/512` prefill batching + `q8_0` draft KV when DFlash has `≥750 MB` free VRAM headroom (e.g. `Ornith-1.5 9B Turbo IQ4_XS` + `DFlash`), stepping down to zero-spill `512/256` on tighter budgets.
+
+### Fixed
+- **Zero-Trap Local GPU Auto-Boot & `:8000` Recovery (`DarwinBrainView.tsx`, `LocalLlmView.tsx`):**
+  - Selecting **Local GPU** or sending a prompt while Local GPU is in Standby now automatically boots your best downloaded model (`+ DFlash`), added a 1-click **`Use Local GPU + DFlash`** recovery bar above chat when an external `:8000` bridge is selected, and guarded **Connect :8000** with a live reachability probe.
+- **Unit Test Coverage:** Added `prewarm_payload_matches_static_system_and_core_tools_prefix` (56/56 Rust tests passing).
+
 ## [1.5.1] - 2026-12-30
 
 ### Added

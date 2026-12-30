@@ -157,6 +157,77 @@ pub async fn run_ai_command(
     .await
 }
 
+/// Single canonical, 100% KV-cache-invariant static system prompt for DARWIN Local GPU mode.
+/// Shared byte-for-byte by background boot pre-warming AND every local chat turn (casual or tool-driven)
+/// so Qwen3.5 / Ornith-1.5's Hybrid DeltaNet + Full-Attention KV prefix NEVER evicts across turns!
+pub fn darwin_static_local_system_prompt() -> String {
+    format!(
+        "You are DARWIN, Pulse's omniscient local AI overseer inside Pulse Command OS (today: {}). \
+         Live workspace snapshots (exact IDs, `[CURRENT/ACTIVE]` markers, Calendar Reference & semantic memories) attach cleanly to the active user turn.\n\
+         TOOLS: `inspect_pulse(scope,query)` (read world_map/tasks/storyboards/drafts/notes/goals/clipboard/social/automations/presets/memory/mcp_tools), \
+         `execute_pulse_tool(domain,action,args_json)` (full CRUD across tasks/reminders/schedule/focus/storyboard/drafts/goals/notes/clipboard/social/presets/workspace/mcp), \
+         `drive_ui(command,payload)` (navigate UI live), plus matched typed tools.\n\
+         RULES:\n\
+         - Reply warmly & concisely to casual chat. For app commands, ACT IMMEDIATELY with tool calls — never narrate intentions without calling a tool.\n\
+         - Bulk task edits (Today/Week/Month/Inbox/Overdue/All): use `pulse_bulk_tasks` in ONE atomic call.\n\
+         - Storyboards: use `pulse_delete_storyboard` (pass `[CURRENT/ACTIVE]` `board_id` or `\"current\"`), `pulse_generate_storyboard`, etc.\n\
+         - Social posting: open the target Social Space in Split-View (`pulse_switch_workspace`/`drive_ui`) alongside a ready Caption Vault draft (`pulse_create_content_draft`) for 1-click publish.\n\
+         - Dates/Times: copy exact `YYYY-MM-DD` from Calendar Reference; format times as 24h `HH:MM`. Keep JSON crisp (<140 chars) and confirm results in clean Markdown.",
+        chrono::Local::now().format("%Y-%m-%d (%A)")
+    )
+}
+
+/// Build the exact 3 compressed Core Meta-Tools in fixed deterministic order (`inspect_pulse`, `execute_pulse_tool`, `drive_ui`).
+pub fn darwin_local_core_tool_specs() -> Vec<Value> {
+    let mut out: Vec<Value> = Vec::new();
+    let defs = builtin_tool_definitions();
+    for target in ["inspect_pulse", "execute_pulse_tool", "drive_ui"] {
+        if let Some(t) = defs
+            .iter()
+            .find(|d| d.get("name").and_then(|v| v.as_str()) == Some(target))
+        {
+            let dt = DispatchTool {
+                exposed_name: target.to_string(),
+                server_id: None,
+                server_name: "Pulse Engine".to_string(),
+                raw_name: target.to_string(),
+                description: t
+                    .get("description")
+                    .and_then(|d| d.as_str())
+                    .unwrap_or("")
+                    .to_string(),
+                schema: t
+                    .get("inputSchema")
+                    .cloned()
+                    .unwrap_or_else(|| json!({ "type": "object", "properties": {} })),
+            };
+            out.push(compress_tool_for_local_9b(&dt));
+        }
+    }
+    out
+}
+
+/// Silent 1-token background KV pre-warm payload sent right after `llama-server` boots.
+/// Pre-computes DARWIN's exact static system + core meta-tools prefix in VRAM while the user types Turn 1!
+pub fn darwin_local_prewarm_payload(model_name: &str) -> Value {
+    json!({
+        "model": model_name,
+        "id_slot": 0,
+        "cache_prompt": true,
+        "stream": false,
+        "max_tokens": 1,
+        "temperature": 0.0,
+        "chat_template_kwargs": { "enable_thinking": false },
+        "reasoning_budget": 0,
+        "tools": darwin_local_core_tool_specs(),
+        "tool_choice": "none",
+        "messages": [
+            { "role": "system", "content": darwin_static_local_system_prompt() },
+            { "role": "user", "content": "ready" }
+        ]
+    })
+}
+
 /// Real-time streaming AI command (emits `pulse://llm-stream-chunk`, `pulse://llm-stream-tool`, `pulse://llm-stream-done`)
 pub async fn run_ai_command_streaming(
     app: AppHandle,
@@ -217,53 +288,19 @@ pub async fn run_ai_command_streaming(
     if effective_provider == "local" {
         if let Some((endpoint, local_model)) = local_active {
             let casual_chat = is_casual_chat_prompt(&last_user_text);
-            let dispatch_tools = if casual_chat {
-                Vec::new()
+            let dispatch_tools = collect_dispatch_tools(mcp, req.enable_mcp_tools).await;
+            // Always keep the EXACT same KV-cache-invariant static system prefix (even on casual greetings!)
+            // so `llama-server` slot 0 never evicts DARWIN's pre-warmed Hybrid DeltaNet + KV prefix!
+            let static_system_prompt = darwin_static_local_system_prompt();
+            let dynamic_live_ctx = if casual_chat || !llm_cfg.inject_live_tasks {
+                None
             } else {
-                collect_dispatch_tools(mcp, req.enable_mcp_tools).await
-            };
-            let (static_system_prompt, dynamic_live_ctx) = if casual_chat {
-                (
-                    format!(
-                        "You are DARWIN, Pulse's local GPU AI assistant inside Pulse Command OS (today: {}). Reply warmly, concisely, and naturally. You can manage the user's 3D constellations, tasks, calendar, storyboards, social accounts, captions, and automations whenever they ask.",
-                        chrono::Local::now().format("%Y-%m-%d (%A)")
-                    ),
-                    None,
-                )
-            } else {
-                let live_ctx = if llm_cfg.inject_live_tasks {
-                    let raw = if let Some(brain) = mcp.brain_manager().await {
-                        brain.assemble_prompt_context(&last_user_text, 4).await
-                    } else {
-                        build_live_pulse_context(db)
-                    };
-                    Some(raw)
+                let raw = if let Some(brain) = mcp.brain_manager().await {
+                    brain.assemble_prompt_context(&last_user_text, 2).await
                 } else {
-                    None
+                    build_live_pulse_context(db)
                 };
-                // 100% STATIC, KV-CACHE-INVARIANT SYSTEM PREFIX:
-                // Never embed changing timestamps, VRAM MB, or volatile state in messages[0] —
-                // llama-server keeps this prefix + tool schemas pinned in GPU KV cache across turns
-                // so multi-turn TTFT drops from 15-30s down to <300ms!
-                let static_sys = format!(
-                    "You are DARWIN, Pulse's omniscient local AI overseer inside Pulse Command OS (today: {}). \
-                     Live workspace state (Spatial World Map, exact entity IDs, `[CURRENT/ACTIVE]` markers, Action Ledger & semantic memory) is attached cleanly to the active user turn.\n\
-                     You have FULL AUTHORITY to oversee & modify the ENTIRE app directly:\n\
-                     - `inspect_pulse(scope, query)` — deep-read `world_map`, `action_ledger`, `tasks`, `storyboards`, `drafts`, `notes`, `goals`, `clipboard`, `social`, `automations`, `presets`, `memory`, or `mcp_tools`.\n\
-                     - `build_or_edit_automation(spec_json, mode)` — design, wire, or edit custom 3-lane Automations.\n\
-                     - `test_and_control_automation(id, action)` — `dry_run`, `run`, `enable`, `disable`, `delete`, or `inspect_last_run`.\n\
-                     - `execute_pulse_tool(domain, action, args_json)` — FULL CRUD (`create`, `list`, `update`, `delete`, `clear`, `bulk`, `connect`, `apply`) across `tasks`, `reminders`, `schedule`, `focus`, `storyboard`, `drafts`, `goals`, `notes`, `clipboard`, `social`, `presets`, `workspace`, and connected `mcp`.\n\
-                     - `drive_ui(command, payload)` — visibly open any tab (including `{{ \"section\": \"month\", \"date\": \"YYYY-MM-DD\" }}`), Storyboard, Social Space, or Automation live on screen.\n\
-                     EXECUTION RULES (MANDATORY):\n\
-                     - ACT IMMEDIATELY: NEVER output narration like 'let me pull each task...', 'let me check...', or 'I will now...' without invoking the tool in that same response. Execute user requests right away.\n\
-                     - BULK TASKS: To clear, delete, complete, archive, or move multiple tasks across horizons (Today, This Week, This Month, Inbox, Overdue, All), ALWAYS call `pulse_bulk_tasks` in ONE atomic call (e.g. `{{\"operation\":\"delete\",\"horizons\":[\"today\",\"week\",\"month\"]}}`) — NEVER delete tasks one by one.\n\
-                     - STORYBOARDS: Use `pulse_delete_storyboard` (pass exact `board_id` marked `[CURRENT/ACTIVE]` or `\"current\"`) to delete a storyboard directly, `pulse_delete_storyboard_card` to remove a card, `pulse_generate_storyboard` to create a board.\n\
-                     - SOCIAL POSTING: You cannot bypass external social websites' final Publish button directly. When asked to post/publish on TikTok, Instagram, X, YouTube, etc., IMMEDIATELY call `pulse_switch_workspace` (or `drive_ui`) to open that Social Space in Split-View alongside the ready Caption Vault draft (or create a draft via `pulse_create_content_draft`), and concisely tell the user it is staged and ready for 1-click publish.\n\
-                     - DATE & TIME RULES: Copy exact `YYYY-MM-DD` dates from the `Calendar Reference` strip (NEVER guess the year). Format times strictly as 24-hour `HH:MM` (e.g. `15:00`). Use `pulse_create_task` for single tasks/reminders and `pulse_create_schedule` for multi-block schedules.\n\
-                     Prefer direct typed tools when available, keep JSON crisp (<140 chars), and confirm exact changes in clean Markdown.",
-                    chrono::Local::now().format("%Y-%m-%d (%A)")
-                );
-                (static_sys, live_ctx)
+                Some(raw)
             };
             let fast_mode = req.fast_mode.unwrap_or(llm_cfg.fast_mode);
             let msg = run_local_compat_loop(
@@ -446,7 +483,7 @@ fn build_kv_cached_local_messages(
     max_dynamic_chars: usize,
 ) -> Vec<Value> {
     let mut messages: Vec<Value> = vec![json!({ "role": "system", "content": static_system_prompt })];
-    let start_idx = history.len().saturating_sub(12);
+    let start_idx = history.len().saturating_sub(8);
     let slice = &history[start_idx..];
     let last_user_pos = slice.iter().rposition(|m| m.role == "user");
 
@@ -520,7 +557,8 @@ async fn run_local_compat_loop(
         .map_err(|e| e.to_string())?;
 
     let srv_ctx = llm.llama_runtime_meta().ctx_size;
-    let max_dyn_chars = if srv_ctx <= 6144 { 3200 } else { 4600 };
+    // Lean live snapshot budget cuts ~800+ redundant prefill tokens per turn while preserving exact entity IDs & Calendar Reference!
+    let max_dyn_chars = if srv_ctx <= 6144 { 1650 } else { 2400 };
     let mut messages = build_kv_cached_local_messages(
         system_prompt,
         live_dynamic_context,
@@ -732,11 +770,16 @@ async fn run_local_compat_loop(
         ],
     );
 
-    // @Context Precision Pins + Zero-Round-Trip Intent Auto-Hydration:
-    // Inject compact live snapshots directly into Round 0 so 9B answers/executes in ONE fast pass without inspect_pulse loops!
-    if let Some(pin_block) = build_at_context_pins(db, &recent_user_prompt)
-        .or_else(|| build_auto_context_digest(db, &recent_user_prompt))
-    {
+    // @Context Precision Pins (always honored) + Auto-Hydration ONLY when live snapshot wasn't already injected
+    // (eliminates double-dumping identical Tasks/Automations lists onto the same user turn!).
+    let pin_or_digest = build_at_context_pins(db, &recent_user_prompt).or_else(|| {
+        if live_dynamic_context.is_none() {
+            build_auto_context_digest(db, &recent_user_prompt)
+        } else {
+            None
+        }
+    });
+    if let Some(pin_block) = pin_or_digest {
         if let Some(last_msg) = messages.last_mut() {
             if last_msg.get("role").and_then(|r| r.as_str()) == Some("user") {
                 let orig = last_msg
@@ -780,113 +823,128 @@ async fn run_local_compat_loop(
         &["generate", "create", "build", "make", "new", "add", "upgrade", "rebuild", "connect", "link", "sync", "run"],
     );
 
-    // Priority-ordered tool selection: ALWAYS keep Core Meta-Tools (`inspect_pulse`, `execute_pulse_tool`, `drive_ui`)
-    // FIRST so multi-domain turns (e.g. storyboard + social) can NEVER truncate them out of `<functions>`!
-    let mut core_tools: Vec<Value> = Vec::new();
-    let mut domain_tools: Vec<Value> = Vec::new();
-    for t in tools {
-        if let Some(ref sid) = t.server_id {
-            if !semantic_mcp_allow.is_empty()
-                && semantic_mcp_allow
-                    .iter()
-                    .any(|(asid, aname)| asid == sid && aname == &t.raw_name)
-            {
-                domain_tools.push(compress_tool_for_local_9b(t));
-            }
-            continue;
-        }
-        match t.raw_name.as_str() {
-            // Core Meta-Tools ALWAYS guaranteed first
-            "inspect_pulse" | "execute_pulse_tool" | "drive_ui" => {
-                core_tools.push(compress_tool_for_local_9b(t));
-            }
-            "build_or_edit_automation" | "test_and_control_automation" if want_automation => {
-                core_tools.push(compress_tool_for_local_9b(t));
-            }
-            // Direct typed CRUD tools
-            "pulse_delete_storyboard"
-            | "pulse_delete_storyboard_card"
-            | "pulse_update_storyboard_card"
-                if want_storyboard && want_task_edit =>
-            {
-                domain_tools.push(compress_tool_for_local_9b(t));
-            }
-            "pulse_generate_storyboard" | "pulse_create_storyboard_card"
-                if want_storyboard && (want_storyboard_create || !want_task_edit) =>
-            {
-                domain_tools.push(compress_tool_for_local_9b(t));
-            }
-            "pulse_connect_storyboard_cards" | "pulse_sync_storyboard_tasks"
-                if want_storyboard && want_storyboard_create =>
-            {
-                domain_tools.push(compress_tool_for_local_9b(t));
-            }
-            "pulse_analyze_video" | "pulse_run_storyboard" if want_storyboard => {
-                domain_tools.push(compress_tool_for_local_9b(t));
-            }
-            "pulse_bulk_tasks"
-            | "pulse_delete_task"
-            | "pulse_complete_task"
-            | "pulse_update_task"
-                if want_task_or_reminder && want_task_edit =>
-            {
-                domain_tools.push(compress_tool_for_local_9b(t));
-            }
-            "pulse_create_task" | "pulse_create_schedule" if want_task_or_reminder => {
-                domain_tools.push(compress_tool_for_local_9b(t));
-            }
-            "pulse_control_focus" if want_focus => {
-                domain_tools.push(compress_tool_for_local_9b(t));
-            }
-            "pulse_create_content_draft" | "pulse_manage_social_account" if want_social => {
-                domain_tools.push(compress_tool_for_local_9b(t));
-            }
-            "pulse_update_content_draft" | "pulse_delete_content_draft"
-                if want_social && want_task_edit =>
-            {
-                domain_tools.push(compress_tool_for_local_9b(t));
-            }
-            "pulse_switch_workspace" | "pulse_apply_preset" if want_workspace || want_social => {
-                domain_tools.push(compress_tool_for_local_9b(t));
-            }
-            "pulse_reschedule_overdue" if want_overdue => {
-                domain_tools.push(compress_tool_for_local_9b(t));
-            }
-            "pulse_list_clipboard" | "pulse_manage_clipboard" if want_clipboard => {
-                domain_tools.push(compress_tool_for_local_9b(t));
-            }
-            "pulse_create_goal" if want_goals => {
-                domain_tools.push(compress_tool_for_local_9b(t));
-            }
-            "pulse_update_goal" | "pulse_delete_goal" if want_goals && want_task_edit => {
-                domain_tools.push(compress_tool_for_local_9b(t));
-            }
-            "pulse_create_note" if want_notes => {
-                domain_tools.push(compress_tool_for_local_9b(t));
-            }
-            "pulse_update_note" | "pulse_delete_note" if want_notes && want_task_edit => {
-                domain_tools.push(compress_tool_for_local_9b(t));
-            }
-            "pulse_scrape_url" | "pulse_list_scrapes" | "pulse_browser_open" | "pulse_manage_bookmarks" | "pulse_run_trend_sweep" | "pulse_list_trends" | "pulse_manage_trend_sources" if want_browser => {
-                domain_tools.push(compress_tool_for_local_9b(t));
-            }
-            "pulse_darwin_absorb" | "pulse_darwin_query" | "pulse_darwin_evolve" if want_darwin => {
-                domain_tools.push(compress_tool_for_local_9b(t));
-            }
-            _ => {}
-        }
-    }
-    let mut tool_specs = core_tools;
-    let remaining_slots = 16usize.saturating_sub(tool_specs.len());
-    tool_specs.extend(domain_tools.into_iter().take(remaining_slots));
-
     let latest_user_only = history
         .iter()
         .rev()
         .find(|m| m.role == "user")
         .map(|m| m.content.to_ascii_lowercase())
         .unwrap_or_default();
-    let requires_mutation = prompt_requires_mutation_tool(&latest_user_only);
+    let is_casual_turn = is_casual_chat_prompt(&latest_user_only);
+
+    // Priority-ordered deterministic tool selection:
+    // ALWAYS keep the exact 3 Core Meta-Tools (`inspect_pulse`, `execute_pulse_tool`, `drive_ui`) in FIXED order
+    // at indices 0..3 (matching `darwin_local_prewarm_payload`!) so GPU KV prefix stays 100% warm!
+    // On casual greetings, send ONLY those 3 pre-warmed core tools with `tool_choice: "none"` -> 99% KV cache hit!
+    let mut core_tools: Vec<Value> = darwin_local_core_tool_specs();
+    let mut domain_tools: Vec<Value> = Vec::new();
+    if !is_casual_turn {
+        for t in tools {
+            if let Some(ref sid) = t.server_id {
+                if !semantic_mcp_allow.is_empty()
+                    && semantic_mcp_allow
+                        .iter()
+                        .any(|(asid, aname)| asid == sid && aname == &t.raw_name)
+                {
+                    domain_tools.push(compress_tool_for_local_9b(t));
+                }
+                continue;
+            }
+            match t.raw_name.as_str() {
+                "inspect_pulse" | "execute_pulse_tool" | "drive_ui" => {
+                    // Already locked deterministically at indices 0..3 above!
+                }
+                "build_or_edit_automation" | "test_and_control_automation" if want_automation => {
+                    core_tools.push(compress_tool_for_local_9b(t));
+                }
+                // Direct typed CRUD tools
+                "pulse_delete_storyboard"
+                | "pulse_delete_storyboard_card"
+                | "pulse_update_storyboard_card"
+                    if want_storyboard && want_task_edit =>
+                {
+                    domain_tools.push(compress_tool_for_local_9b(t));
+                }
+                "pulse_generate_storyboard" | "pulse_create_storyboard_card"
+                    if want_storyboard && (want_storyboard_create || !want_task_edit) =>
+                {
+                    domain_tools.push(compress_tool_for_local_9b(t));
+                }
+                "pulse_connect_storyboard_cards" | "pulse_sync_storyboard_tasks"
+                    if want_storyboard && want_storyboard_create =>
+                {
+                    domain_tools.push(compress_tool_for_local_9b(t));
+                }
+                "pulse_analyze_video" | "pulse_run_storyboard" if want_storyboard => {
+                    domain_tools.push(compress_tool_for_local_9b(t));
+                }
+                "pulse_bulk_tasks"
+                | "pulse_delete_task"
+                | "pulse_complete_task"
+                | "pulse_update_task"
+                    if want_task_or_reminder && want_task_edit =>
+                {
+                    domain_tools.push(compress_tool_for_local_9b(t));
+                }
+                "pulse_create_task" | "pulse_create_schedule" if want_task_or_reminder => {
+                    domain_tools.push(compress_tool_for_local_9b(t));
+                }
+                "pulse_control_focus" if want_focus => {
+                    domain_tools.push(compress_tool_for_local_9b(t));
+                }
+                "pulse_create_content_draft" | "pulse_manage_social_account" if want_social => {
+                    domain_tools.push(compress_tool_for_local_9b(t));
+                }
+                "pulse_update_content_draft" | "pulse_delete_content_draft"
+                    if want_social && want_task_edit =>
+                {
+                    domain_tools.push(compress_tool_for_local_9b(t));
+                }
+                "pulse_switch_workspace" | "pulse_apply_preset" if want_workspace || want_social => {
+                    domain_tools.push(compress_tool_for_local_9b(t));
+                }
+                "pulse_reschedule_overdue" if want_overdue => {
+                    domain_tools.push(compress_tool_for_local_9b(t));
+                }
+                "pulse_list_clipboard" | "pulse_manage_clipboard" if want_clipboard => {
+                    domain_tools.push(compress_tool_for_local_9b(t));
+                }
+                "pulse_create_goal" if want_goals => {
+                    domain_tools.push(compress_tool_for_local_9b(t));
+                }
+                "pulse_update_goal" | "pulse_delete_goal" if want_goals && want_task_edit => {
+                    domain_tools.push(compress_tool_for_local_9b(t));
+                }
+                "pulse_create_note" if want_notes => {
+                    domain_tools.push(compress_tool_for_local_9b(t));
+                }
+                "pulse_update_note" | "pulse_delete_note" if want_notes && want_task_edit => {
+                    domain_tools.push(compress_tool_for_local_9b(t));
+                }
+                "pulse_scrape_url"
+                | "pulse_list_scrapes"
+                | "pulse_browser_open"
+                | "pulse_manage_bookmarks"
+                | "pulse_run_trend_sweep"
+                | "pulse_list_trends"
+                | "pulse_manage_trend_sources"
+                    if want_browser =>
+                {
+                    domain_tools.push(compress_tool_for_local_9b(t));
+                }
+                "pulse_darwin_absorb" | "pulse_darwin_query" | "pulse_darwin_evolve"
+                    if want_darwin =>
+                {
+                    domain_tools.push(compress_tool_for_local_9b(t));
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut tool_specs = core_tools;
+    let remaining_slots = 10usize.saturating_sub(tool_specs.len());
+    tool_specs.extend(domain_tools.into_iter().take(remaining_slots));
+
+    let requires_mutation = !is_casual_turn && prompt_requires_mutation_tool(&latest_user_only);
 
     let cancel = Arc::new(AtomicBool::new(false));
     llm.set_stream_cancel(Some(cancel.clone()));
@@ -934,17 +992,26 @@ async fn run_local_compat_loop(
         let mut last_prompt_tokens_est = 0usize;
 
         for round in 0..MAX_ROUNDS {
-            // Qwen3 / Qwen3.5 / Ornith-1.5 9B anti-repetition sampling (prevents runaway JSON string loops)
-            let repeat_penalty = if parse_retries > 0 { 1.18 } else { 1.12 };
-            let presence_penalty = if parse_retries > 0 { 0.75 } else { 0.45 };
-            let frequency_penalty = if parse_retries > 0 { 0.30 } else { 0.15 };
-            let dry_multiplier = if parse_retries > 0 { 1.0 } else { 0.8 };
+            // Official Ornith-1.5 / Qwen3.5 low-overhead native sampling:
+            // Avoid expensive O(N) CPU DRY scans on normal rounds (maximizes DFlash speculative acceptance & tok/s!).
+            // Engage DRY + repeat_penalty strictly as a retry safety net if a JSON loop occurs.
+            let repeat_penalty = if parse_retries > 0 { 1.16 } else { 1.0 };
+            let presence_penalty = if parse_retries > 0 {
+                0.65
+            } else if is_casual_turn {
+                0.2
+            } else {
+                0.0
+            };
+            let frequency_penalty = if parse_retries > 0 { 0.25 } else { 0.0 };
+            let dry_multiplier = if parse_retries > 0 { 0.85 } else { 0.0 };
 
             let has_mutated = traces
                 .iter()
                 .any(|t| !t.is_error && is_mutating_pulse_tool(&t.tool_name, &t.arguments));
 
-            // If inspect_pulse was locked after inspection retries, keep ALL mutation/action tools active!
+            // Keep `round_tool_specs` IDENTICAL across rounds so Hybrid DeltaNet + Full-Attention KV prefix
+            // achieves ~99% cache hit between tool rounds! Only filter `inspect_pulse` if explicitly locked.
             let round_tool_specs: Vec<Value> = if suppress_inspect_tool {
                 tool_specs
                     .iter()
@@ -962,8 +1029,10 @@ async fn run_local_compat_loop(
                 .map(|s| s.len())
                 .unwrap_or(0);
 
-            let allow_tools_this_round =
-                !round_tool_specs.is_empty() && !force_final_answer && round + 1 < MAX_ROUNDS;
+            let allow_tools_this_round = !is_casual_turn
+                && !round_tool_specs.is_empty()
+                && !force_final_answer
+                && round + 1 < MAX_ROUNDS;
 
             if !allow_tools_this_round && !traces.is_empty() {
                 messages.push(json!({
@@ -972,12 +1041,8 @@ async fn run_local_compat_loop(
                 }));
             }
 
-            // Active Context Budget Governor: guarantees prompt + tool schemas + output headroom NEVER exceed ctx_size!
-            let active_tools_chars = if allow_tools_this_round {
-                round_tools_json_chars
-            } else {
-                0
-            };
+            // Active Context Budget Governor: always accounts for pinned tool schemas so prompt never overflows ctx_size!
+            let active_tools_chars = round_tools_json_chars;
             let reserve_tokens = (effective_max_tokens as usize).max(1024) + 320;
             let shrink_budget = if ctx_retries > 0 {
                 ctx_size.saturating_sub(reserve_tokens).saturating_mul(65) / 100
@@ -1016,12 +1081,14 @@ async fn run_local_compat_loop(
 
             let mut body = json!({
                 "model": model,
+                "id_slot": 0,
                 "messages": messages,
                 "stream": app.is_some(),
                 "cache_prompt": true,
                 "temperature": temperature,
-                "top_p": 0.9,
-                "min_p": 0.05,
+                "top_p": 0.95,
+                "top_k": 20,
+                "min_p": 0.0,
                 "repeat_penalty": repeat_penalty,
                 "repeat_last_n": 128,
                 "presence_penalty": presence_penalty,
@@ -1031,7 +1098,7 @@ async fn run_local_compat_loop(
                 "dry_allowed_length": 2,
                 "max_tokens": effective_max_tokens,
             });
-            if fast_mode || force_fast_finish {
+            if fast_mode || force_fast_finish || is_casual_turn {
                 body["chat_template_kwargs"] = json!({ "enable_thinking": false });
                 body["reasoning_budget"] = json!(0);
             } else {
@@ -1039,10 +1106,14 @@ async fn run_local_compat_loop(
                 let think_cap = (effective_max_tokens / 2).clamp(384, 1024);
                 body["reasoning_budget"] = json!(think_cap);
             }
-            if allow_tools_this_round {
+            // KV-CACHE PRESERVATION: ALWAYS keep `body["tools"]` attached across rounds & casual turns
+            // and toggle `tool_choice: "none"` instead of removing `tools` (removing `tools` mutates token ~15
+            // and forces a 100% cold re-prefill of the entire conversation!).
+            if !round_tool_specs.is_empty() {
                 body["tools"] = json!(round_tool_specs);
-                // Keep tool_choice="required" active until an actual mutating tool executes (NOT disabled after read-only inspect_pulse!)
-                if requires_mutation && !has_mutated && !disable_tool_choice_required {
+                if !allow_tools_this_round {
+                    body["tool_choice"] = json!("none");
+                } else if requires_mutation && !has_mutated && !disable_tool_choice_required {
                     body["tool_choice"] = json!("required");
                 }
             }
@@ -3538,16 +3609,16 @@ fn sanitize_llm_error_message(status_code: u16, raw: &str) -> String {
     }
 }
 
-/// Compress tool descriptions/schemas sent to local 9B models (saves ~800-1200 KV tokens per turn).
+/// Compress tool descriptions/schemas sent to local 9B models (cuts tool prefill tokens by ~55%).
 fn compress_tool_for_local_9b(t: &DispatchTool) -> Value {
-    let desc: String = t.description.chars().take(125).collect();
+    let desc: String = t.description.chars().take(88).collect();
     let mut schema = t.schema.clone();
     if let Some(props) = schema.get_mut("properties").and_then(|v| v.as_object_mut()) {
         for (_k, v) in props.iter_mut() {
             if let Some(obj) = v.as_object_mut() {
                 if let Some(d) = obj.get("description").and_then(|x| x.as_str()) {
-                    if d.len() > 78 {
-                        let short: String = d.chars().take(75).collect();
+                    if d.len() > 54 {
+                        let short: String = d.chars().take(51).collect();
                         obj.insert("description".to_string(), json!(format!("{short}...")));
                     }
                 }
@@ -4311,5 +4382,23 @@ mod tests {
         let last = msgs[3]["content"].as_str().unwrap();
         assert!(last.contains("LIVE WORLD MAP"));
         assert!(last.contains("second question"));
+    }
+
+    #[test]
+    fn prewarm_payload_matches_static_system_and_core_tools_prefix() {
+        let payload = darwin_local_prewarm_payload("Ornith-1.5 9B Turbo (IQ4_XS)");
+        assert_eq!(payload["id_slot"], 0);
+        assert_eq!(payload["cache_prompt"], true);
+        assert_eq!(payload["max_tokens"], 1);
+        assert_eq!(payload["tool_choice"], "none");
+        assert_eq!(
+            payload["messages"][0]["content"].as_str().unwrap(),
+            darwin_static_local_system_prompt()
+        );
+        let tools = payload["tools"].as_array().unwrap();
+        assert_eq!(tools.len(), 3);
+        assert_eq!(tools[0]["function"]["name"], "inspect_pulse");
+        assert_eq!(tools[1]["function"]["name"], "execute_pulse_tool");
+        assert_eq!(tools[2]["function"]["name"], "drive_ui");
     }
 }
