@@ -1693,6 +1693,9 @@ pub struct DarwinAskResponse {
 fn default_tts_engine() -> String {
     "pocket".to_string()
 }
+fn default_stt_engine() -> String {
+    "parakeet".to_string()
+}
 fn default_voice_id() -> String {
     "pocket_butler".to_string()
 }
@@ -1732,6 +1735,9 @@ pub struct VoiceConfig {
     /// "pocket" (Kyutai Pocket TTS in pure Rust, default) | "kokoro" (Kokoro-82M ONNX CPU)
     #[serde(default = "default_tts_engine")]
     pub tts_engine: String,
+    /// "parakeet" (NVIDIA Parakeet-TDT-0.6B-v2 in-process CPU, default) | "whisper" (Whisper CPU fallback)
+    #[serde(default = "default_stt_engine")]
+    pub stt_engine: String,
     #[serde(default = "default_voice_id")]
     pub voice_id: String,
     #[serde(default = "default_voice_persona")]
@@ -1740,6 +1746,9 @@ pub struct VoiceConfig {
     pub speed: f32,
     #[serde(default = "default_voice_true")]
     pub holo_dsp: bool,
+    /// Dynamic Affective Prosody & Human Speech Cadence (emotional temperature, warmth & micro-pauses)
+    #[serde(default = "default_voice_true")]
+    pub expressive_prosody: bool,
     #[serde(default = "default_voice_true")]
     pub wake_word_enabled: bool,
     #[serde(default = "default_wake_phrase")]
@@ -1760,10 +1769,12 @@ impl Default for VoiceConfig {
     fn default() -> Self {
         Self {
             tts_engine: default_tts_engine(),
+            stt_engine: default_stt_engine(),
             voice_id: default_voice_id(),
             persona: default_voice_persona(),
             speed: default_voice_speed(),
             holo_dsp: true,
+            expressive_prosody: true,
             wake_word_enabled: true,
             wake_phrase: default_wake_phrase(),
             barge_in_enabled: true,
@@ -1780,6 +1791,7 @@ pub struct VoiceStatus {
     pub pack_installed: bool,
     pub pocket_installed: bool,
     pub kokoro_installed: bool,
+    pub parakeet_installed: bool,
     pub whisper_installed: bool,
     pub downloading: bool,
     pub download_stage: Option<String>,

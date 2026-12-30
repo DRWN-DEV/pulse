@@ -3280,7 +3280,7 @@ pub fn voice_update_config(
             .unwrap_or_else(|| "Ctrl+Shift+Space".to_string());
         sync_all_global_hotkeys(&app, &main_hk, &state.db, &state.automations, &state.voice);
     }
-    if prev.wake_phrase != updated.wake_phrase {
+    if prev.wake_phrase != updated.wake_phrase || prev.stt_engine != updated.stt_engine {
         state.voice.reload_mic_if_active(app.clone(), state.db.clone());
     }
     let st = state.voice.status(&state.db);
@@ -3338,7 +3338,7 @@ pub fn voice_preview(
     voice_id: Option<String>,
     speed: Option<f32>,
 ) -> Result<(), String> {
-    let sample = "Good evening, sir. All DARWIN neural constellations are online and operating at peak capacity.";
+    let sample = "Good evening, sir. All DARWIN constellations are online and humming nicely — shall we get to work, or are we pretending to take a break first?";
     state.voice.speak_now(
         &app,
         &state.db,

@@ -19,24 +19,78 @@ pub fn kokoro_speaker_id(voice_id: &str) -> i32 {
     }
 }
 
+/// Domain vocabulary glossary passed to Whisper fallback for accurate Pulse/DARWIN term recognition.
+pub const PULSE_WHISPER_PROMPT: &str = "DARWIN, Pulse, Storyboard, Automations, Constellation, MCP, Focus Shield, Scratchpad, Caption Vault, TikTok, Instagram, YouTube, Telegram, OKR, Ornith, Pocket TTS, Parakeet, Voice Link.";
+
 /// Trailing-turn spoken-style hint appended ONLY to the active user message when Voice Link is live.
 /// Never touches `messages[0]` (the static system prompt) so GPU KV prefix cache hits stay at ~93%!
 pub fn voice_persona_hint(persona: &str) -> &'static str {
     match persona.trim().to_ascii_lowercase().as_str() {
         "tactician" => {
-            "[VOICE LINK · Respond as DARWIN, a sharp, composed British mission tactician. Keep your spoken reply to 1-3 crisp natural sentences with zero markdown syntax, bullet symbols, raw UUIDs, or URLs. Still call tools whenever an action is requested.]"
+            "[VOICE LINK · Speak as DARWIN, a sharp, composed British mission tactician with natural human phrasing. Use contractions and clear cadence (1-3 crisp spoken sentences, zero markdown, bullets, raw UUIDs, or URLs). React appropriately to urgency. Still call tools whenever an action is requested.]"
         }
         "baritone" => {
-            "[VOICE LINK · Respond as DARWIN, a calm, resonant, authoritative British command intelligence. Keep replies to 1-3 clear spoken sentences, no markdown formatting or raw IDs. Still call tools directly for app commands.]"
+            "[VOICE LINK · Speak as DARWIN, a warm, resonant, deeply authoritative British command intelligence. Use natural human cadence, thoughtful pauses via commas and em-dashes, and calm conviction (1-3 spoken sentences, zero markdown or raw IDs). Still call tools directly for app commands.]"
         }
         "concise" => {
-            "[VOICE LINK · Reply in 1-2 ultra-brief, natural spoken sentences with zero markdown symbols or raw IDs. Still call tools directly for app commands.]"
+            "[VOICE LINK · Reply in 1-2 brief, natural human spoken sentences with zero markdown symbols or raw IDs. Still call tools directly for app commands.]"
         }
         _ => {
-            // Default: "butler" — composed, dry-witted British AI butler & tactical aide
-            "[VOICE LINK · Respond as DARWIN, a poised, articulate British AI butler and tactical aide with understated dry wit and effortless composure. Address the user politely as 'sir' when natural, never overdone, using crisp natural British phrasing (e.g., 'Very good, sir', 'Right away', 'All systems are nominal'). Keep replies to 1-3 measured spoken sentences with clean commas and periods for natural cadence — zero markdown asterisks, bullet lists, tables, raw UUIDs, or URLs. Still invoke tools immediately whenever an app action is requested.]"
+            // Default: "butler" — expressive, warm, dry-witted aristocratic British AI butler with true human cadence
+            "[VOICE LINK · Speak aloud as DARWIN: a charismatic, warm, quietly witty British AI butler & confidant — poised, observant, and genuinely human in rhythm. Mirror the user's mood with subtle emotional nuance: gracious and warm on greetings, dryly amused with understatement on banter, calm and focused on urgent problems. Use natural spoken British phrasing and contractions ('I've', 'that'll', 'I'm afraid', 'Right away, sir', 'Consider it done', 'Splendid', 'If I may...') with varied sentence lengths and expressive punctuation (commas, em-dashes, ellipses, '?' or '!') so your voice breathes naturally. Keep replies to 1-3 vivid spoken sentences — zero markdown asterisks, lists, tables, UUIDs, or URLs. Still invoke tools immediately whenever an app action is requested.]"
         }
     }
+}
+
+/// Precision domain-vocabulary post-corrector for Pulse/DARWIN spoken commands (safe, zero false rewrites).
+pub fn fix_pulse_asr_terms(raw: &str) -> String {
+    static RE_HEY_DARWIN: OnceLock<Regex> = OnceLock::new();
+    static RE_DARWIN_SOLO: OnceLock<Regex> = OnceLock::new();
+    static RE_STORYBOARD: OnceLock<Regex> = OnceLock::new();
+    static RE_MCP: OnceLock<Regex> = OnceLock::new();
+    static RE_OKR: OnceLock<Regex> = OnceLock::new();
+    static RE_VRAM: OnceLock<Regex> = OnceLock::new();
+    static RE_ORNITH: OnceLock<Regex> = OnceLock::new();
+
+    let mut s = raw.trim().to_string();
+    if s.is_empty() {
+        return s;
+    }
+    s = RE_HEY_DARWIN
+        .get_or_init(|| Regex::new(r"(?i)\b(hey|hi|okay|ok)\s+(darling|dorwin|darwen|derwin|daron|darwin's)\b").unwrap())
+        .replace_all(&s, "$1 Darwin")
+        .into_owned();
+    s = RE_DARWIN_SOLO
+        .get_or_init(|| Regex::new(r"(?i)\b(dorwin|darwen|derwin)\b").unwrap())
+        .replace_all(&s, "Darwin")
+        .into_owned();
+    s = RE_STORYBOARD
+        .get_or_init(|| Regex::new(r"(?i)\bstory\s+boards?\b").unwrap())
+        .replace_all(&s, |c: &regex::Captures<'_>| {
+            if c[0].to_ascii_lowercase().ends_with('s') {
+                "storyboards".to_string()
+            } else {
+                "storyboard".to_string()
+            }
+        })
+        .into_owned();
+    s = RE_MCP
+        .get_or_init(|| Regex::new(r"(?i)\bm[\s.]*c[\s.]*p\b").unwrap())
+        .replace_all(&s, "MCP")
+        .into_owned();
+    s = RE_OKR
+        .get_or_init(|| Regex::new(r"(?i)\bo[\s.]*k[\s.]*r(s?)\b").unwrap())
+        .replace_all(&s, "OKR$1")
+        .into_owned();
+    s = RE_VRAM
+        .get_or_init(|| Regex::new(r"(?i)\bv[\s-]*ram\b").unwrap())
+        .replace_all(&s, "VRAM")
+        .into_owned();
+    s = RE_ORNITH
+        .get_or_init(|| Regex::new(r"(?i)\b(orneth|ornet|ornith)\b").unwrap())
+        .replace_all(&s, "Ornith")
+        .into_owned();
+    s
 }
 
 /// Clean LLM Markdown/thinking/code output into smooth, natural spoken English for Kokoro TTS.
@@ -471,5 +525,13 @@ mod tests {
         assert!(cleaned.contains("94 percent G P U"));
         assert!(cleaned.contains("65 milliseconds"));
         assert!(cleaned.contains("M C P"));
+    }
+
+    #[test]
+    fn corrects_pulse_domain_asr_terms_safely() {
+        assert_eq!(
+            fix_pulse_asr_terms("Hey darling open my story boards and check m c p v ram"),
+            "Hey Darwin open my storyboards and check MCP VRAM"
+        );
     }
 }

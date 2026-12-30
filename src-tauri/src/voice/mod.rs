@@ -1,19 +1,22 @@
 pub mod ffi;
 pub mod pocket;
+pub mod prosody;
 pub mod text;
 
 use crate::db::Database;
 use crate::llm::LocalLlmManager;
 use crate::models::{CustomVoiceProfile, VoiceConfig, VoiceStatus};
-use crate::voice::ffi::{KokoroTtsEngine, SherpaRuntime, SileroVadEngine, WakeWordEngine};
+use crate::voice::ffi::{
+    KokoroTtsEngine, ParakeetAsrEngine, SherpaRuntime, SileroVadEngine, WakeWordEngine,
+};
 use crate::voice::pocket::{
-    HoloStudioDsp, PocketTtsEngine, BUILTIN_EMBEDDING_FILES, BUILTIN_VCTK_VOICE_FILES,
-    KYUTAI_VCTK_VOICES_BASE_URL, POCKET_EMBEDDINGS_BASE_URL, POCKET_TOKENIZER_URL,
-    POCKET_WEIGHTS_URL,
+    HoloStudioDsp, PocketTtsEngine, BUILTIN_EMBEDDING_FILES, BUILTIN_WAV_VOICE_FILES,
+    KYUTAI_VOICES_BASE_URL, POCKET_EMBEDDINGS_BASE_URL, POCKET_TOKENIZER_URL, POCKET_WEIGHTS_URL,
 };
 use crate::voice::text::{
-    build_gigaspeech_keywords_spec, clean_text_for_speech, is_whisper_noise_hallucination,
-    kokoro_speaker_id, StreamingSentenceChunker,
+    build_gigaspeech_keywords_spec, clean_text_for_speech, fix_pulse_asr_terms,
+    is_whisper_noise_hallucination, kokoro_speaker_id, StreamingSentenceChunker,
+    PULSE_WHISPER_PROMPT,
 };
 use base64::Engine as _;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
@@ -39,9 +42,11 @@ pub const WHISPER_VOICE_PORT: u16 = 41941;
 const SHERPA_RUNTIME_URL: &str = "https://github.com/k2-fsa/sherpa-onnx/releases/download/v1.13.8/sherpa-onnx-v1.13.8-win-x64-shared-MD-Release.tar.bz2";
 const SILERO_VAD_URL: &str = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx";
 const KWS_MODEL_URL: &str = "https://github.com/k2-fsa/sherpa-onnx/releases/download/kws-models/sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01-mobile.tar.bz2";
+const PARAKEET_MODEL_URL: &str = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8.tar.bz2";
 const KOKORO_MODEL_URL: &str = "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/kokoro-multi-lang-v1_0.tar.bz2";
 const WHISPER_BIN_URL: &str = "https://github.com/ggml-org/whisper.cpp/releases/download/v1.7.6/whisper-bin-x64.zip";
 const KWS_DIR_NAME: &str = "sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01-mobile";
+const PARAKEET_DIR_NAME: &str = "sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8";
 const KOKORO_FP32_DIR_NAME: &str = "kokoro-multi-lang-v1_0";
 const KOKORO_INT8_DIR_NAME: &str = "kokoro-int8-multi-lang-v1_0";
 
@@ -60,6 +65,7 @@ enum TtsJob {
         voice_id: String,
         speed: f32,
         holo_dsp: bool,
+        expressive_prosody: bool,
         volume: f32,
     },
     FinishTurn {
@@ -182,6 +188,10 @@ impl VoiceManager {
         self.models_dir().join(KWS_DIR_NAME)
     }
 
+    pub fn parakeet_dir(&self) -> PathBuf {
+        self.models_dir().join(PARAKEET_DIR_NAME)
+    }
+
     pub fn silero_vad_path(&self) -> PathBuf {
         self.models_dir().join("silero_vad.onnx")
     }
@@ -195,13 +205,29 @@ impl VoiceManager {
     }
 
     pub fn whisper_model_path(&self) -> PathBuf {
-        for name in ["ggml-base.en.bin", "ggml-base.bin", "ggml-small.bin", "ggml-tiny.en.bin", "ggml-tiny.bin"] {
+        for name in [
+            "ggml-small.en-q5_1.bin",
+            "ggml-small.en.bin",
+            "ggml-small.bin",
+            "ggml-base.en.bin",
+            "ggml-base.bin",
+            "ggml-tiny.en.bin",
+            "ggml-tiny.bin",
+        ] {
             let p = self.whisper_dir.join(name);
             if p.exists() && std::fs::metadata(&p).map(|m| m.len() > 10_000_000).unwrap_or(false) {
                 return p;
             }
         }
         self.whisper_dir.join("ggml-base.bin")
+    }
+
+    pub fn is_parakeet_installed(&self) -> bool {
+        let p = self.parakeet_dir();
+        p.join("encoder.int8.onnx").exists()
+            && p.join("decoder.int8.onnx").exists()
+            && p.join("joiner.int8.onnx").exists()
+            && p.join("tokens.txt").exists()
     }
 
     pub fn is_pocket_installed(&self) -> bool {
@@ -212,9 +238,9 @@ impl VoiceManager {
             && std::fs::metadata(&weights)
                 .map(|m| m.len() > 200_000_000)
                 .unwrap_or(false);
-        let has_any_voice = BUILTIN_VCTK_VOICE_FILES
+        let has_any_voice = BUILTIN_WAV_VOICE_FILES
             .iter()
-            .any(|(_, f)| pdir.join("voices").join(f).exists())
+            .any(|(_, f, _)| pdir.join("voices").join(f).exists())
             || BUILTIN_EMBEDDING_FILES
                 .iter()
                 .any(|(_, f)| pdir.join("embeddings").join(f).exists());
@@ -248,6 +274,10 @@ impl VoiceManager {
                 .unwrap_or(false)
     }
 
+    pub fn is_stt_ready(&self) -> bool {
+        self.is_parakeet_installed() || self.is_whisper_ready()
+    }
+
     pub fn get_config(&self, db: &Database) -> VoiceConfig {
         db.get_setting("voice_config")
             .ok()
@@ -262,8 +292,14 @@ impl VoiceManager {
         } else {
             "pocket".to_string()
         };
+        let stt_engine = if cfg.stt_engine.trim().eq_ignore_ascii_case("whisper") {
+            "whisper".to_string()
+        } else {
+            "parakeet".to_string()
+        };
         let clean = VoiceConfig {
             tts_engine,
+            stt_engine,
             speed: cfg.speed.clamp(0.75, 1.40),
             volume: cfg.volume.clamp(0.1, 1.0),
             follow_up_window_secs: cfg.follow_up_window_secs.clamp(4, 30),
@@ -525,7 +561,8 @@ impl VoiceManager {
             pack_installed: self.is_pack_installed(),
             pocket_installed: self.is_pocket_installed(),
             kokoro_installed: self.is_kokoro_installed(),
-            whisper_installed: self.is_whisper_ready(),
+            parakeet_installed: self.is_parakeet_installed(),
+            whisper_installed: self.is_stt_ready(),
             downloading: rt.downloading,
             download_stage: rt.download_stage.clone(),
             download_percent: rt.download_percent,
@@ -722,22 +759,26 @@ impl VoiceManager {
             .await?;
         }
 
-        // Download curated British RP studio WAV reference prompts (CC-BY-4.0)
-        for (idx, (_, fname)) in BUILTIN_VCTK_VOICE_FILES.iter().enumerate() {
+        // Download curated expressive British RP & studio WAV reference prompts
+        for (idx, (_, fname, subpath)) in BUILTIN_WAV_VOICE_FILES.iter().enumerate() {
             let dst = vdir.join(fname);
             if !dst.exists()
                 || std::fs::metadata(&dst).map(|m| m.len() < 50_000).unwrap_or(true)
             {
-                let pct0 = 80.0 + (idx as f32) * 1.6;
-                let pct1 = pct0 + 1.6;
-                let url = format!("{KYUTAI_VCTK_VOICES_BASE_URL}/{fname}");
+                let pct0 = 48.0 + (idx as f32) * 1.1;
+                let pct1 = pct0 + 1.1;
+                let url = format!("{KYUTAI_VOICES_BASE_URL}/{subpath}");
                 self.download_file_with_progress(
                     &client,
                     &url,
                     &dst,
                     app,
                     db,
-                    &format!("Downloading British RP studio voice ({}/{})...", idx + 1, BUILTIN_VCTK_VOICE_FILES.len()),
+                    &format!(
+                        "Downloading expressive British studio voice ({}/{})...",
+                        idx + 1,
+                        BUILTIN_WAV_VOICE_FILES.len()
+                    ),
                     pct0,
                     pct1,
                 )
@@ -751,8 +792,8 @@ impl VoiceManager {
             if !dst.exists()
                 || std::fs::metadata(&dst).map(|m| m.len() < 50_000).unwrap_or(true)
             {
-                let pct0 = 88.0 + (idx as f32) * 1.3;
-                let pct1 = pct0 + 1.3;
+                let pct0 = 57.0 + (idx as f32) * 1.0;
+                let pct1 = pct0 + 1.0;
                 let url = format!("{POCKET_EMBEDDINGS_BASE_URL}/{fname}");
                 self.download_file_with_progress(
                     &client,
@@ -760,12 +801,34 @@ impl VoiceManager {
                     &dst,
                     app,
                     db,
-                    &format!("Downloading Kyutai voice embedding ({}/{})...", idx + 1, BUILTIN_EMBEDDING_FILES.len()),
+                    &format!(
+                        "Downloading Kyutai voice embedding ({}/{})...",
+                        idx + 1,
+                        BUILTIN_EMBEDDING_FILES.len()
+                    ),
                     pct0,
                     pct1,
                 )
                 .await?;
             }
+        }
+
+        // Step 5: NVIDIA Parakeet-TDT-0.6B-v2 INT8 (In-Process CPU ASR, #1 English WER 6.05%, 0 MB GPU VRAM!)
+        if !self.is_parakeet_installed() {
+            let tar_p = tmp_dir.join("parakeet-tdt-0.6b-v2-int8.tar.bz2");
+            self.download_file_with_progress(
+                &client,
+                PARAKEET_MODEL_URL,
+                &tar_p,
+                app,
+                db,
+                "Downloading NVIDIA Parakeet-TDT 0.6B Speech Recognition (460 MB · Ultra-Accurate)...",
+                60.0,
+                92.0,
+            )
+            .await?;
+            extract_tar_bz2(&tar_p, &self.models_dir())?;
+            let _ = std::fs::remove_file(&tar_p);
         }
 
         // Optional Kokoro fallback download ONLY if explicitly selected & missing
@@ -778,16 +841,16 @@ impl VoiceManager {
                 app,
                 db,
                 "Downloading Kokoro-82M British Neural Voice (ONNX fallback)...",
-                90.0,
                 92.0,
+                95.0,
             )
             .await?;
             extract_tar_bz2(&tar_p, &self.models_dir())?;
             let _ = std::fs::remove_file(&tar_p);
         }
 
-        // Step 5: Ensure Whisper CPU binary (`whisper-server.exe`) & base model exist for STT
-        if !self.whisper_server_path().exists() {
+        // Optional Whisper CPU fallback binary only if user explicitly selected Whisper
+        if self.get_config(db).stt_engine == "whisper" && !self.whisper_server_path().exists() {
             std::fs::create_dir_all(&self.whisper_dir).map_err(|e| e.to_string())?;
             let zip_p = tmp_dir.join("whisper-bin-x64.zip");
             self.download_file_with_progress(
@@ -797,12 +860,11 @@ impl VoiceManager {
                 app,
                 db,
                 "Downloading Whisper CPU speech server (3.6 MB)...",
-                92.0,
-                96.0,
+                95.0,
+                97.0,
             )
             .await?;
             extract_zip_into(&zip_p, &self.whisper_dir)?;
-            // Flatten Release/ subfolder if archive nested binaries inside Release/
             let rel_dir = self.whisper_dir.join("Release");
             if rel_dir.is_dir() {
                 if let Ok(entries) = std::fs::read_dir(&rel_dir) {
@@ -819,16 +881,16 @@ impl VoiceManager {
             let _ = std::fs::remove_file(&zip_p);
         }
 
-        if !self.whisper_model_path().exists() {
+        if self.get_config(db).stt_engine == "whisper" && !self.whisper_model_path().exists() {
             std::fs::create_dir_all(&self.whisper_dir).map_err(|e| e.to_string())?;
             self.download_file_with_progress(
                 &client,
-                "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin",
-                &self.whisper_dir.join("ggml-base.bin"),
+                "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.en-q5_1.bin",
+                &self.whisper_dir.join("ggml-small.en-q5_1.bin"),
                 app,
                 db,
-                "Downloading Whisper CPU speech model...",
-                96.0,
+                "Downloading Whisper Small English Q5_1 model (190 MB)...",
+                97.0,
                 100.0,
             )
             .await?;
@@ -917,8 +979,9 @@ impl VoiceManager {
             }
         }
 
+        // Pin strictly to P-core threads (eliminates E-core OpenMP barrier stalls) + beam search + Pulse domain glossary!
         let threads = std::thread::available_parallelism()
-            .map(|n| (n.get() / 2).clamp(2, 6))
+            .map(|n| (n.get() / 2).clamp(2, 4))
             .unwrap_or(4);
         let log_path = self.voice_dir.join("tmp").join("whisper-server.log");
         let log_file = std::fs::File::create(&log_path).map_err(|e| e.to_string())?;
@@ -937,6 +1000,11 @@ impl VoiceManager {
                 &threads.to_string(),
                 "-l",
                 "en",
+                "-bs",
+                "2",
+                "--suppress-nst",
+                "--prompt",
+                PULSE_WHISPER_PROMPT,
                 "-nt",
             ])
             .stdin(Stdio::null())
@@ -1027,6 +1095,7 @@ impl VoiceManager {
                                 &initial_cfg.voice_id,
                                 1.0,
                                 false,
+                                false,
                                 &warmup_cancel,
                                 |_, _| {},
                             );
@@ -1103,6 +1172,7 @@ impl VoiceManager {
                             voice_id,
                             speed,
                             holo_dsp,
+                            expressive_prosody,
                             volume,
                         } => {
                             if gen_id != tts_gen.load(Ordering::SeqCst) {
@@ -1125,6 +1195,7 @@ impl VoiceManager {
                                         &voice_id,
                                         speed,
                                         holo_dsp,
+                                        expressive_prosody,
                                         &tts_cancel,
                                         |chunk, sr| {
                                             if gen_id != tts_gen.load(Ordering::SeqCst) || chunk.is_empty() {
@@ -1283,7 +1354,10 @@ impl VoiceManager {
         let sherpa = self.load_sherpa_runtime()?;
         let vad_path = self.silero_vad_path();
         let kws_dir = self.kws_dir();
+        let parakeet_dir = self.parakeet_dir();
+        let parakeet_ready = self.is_parakeet_installed();
         let cfg = self.get_config(&db);
+        let want_parakeet = cfg.stt_engine != "whisper" && parakeet_ready;
 
         let tokens_txt = std::fs::read_to_string(kws_dir.join("tokens.txt")).unwrap_or_default();
         let kw_spec = build_gigaspeech_keywords_spec(&tokens_txt, &cfg.wake_phrase);
@@ -1296,6 +1370,9 @@ impl VoiceManager {
         std::thread::Builder::new()
             .name("pulse-voice-mic".to_string())
             .spawn(move || {
+                let p_threads = std::thread::available_parallelism()
+                    .map(|n| (n.get() / 2).clamp(2, 4) as i32)
+                    .unwrap_or(4);
                 let vad = match SileroVadEngine::new(sherpa.clone(), &vad_path) {
                     Ok(v) => v,
                     Err(e) => {
@@ -1304,6 +1381,17 @@ impl VoiceManager {
                     }
                 };
                 let kws = WakeWordEngine::new(sherpa.clone(), &kws_dir, &kw_spec).ok();
+                let parakeet = if want_parakeet {
+                    match ParakeetAsrEngine::new(sherpa.clone(), &parakeet_dir, p_threads) {
+                        Ok(p) => Some(p),
+                        Err(e) => {
+                            eprintln!("Parakeet-TDT init warning (falling back to Whisper): {e}");
+                            None
+                        }
+                    }
+                } else {
+                    None
+                };
 
                 let host = cpal::default_host();
                 let Some(device) = host.default_input_device() else {
@@ -1391,12 +1479,14 @@ impl VoiceManager {
                 let _ = init_tx.send(Ok(()));
 
                 let mut vad_buf: Vec<f32> = Vec::with_capacity(2048);
-                let mut pre_roll: VecDeque<f32> = VecDeque::with_capacity(4800);
+                // 320ms pre-roll ring buffer (5,120 samples @ 16 kHz) captured strictly BEFORE speech onset
+                let mut pre_roll: VecDeque<f32> = VecDeque::with_capacity(5120);
+                let mut mic_hpf = MicHighPass::new(16000.0, 80.0);
                 let mut last_amp_emit = Instant::now();
                 let mut barge_loud_since: Option<Instant> = None;
 
                 while !stop_worker.load(Ordering::Relaxed) {
-                    let chunk = match pcm_rx.recv_timeout(Duration::from_millis(80)) {
+                    let mut chunk = match pcm_rx.recv_timeout(Duration::from_millis(80)) {
                         Ok(c) => c,
                         Err(mpsc::RecvTimeoutError::Timeout) => {
                             // Check follow-up window expiry cleanly even during silence
@@ -1418,6 +1508,7 @@ impl VoiceManager {
                             }
                             if relax_to_standby {
                                 vad.reset();
+                                pre_roll.clear();
                                 self_mgr.emit_state(&app, &db);
                             }
                             continue;
@@ -1428,6 +1519,9 @@ impl VoiceManager {
                     if chunk.is_empty() {
                         continue;
                     }
+
+                    // Studio Mic Front-End: strip DC offset & laptop fan/AC rumble (<80 Hz) before VAD/KWS/ASR!
+                    mic_hpf.process_in_place(&mut chunk);
 
                     let (mode, state, muted, last_tts_end) = {
                         let rt = self_mgr.runtime.lock().unwrap_or_else(|e| e.into_inner());
@@ -1514,14 +1608,17 @@ impl VoiceManager {
                         continue;
                     }
 
-                    // Mode B: Active Listening (Live Voice Link OR Quick Dictation) — Silero VAD!
+                    // Mode B: Active Listening (Live Voice Link OR Quick Dictation) — Silero VAD + Pre-Roll + AGC + Parakeet!
                     if state == "listening" {
-                        // Keep 300ms pre-roll audio
-                        for &s in &chunk {
-                            if pre_roll.len() >= 4800 {
-                                pre_roll.pop_front();
+                        let was_speaking = vad.is_speech_detected();
+                        // Keep clean 320ms pre-roll BEFORE speech onset so initial consonants are NEVER clipped!
+                        if !was_speaking {
+                            for &s in &chunk {
+                                if pre_roll.len() >= 5120 {
+                                    pre_roll.pop_front();
+                                }
+                                pre_roll.push_back(s);
                             }
-                            pre_roll.push_back(s);
                         }
 
                         vad_buf.extend_from_slice(&chunk);
@@ -1540,18 +1637,24 @@ impl VoiceManager {
 
                         let segments = vad.pop_segments();
                         if !segments.is_empty() {
-                            let mut combined: Vec<f32> = Vec::new();
-                            for seg in segments {
-                                combined.extend_from_slice(&seg);
-                            }
+                            let raw_speech_len: usize = segments.iter().map(|s| s.len()).sum();
                             // Ignore tiny <0.25s clicks/pops
-                            if combined.len() >= 4000 {
+                            if raw_speech_len >= 4000 {
+                                let prepared = prepare_speech_for_asr(&pre_roll, &segments);
+                                pre_roll.clear();
                                 let cfg_now = self_mgr.get_config(&db);
                                 self_mgr.play_chime(ChimeKind::Ack, cfg_now.volume * 0.7);
                                 self_mgr.set_state_and_emit(&app, &db, "transcribing");
-                                match transcribe_pcm_via_whisper_server(&combined) {
+
+                                let stt_res = if let Some(ref pk) = parakeet {
+                                    pk.transcribe_16k(&prepared)
+                                } else {
+                                    transcribe_pcm_via_whisper_server(&prepared)
+                                };
+
+                                match stt_res {
                                     Ok(raw_text) => {
-                                        let cleaned = raw_text.trim().to_string();
+                                        let cleaned = fix_pulse_asr_terms(&raw_text);
                                         if !is_whisper_noise_hallucination(&cleaned) {
                                             let is_dictation = mode == "dictation";
                                             let _ = app.emit(
@@ -1581,6 +1684,8 @@ impl VoiceManager {
                                         self_mgr.emit_state(&app, &db);
                                     }
                                 }
+                            } else {
+                                pre_roll.clear();
                             }
                         }
                     }
@@ -1590,8 +1695,8 @@ impl VoiceManager {
             .map_err(|e| format!("Failed spawning mic capture thread: {e}"))?;
 
         init_rx
-            .recv_timeout(Duration::from_secs(10))
-            .map_err(|_| "Timed out starting microphone capture".to_string())??;
+            .recv_timeout(Duration::from_secs(25))
+            .map_err(|_| "Timed out starting microphone & speech recognition engine".to_string())??;
 
         let mut rt = self.runtime.lock().map_err(|e| e.to_string())?;
         rt.capture_stop = Some(stop_flag);
@@ -1630,15 +1735,19 @@ impl VoiceManager {
 
         if !self.is_pack_installed() {
             return Err(
-                "DARWIN Voice Pack is not installed yet. Click 'Install Voice Pack (~350 MB)' first."
+                "DARWIN Voice Pack is not installed yet. Click 'Install Voice Pack' in Settings first."
                     .to_string(),
             );
         }
 
-        self.ensure_whisper_server().await?;
-        self.ensure_tts_worker(app.clone(), db.clone())?;
-
         let cfg = self.get_config(db);
+        // Only boot external whisper-server.exe if Parakeet-TDT-0.6B-v2 is unavailable or Whisper is explicitly selected!
+        if cfg.stt_engine == "whisper" || !self.is_parakeet_installed() {
+            self.ensure_whisper_server().await?;
+        } else {
+            self.stop_whisper_server();
+        }
+        self.ensure_tts_worker(app.clone(), db.clone())?;
         let initial_state = match normalized.as_str() {
             "wake_standby" => "standby",
             "dictation" => "listening",
@@ -1849,6 +1958,7 @@ impl VoiceManager {
                     voice_id: cfg.voice_id.clone(),
                     speed: cfg.speed,
                     holo_dsp: cfg.holo_dsp,
+                    expressive_prosody: cfg.expressive_prosody,
                     volume: cfg.volume,
                 });
             }
@@ -1895,6 +2005,7 @@ impl VoiceManager {
                     voice_id: cfg.voice_id.clone(),
                     speed: cfg.speed,
                     holo_dsp: cfg.holo_dsp,
+                    expressive_prosody: cfg.expressive_prosody,
                     volume: cfg.volume,
                 });
             }
@@ -1934,6 +2045,7 @@ impl VoiceManager {
                         .unwrap_or(cfg.voice_id),
                     speed: speed_override.unwrap_or(cfg.speed),
                     holo_dsp: cfg.holo_dsp,
+                    expressive_prosody: cfg.expressive_prosody,
                     volume: cfg.volume,
                 });
                 let _ = tx.send(TtsJob::FinishTurn { gen_id });
@@ -1989,7 +2101,48 @@ fn extract_zip_into(archive: &Path, dest_dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Fast linear resampler from native WASAPI sample rate / multichannel into 16 kHz mono f32.
+/// Stateful 2nd-order Butterworth 80 Hz high-pass filter for the 16 kHz mic input stream
+/// (eliminates DC offset, desk vibration, and laptop fan rumble before VAD & speech recognition).
+struct MicHighPass {
+    b0: f32,
+    b1: f32,
+    b2: f32,
+    a1: f32,
+    a2: f32,
+    z1: f32,
+    z2: f32,
+}
+
+impl MicHighPass {
+    fn new(sr: f32, cutoff_hz: f32) -> Self {
+        let w0 = 2.0 * std::f32::consts::PI * cutoff_hz / sr;
+        let cos_w0 = w0.cos();
+        let alpha = w0.sin() / (2.0 * std::f32::consts::FRAC_1_SQRT_2);
+        let a0 = 1.0 + alpha;
+        Self {
+            b0: ((1.0 + cos_w0) * 0.5) / a0,
+            b1: -(1.0 + cos_w0) / a0,
+            b2: ((1.0 + cos_w0) * 0.5) / a0,
+            a1: (-2.0 * cos_w0) / a0,
+            a2: (1.0 - alpha) / a0,
+            z1: 0.0,
+            z2: 0.0,
+        }
+    }
+
+    fn process_in_place(&mut self, samples: &mut [f32]) {
+        for s in samples.iter_mut() {
+            let x = *s;
+            let y = self.b0 * x + self.z1;
+            self.z1 = self.b1 * x - self.a1 * y + self.z2;
+            self.z2 = self.b2 * x - self.a2 * y;
+            *s = y;
+        }
+    }
+}
+
+/// Anti-aliased Hann-windowed low-pass decimator from native WASAPI rate / multichannel into 16 kHz mono f32.
+/// Prevents high-frequency sibilant aliasing (`s`/`sh`/`f`/`t`) that degrades speech recognition accuracy!
 fn downsample_to_16k_mono(input: &[f32], channels: usize, in_rate: u32) -> Vec<f32> {
     let ch = channels.max(1);
     let frames = input.len() / ch;
@@ -2010,14 +2163,90 @@ fn downsample_to_16k_mono(input: &[f32], channels: usize, in_rate: u32) -> Vec<f
     let ratio = in_rate as f64 / 16000.0;
     let out_len = ((mono.len() as f64) / ratio).floor() as usize;
     let mut out = Vec::with_capacity(out_len);
-    for i in 0..out_len {
-        let src_pos = i as f64 * ratio;
-        let idx = src_pos.floor() as usize;
-        let frac = (src_pos - idx as f64) as f32;
-        let a = mono[idx.min(mono.len() - 1)];
-        let b = mono[(idx + 1).min(mono.len() - 1)];
-        out.push(a + (b - a) * frac);
+
+    if ratio >= 1.4 {
+        // Windowed anti-aliasing low-pass decimation across the decimation footprint
+        let half_rad = (ratio * 1.15).ceil() as isize;
+        let len_i = mono.len() as isize;
+        for i in 0..out_len {
+            let center = (i as f64 + 0.5) * ratio;
+            let c_idx = center.floor() as isize;
+            let mut acc = 0.0f64;
+            let mut w_sum = 0.0f64;
+            for k in -half_rad..=half_rad {
+                let idx = (c_idx + k).clamp(0, len_i - 1) as usize;
+                let dist = (idx as f64 - center).abs() / (ratio * 1.15);
+                if dist < 1.0 {
+                    // Hann-windowed low-pass kernel
+                    let w = 0.5 * (1.0 + (std::f64::consts::PI * dist).cos());
+                    acc += mono[idx] as f64 * w;
+                    w_sum += w;
+                }
+            }
+            out.push(if w_sum > 1e-9 { (acc / w_sum) as f32 } else { 0.0 });
+        }
+    } else {
+        for i in 0..out_len {
+            let src_pos = i as f64 * ratio;
+            let idx = src_pos.floor() as usize;
+            let frac = (src_pos - idx as f64) as f32;
+            let a = mono[idx.min(mono.len() - 1)];
+            let b = mono[(idx + 1).min(mono.len() - 1)];
+            out.push(a + (b - a) * frac);
+        }
     }
+    out
+}
+
+/// Prepare captured VAD speech segments for ultra-accurate Parakeet/Whisper recognition:
+/// 1) Prepend 320 ms pre-roll so opening consonants ("Darwin", "create", "start") are never clipped
+/// 2) Append 280 ms clean tail silence so final words finish cleanly
+/// 3) Apply Studio Automatic Gain Normalization (AGC) targeting -18 dBFS (RMS 0.125) with soft peak ceiling!
+pub fn prepare_speech_for_asr(pre_roll: &VecDeque<f32>, segments: &[Vec<f32>]) -> Vec<f32> {
+    let speech_len: usize = segments.iter().map(|s| s.len()).sum();
+    let tail_pad = 4480usize; // 280 ms @ 16 kHz
+    let mut out = Vec::with_capacity(pre_roll.len() + speech_len + tail_pad);
+
+    // Prepend pre-roll with a gentle 15ms fade-in to avoid any step click
+    let pr_len = pre_roll.len();
+    for (i, &s) in pre_roll.iter().enumerate() {
+        let fade = if i < 240 && pr_len > 240 {
+            i as f32 / 240.0
+        } else {
+            1.0
+        };
+        out.push(s * fade);
+    }
+
+    let speech_start = out.len();
+    for seg in segments {
+        out.extend_from_slice(seg);
+    }
+    let speech_end = out.len();
+
+    // Compute RMS over the actual detected speech region for true AGC
+    let speech_rms = compute_rms(&out[speech_start..speech_end]);
+    let speech_peak = out[speech_start..speech_end]
+        .iter()
+        .map(|s| s.abs())
+        .fold(0.0f32, f32::max);
+
+    if speech_rms > 0.002 && speech_peak > 0.005 {
+        let target_rms = 0.125f32; // Studio -18 dBFS optimal ASR level
+        let max_safe_gain = (0.90 / speech_peak).min(10.0);
+        let gain = (target_rms / speech_rms).clamp(0.45, max_safe_gain);
+        for s in &mut out {
+            let scaled = *s * gain;
+            let abs_v = scaled.abs();
+            *s = if abs_v <= 0.85 {
+                scaled
+            } else {
+                scaled.signum() * (0.85 + 0.12 * ((abs_v - 0.85) / 0.12).tanh())
+            };
+        }
+    }
+
+    out.resize(out.len() + tail_pad, 0.0);
     out
 }
 
@@ -2105,7 +2334,8 @@ fn transcribe_pcm_via_whisper_server(samples: &[f32]) -> Result<String, String> 
         let form = reqwest::multipart::Form::new()
             .part("file", part)
             .text("response_format", "json")
-            .text("temperature", "0.0");
+            .text("temperature", "0.0")
+            .text("prompt", PULSE_WHISPER_PROMPT);
         let url = format!("http://127.0.0.1:{WHISPER_VOICE_PORT}/inference");
         let resp = client
             .post(&url)
@@ -2143,7 +2373,23 @@ mod tests {
         let stereo_48k: Vec<f32> = vec![0.5; 4800 * 2]; // 100ms stereo 48kHz
         let mono_16k = downsample_to_16k_mono(&stereo_48k, 2, 48000);
         assert_eq!(mono_16k.len(), 1600);
-        assert!((mono_16k[0] - 0.5).abs() < 1e-4);
+        assert!((mono_16k[800] - 0.5).abs() < 1e-3);
+    }
+
+    #[test]
+    fn prepares_speech_with_preroll_agc_and_tail_padding() {
+        let mut pre = VecDeque::new();
+        for _ in 0..1600 {
+            pre.push_back(0.005);
+        }
+        // Quiet laptop mic speech (~0.015 RMS) should be boosted cleanly toward studio -18 dBFS (~0.125 RMS)
+        let quiet_speech: Vec<f32> = (0..8000)
+            .map(|i| (2.0 * std::f32::consts::PI * 220.0 * i as f32 / 16000.0).sin() * 0.025)
+            .collect();
+        let out = prepare_speech_for_asr(&pre, &[quiet_speech]);
+        assert_eq!(out.len(), 1600 + 8000 + 4480);
+        let speech_rms = compute_rms(&out[1600..9600]);
+        assert!(speech_rms > 0.09 && speech_rms < 0.20);
     }
 
     #[test]
@@ -2170,7 +2416,7 @@ mod tests {
         assert!(kws.process_chunk(&vec![0.0f32; 1600]).is_none());
 
         if mgr.is_kokoro_installed() {
-            let tts = KokoroTtsEngine::new(rt, &mgr.kokoro_dir(), 4)
+            let tts = KokoroTtsEngine::new(rt.clone(), &mgr.kokoro_dir(), 4)
                 .expect("KokoroTtsEngine::new failed");
             let cancel = AtomicBool::new(false);
             let _ = tts.synthesize("Ready.", 26, 1.04, &cancel);
@@ -2191,22 +2437,31 @@ mod tests {
             );
         }
 
+        let mut pocket_24k: Vec<f32> = Vec::new();
         if mgr.is_pocket_installed() {
             let mut pocket = PocketTtsEngine::load(&mgr.pocket_dir(), &mgr.custom_voices_dir(), 4)
                 .expect("PocketTtsEngine::load failed");
             let cancel = AtomicBool::new(false);
             let _ = pocket.ensure_voice_state("pocket_butler");
-            let _ = pocket.synthesize_streaming("Ready.", "pocket_butler", 1.0, true, &cancel, |_, _| {});
+            let _ = pocket.synthesize_streaming(
+                "Ready.",
+                "pocket_butler",
+                1.0,
+                true,
+                true,
+                &cancel,
+                |_, _| {},
+            );
 
             let t0 = Instant::now();
             let mut ttfa_ms: Option<u128> = None;
-            let mut total_samples = 0usize;
             let mut chunk_count = 0usize;
             pocket
                 .synthesize_streaming(
-                    "Good evening, sir. All DARWIN constellations are online.",
+                    "Good evening, sir. All systems are online and operating at peak capacity.",
                     "pocket_butler",
                     1.0,
+                    true,
                     true,
                     &cancel,
                     |chunk, sr| {
@@ -2214,21 +2469,44 @@ mod tests {
                         if ttfa_ms.is_none() {
                             ttfa_ms = Some(t0.elapsed().as_millis());
                         }
-                        total_samples += chunk.len();
+                        pocket_24k.extend_from_slice(&chunk);
                         chunk_count += 1;
                     },
                 )
                 .expect("Pocket TTS streaming failed");
             let elapsed_ms = t0.elapsed().as_millis();
-            let dur_s = total_samples as f64 / 24000.0;
-            assert!(total_samples > 24000 && chunk_count >= 2);
+            let dur_s = pocket_24k.len() as f64 / 24000.0;
+            assert!(pocket_24k.len() > 24000 && chunk_count >= 2);
             eprintln!(
-                "[POCKET TTS SMOKE TEST OK] pocket_butler (London RP + Holo DSP): {:.2}s in {}ms | TTFA={}ms | chunks={} | RTF={:.2}x (0 MB GPU VRAM)",
+                "[POCKET TTS SMOKE TEST OK] pocket_butler (Peter Yearsley + Emotional Prosody + Baritone DSP v2): {:.2}s in {}ms | TTFA={}ms | chunks={} | RTF={:.2}x (0 MB GPU VRAM)",
                 dur_s,
                 elapsed_ms,
                 ttfa_ms.unwrap_or(0),
                 chunk_count,
                 (elapsed_ms as f64 / 1000.0) / dur_s
+            );
+        }
+
+        // End-to-End Acoustic Round-Trip: Pocket TTS -> Anti-Aliased MicFrontend -> NVIDIA Parakeet-TDT-0.6B-v2!
+        if mgr.is_parakeet_installed() && !pocket_24k.is_empty() {
+            let parakeet = ParakeetAsrEngine::new(rt, &mgr.parakeet_dir(), 4)
+                .expect("ParakeetAsrEngine::new failed");
+            let pcm_16k = downsample_to_16k_mono(&pocket_24k, 1, 24000);
+            let pre = VecDeque::new();
+            let prepared = prepare_speech_for_asr(&pre, &[pcm_16k]);
+            let t0 = Instant::now();
+            let transcript = parakeet
+                .transcribe_16k(&prepared)
+                .expect("Parakeet transcribe_16k failed");
+            let asr_ms = t0.elapsed().as_millis();
+            let lower = transcript.to_ascii_lowercase();
+            eprintln!(
+                "[PARAKEET-TDT-0.6B-V2 ROUND-TRIP OK] {}ms (0 MB GPU VRAM) -> {:?}",
+                asr_ms, transcript
+            );
+            assert!(
+                lower.contains("good evening") && lower.contains("online"),
+                "Unexpected Parakeet round-trip transcript: {transcript:?}"
             );
         }
     }

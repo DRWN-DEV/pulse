@@ -1534,6 +1534,7 @@ export interface DarwinAskResponse {
 // ============================================================
 
 export type VoiceTtsEngine = "pocket" | "kokoro";
+export type VoiceSttEngine = "parakeet" | "whisper";
 export type VoiceMode = "off" | "wake_standby" | "live" | "dictation";
 export type VoiceEngineState =
   | "idle"
@@ -1554,10 +1555,12 @@ export interface CustomVoiceProfile {
 
 export interface VoiceConfig {
   tts_engine: VoiceTtsEngine | string;
+  stt_engine: VoiceSttEngine | string;
   voice_id: string;
   persona: VoicePersona | string;
   speed: number;
   holo_dsp: boolean;
+  expressive_prosody: boolean;
   wake_word_enabled: boolean;
   wake_phrase: string;
   barge_in_enabled: boolean;
@@ -1571,6 +1574,7 @@ export interface VoiceStatus {
   pack_installed: boolean;
   pocket_installed: boolean;
   kokoro_installed: boolean;
+  parakeet_installed: boolean;
   whisper_installed: boolean;
   downloading: boolean;
   download_stage: string | null;

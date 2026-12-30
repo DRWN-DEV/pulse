@@ -193,8 +193,8 @@ const MANUAL_SECTIONS: ManualSection[] = [
         example: "Delete my current storyboard and create a 5-scene 9:16 TikTok launch storyboard with flow arrows",
       },
       {
-        heading: "DARWIN Live Voice Link · Kyutai Pocket TTS (Pure Rust · 0 MB GPU VRAM)",
-        body: "Click Voice in DARWIN's top bar, press Ctrl+Shift+V anywhere on Windows, or say \"Hey Darwin\" in Standby mode for real-time full-duplex voice powered by Kyutai Pocket TTS in native Rust (~60 ms first-audio streaming, 2.3x real-time on CPU, 0 MB GPU VRAM) + Silero VAD + warm CPU Whisper. Choose from 5 curated British RP studio voices (London Butler, Southern Gentleman, Surrey Aristocrat, Deep Baritone, Tactician), official Kyutai voices, Kokoro-82M fallback, or upload ANY 5–12s audio clip (.wav/.mp3/.m4a/.flac) in Settings → AI & Cloud APIs for instant local Zero-Shot Voice Cloning with 4-stage Holo-Chamber studio DSP and <20ms barge-in.",
+        heading: "DARWIN Live Voice Link · Pocket TTS + NVIDIA Parakeet-TDT (0 MB GPU VRAM)",
+        body: "Click Voice in DARWIN's top bar, press Ctrl+Shift+V anywhere on Windows, or say \"Hey Darwin\" in Standby mode for ultra-accurate, emotionally expressive full-duplex voice powered by Kyutai Pocket TTS in native Rust (~60 ms streaming, mature expressive British RP voices, Dynamic Affective Prosody, 128 Hz Baritone Mastering DSP & Zero-Shot .wav/.mp3 Voice Cloning) paired with in-process NVIDIA Parakeet-TDT-0.6B-v2 CPU speech recognition (~6% WER, anti-aliased Studio Mic AGC/HPF, 320 ms pre-roll, human-paced Silero VAD). 100% CPU-only so GPU LLMs keep peak tok/s.",
         shortcut: "Ctrl + Shift + V",
       },
     ],

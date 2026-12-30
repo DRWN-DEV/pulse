@@ -276,6 +276,241 @@ pub struct SherpaOnnxGenerationConfig {
     pub extra: *const c_char,
 }
 
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct SherpaOnnxHomophoneReplacerConfig {
+    pub dict_dir: *const c_char,
+    pub lexicon: *const c_char,
+    pub rule_fsts: *const c_char,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct SherpaOnnxOfflineTransducerModelConfig {
+    pub encoder: *const c_char,
+    pub decoder: *const c_char,
+    pub joiner: *const c_char,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct SherpaOnnxOfflineParaformerModelConfig {
+    pub model: *const c_char,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct SherpaOnnxOfflineNemoEncDecCtcModelConfig {
+    pub model: *const c_char,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct SherpaOnnxOfflineWhisperModelConfig {
+    pub encoder: *const c_char,
+    pub decoder: *const c_char,
+    pub language: *const c_char,
+    pub task: *const c_char,
+    pub tail_paddings: i32,
+    pub enable_token_timestamps: i32,
+    pub enable_segment_timestamps: i32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct SherpaOnnxOfflineCanaryModelConfig {
+    pub encoder: *const c_char,
+    pub decoder: *const c_char,
+    pub src_lang: *const c_char,
+    pub tgt_lang: *const c_char,
+    pub use_pnc: i32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct SherpaOnnxOfflineCohereTranscribeModelConfig {
+    pub encoder: *const c_char,
+    pub decoder: *const c_char,
+    pub language: *const c_char,
+    pub use_punct: i32,
+    pub use_itn: i32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct SherpaOnnxOfflineFireRedAsrModelConfig {
+    pub encoder: *const c_char,
+    pub decoder: *const c_char,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct SherpaOnnxOfflineFireRedAsrCtcModelConfig {
+    pub model: *const c_char,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct SherpaOnnxOfflineMoonshineModelConfig {
+    pub preprocessor: *const c_char,
+    pub encoder: *const c_char,
+    pub uncached_decoder: *const c_char,
+    pub cached_decoder: *const c_char,
+    pub merged_decoder: *const c_char,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct SherpaOnnxOfflineTdnnModelConfig {
+    pub model: *const c_char,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct SherpaOnnxOfflineLMConfig {
+    pub model: *const c_char,
+    pub scale: c_float,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct SherpaOnnxOfflineSenseVoiceModelConfig {
+    pub model: *const c_char,
+    pub language: *const c_char,
+    pub use_itn: i32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct SherpaOnnxOfflineDolphinModelConfig {
+    pub model: *const c_char,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct SherpaOnnxOfflineZipformerCtcModelConfig {
+    pub model: *const c_char,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct SherpaOnnxOfflineWenetCtcModelConfig {
+    pub model: *const c_char,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct SherpaOnnxOfflineOmnilingualAsrCtcModelConfig {
+    pub model: *const c_char,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct SherpaOnnxOfflineFunASRNanoModelConfig {
+    pub encoder_adaptor: *const c_char,
+    pub llm: *const c_char,
+    pub embedding: *const c_char,
+    pub tokenizer: *const c_char,
+    pub system_prompt: *const c_char,
+    pub user_prompt: *const c_char,
+    pub max_new_tokens: i32,
+    pub temperature: c_float,
+    pub top_p: c_float,
+    pub seed: i32,
+    pub language: *const c_char,
+    pub itn: i32,
+    pub hotwords: *const c_char,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct SherpaOnnxOfflineQwen3ASRModelConfig {
+    pub conv_frontend: *const c_char,
+    pub encoder: *const c_char,
+    pub decoder: *const c_char,
+    pub tokenizer: *const c_char,
+    pub max_total_len: i32,
+    pub max_new_tokens: i32,
+    pub temperature: c_float,
+    pub top_p: c_float,
+    pub seed: i32,
+    pub hotwords: *const c_char,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct SherpaOnnxOfflineMedAsrCtcModelConfig {
+    pub model: *const c_char,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct SherpaOnnxOfflineModelConfig {
+    pub transducer: SherpaOnnxOfflineTransducerModelConfig,
+    pub paraformer: SherpaOnnxOfflineParaformerModelConfig,
+    pub nemo_ctc: SherpaOnnxOfflineNemoEncDecCtcModelConfig,
+    pub whisper: SherpaOnnxOfflineWhisperModelConfig,
+    pub tdnn: SherpaOnnxOfflineTdnnModelConfig,
+    pub tokens: *const c_char,
+    pub num_threads: i32,
+    pub debug: i32,
+    pub provider: *const c_char,
+    pub model_type: *const c_char,
+    pub modeling_unit: *const c_char,
+    pub bpe_vocab: *const c_char,
+    pub telespeech_ctc: *const c_char,
+    pub sense_voice: SherpaOnnxOfflineSenseVoiceModelConfig,
+    pub moonshine: SherpaOnnxOfflineMoonshineModelConfig,
+    pub fire_red_asr: SherpaOnnxOfflineFireRedAsrModelConfig,
+    pub dolphin: SherpaOnnxOfflineDolphinModelConfig,
+    pub zipformer_ctc: SherpaOnnxOfflineZipformerCtcModelConfig,
+    pub canary: SherpaOnnxOfflineCanaryModelConfig,
+    pub wenet_ctc: SherpaOnnxOfflineWenetCtcModelConfig,
+    pub omnilingual: SherpaOnnxOfflineOmnilingualAsrCtcModelConfig,
+    pub medasr: SherpaOnnxOfflineMedAsrCtcModelConfig,
+    pub funasr_nano: SherpaOnnxOfflineFunASRNanoModelConfig,
+    pub fire_red_asr_ctc: SherpaOnnxOfflineFireRedAsrCtcModelConfig,
+    pub qwen3_asr: SherpaOnnxOfflineQwen3ASRModelConfig,
+    pub cohere_transcribe: SherpaOnnxOfflineCohereTranscribeModelConfig,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct SherpaOnnxOfflineRecognizerConfig {
+    pub feat_config: SherpaOnnxFeatureConfig,
+    pub model_config: SherpaOnnxOfflineModelConfig,
+    pub lm_config: SherpaOnnxOfflineLMConfig,
+    pub decoding_method: *const c_char,
+    pub max_active_paths: i32,
+    pub hotwords_file: *const c_char,
+    pub hotwords_score: c_float,
+    pub rule_fsts: *const c_char,
+    pub rule_fars: *const c_char,
+    pub blank_penalty: c_float,
+    pub hr: SherpaOnnxHomophoneReplacerConfig,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct SherpaOnnxOfflineRecognizerResult {
+    pub text: *const c_char,
+    pub timestamps: *mut c_float,
+    pub count: i32,
+    pub tokens: *const c_char,
+    pub tokens_arr: *const *const c_char,
+    pub json: *const c_char,
+    pub lang: *const c_char,
+    pub emotion: *const c_char,
+    pub event: *const c_char,
+    pub durations: *mut c_float,
+    pub ys_log_probs: *mut c_float,
+    pub segment_timestamps: *const c_float,
+    pub segment_durations: *const c_float,
+    pub segment_texts: *const c_char,
+    pub segment_texts_arr: *const *const c_char,
+    pub segment_count: i32,
+}
+
 type ProgressCallbackWithArg =
     extern "C" fn(samples: *const c_float, n: i32, progress: c_float, arg: *mut c_void) -> i32;
 
@@ -316,6 +551,18 @@ type FnResetKeywordStream = unsafe extern "C" fn(*const c_void, *const c_void);
 type FnGetKeywordResult =
     unsafe extern "C" fn(*const c_void, *const c_void) -> *const SherpaOnnxKeywordResult;
 type FnDestroyKeywordResult = unsafe extern "C" fn(*const SherpaOnnxKeywordResult);
+
+type FnCreateOfflineRecognizer =
+    unsafe extern "C" fn(*const SherpaOnnxOfflineRecognizerConfig) -> *const c_void;
+type FnDestroyOfflineRecognizer = unsafe extern "C" fn(*const c_void);
+type FnCreateOfflineStream = unsafe extern "C" fn(*const c_void) -> *const c_void;
+type FnDestroyOfflineStream = unsafe extern "C" fn(*const c_void);
+type FnAcceptWaveformOffline = unsafe extern "C" fn(*const c_void, i32, *const c_float, i32);
+type FnDecodeOfflineStream = unsafe extern "C" fn(*const c_void, *const c_void);
+type FnGetOfflineStreamResult =
+    unsafe extern "C" fn(*const c_void) -> *const SherpaOnnxOfflineRecognizerResult;
+type FnDestroyOfflineRecognizerResult =
+    unsafe extern "C" fn(*const SherpaOnnxOfflineRecognizerResult);
 
 #[cfg(windows)]
 extern "system" {
@@ -362,6 +609,15 @@ pub struct SherpaRuntime {
     kws_reset: FnResetKeywordStream,
     kws_result: FnGetKeywordResult,
     destroy_kws_result: FnDestroyKeywordResult,
+
+    create_offline_asr: FnCreateOfflineRecognizer,
+    destroy_offline_asr: FnDestroyOfflineRecognizer,
+    create_offline_stream: FnCreateOfflineStream,
+    destroy_offline_stream: FnDestroyOfflineStream,
+    accept_waveform_offline: FnAcceptWaveformOffline,
+    decode_offline_stream: FnDecodeOfflineStream,
+    get_offline_result: FnGetOfflineStreamResult,
+    destroy_offline_result: FnDestroyOfflineRecognizerResult,
 }
 
 unsafe impl Send for SherpaRuntime {}
@@ -444,6 +700,38 @@ impl SherpaRuntime {
                 kws_reset: sym!(b"SherpaOnnxResetKeywordStream\0", FnResetKeywordStream),
                 kws_result: sym!(b"SherpaOnnxGetKeywordResult\0", FnGetKeywordResult),
                 destroy_kws_result: sym!(b"SherpaOnnxDestroyKeywordResult\0", FnDestroyKeywordResult),
+                create_offline_asr: sym!(
+                    b"SherpaOnnxCreateOfflineRecognizer\0",
+                    FnCreateOfflineRecognizer
+                ),
+                destroy_offline_asr: sym!(
+                    b"SherpaOnnxDestroyOfflineRecognizer\0",
+                    FnDestroyOfflineRecognizer
+                ),
+                create_offline_stream: sym!(
+                    b"SherpaOnnxCreateOfflineStream\0",
+                    FnCreateOfflineStream
+                ),
+                destroy_offline_stream: sym!(
+                    b"SherpaOnnxDestroyOfflineStream\0",
+                    FnDestroyOfflineStream
+                ),
+                accept_waveform_offline: sym!(
+                    b"SherpaOnnxAcceptWaveformOffline\0",
+                    FnAcceptWaveformOffline
+                ),
+                decode_offline_stream: sym!(
+                    b"SherpaOnnxDecodeOfflineStream\0",
+                    FnDecodeOfflineStream
+                ),
+                get_offline_result: sym!(
+                    b"SherpaOnnxGetOfflineStreamResult\0",
+                    FnGetOfflineStreamResult
+                ),
+                destroy_offline_result: sym!(
+                    b"SherpaOnnxDestroyOfflineRecognizerResult\0",
+                    FnDestroyOfflineRecognizerResult
+                ),
                 _lib: lib,
             };
             Ok(Arc::new(rt))
@@ -617,11 +905,13 @@ impl SileroVadEngine {
         let c_provider = cstr_str("cpu")?;
         let mut cfg: SherpaOnnxVadModelConfig = unsafe { std::mem::zeroed() };
         cfg.silero_vad.model = c_model.as_ptr();
-        cfg.silero_vad.threshold = 0.48;
-        cfg.silero_vad.min_silence_duration = 0.48;
-        cfg.silero_vad.min_speech_duration = 0.18;
+        // Human conversational tuning: sensitive enough for relaxed speaking volume,
+        // and patient enough (0.85s silence) to never split natural mid-sentence breaths!
+        cfg.silero_vad.threshold = 0.35;
+        cfg.silero_vad.min_silence_duration = 0.85;
+        cfg.silero_vad.min_speech_duration = 0.22;
         cfg.silero_vad.window_size = 512;
-        cfg.silero_vad.max_speech_duration = 18.0;
+        cfg.silero_vad.max_speech_duration = 20.0;
         cfg.sample_rate = 16000;
         cfg.num_threads = 1;
         cfg.provider = c_provider.as_ptr();
@@ -794,6 +1084,117 @@ impl Drop for WakeWordEngine {
             if !self.spotter.is_null() {
                 (self.rt.destroy_kws)(self.spotter);
             }
+        }
+    }
+}
+
+/// In-Process NVIDIA Parakeet-TDT-0.6B-v2 (INT8 CPU, ~6.05% WER, native punctuation & capitalization, 0 MB GPU VRAM).
+pub struct ParakeetAsrEngine {
+    rt: Arc<SherpaRuntime>,
+    recognizer: *const c_void,
+}
+
+unsafe impl Send for ParakeetAsrEngine {}
+
+impl ParakeetAsrEngine {
+    pub fn new(
+        rt: Arc<SherpaRuntime>,
+        model_dir: &Path,
+        num_threads: i32,
+    ) -> Result<Self, String> {
+        let enc = model_dir.join("encoder.int8.onnx");
+        let dec = model_dir.join("decoder.int8.onnx");
+        let join = model_dir.join("joiner.int8.onnx");
+        let tokens = model_dir.join("tokens.txt");
+        if !enc.exists() || !dec.exists() || !join.exists() || !tokens.exists() {
+            return Err(format!(
+                "Parakeet-TDT-0.6B-v2 model files incomplete in {}",
+                model_dir.display()
+            ));
+        }
+
+        let c_enc = cstr_path(&enc)?;
+        let c_dec = cstr_path(&dec)?;
+        let c_join = cstr_path(&join)?;
+        let c_tokens = cstr_path(&tokens)?;
+        let c_provider = cstr_str("cpu")?;
+        let c_model_type = cstr_str("nemo_transducer")?;
+        let c_decoding = cstr_str("greedy_search")?;
+        let c_empty = cstr_str("")?;
+
+        let mut cfg: SherpaOnnxOfflineRecognizerConfig = unsafe { std::mem::zeroed() };
+        cfg.feat_config.sample_rate = 16000;
+        cfg.feat_config.feature_dim = 80;
+        cfg.model_config.transducer.encoder = c_enc.as_ptr();
+        cfg.model_config.transducer.decoder = c_dec.as_ptr();
+        cfg.model_config.transducer.joiner = c_join.as_ptr();
+        cfg.model_config.tokens = c_tokens.as_ptr();
+        cfg.model_config.num_threads = num_threads.clamp(1, 6);
+        cfg.model_config.debug = 0;
+        cfg.model_config.provider = c_provider.as_ptr();
+        cfg.model_config.model_type = c_model_type.as_ptr();
+        cfg.model_config.modeling_unit = c_empty.as_ptr();
+        cfg.model_config.bpe_vocab = c_empty.as_ptr();
+        cfg.model_config.telespeech_ctc = c_empty.as_ptr();
+        cfg.decoding_method = c_decoding.as_ptr();
+        cfg.max_active_paths = 4;
+        cfg.hotwords_file = c_empty.as_ptr();
+        cfg.hotwords_score = 1.5;
+        cfg.rule_fsts = c_empty.as_ptr();
+        cfg.rule_fars = c_empty.as_ptr();
+        cfg.blank_penalty = 0.0;
+
+        let recognizer = unsafe { (rt.create_offline_asr)(&cfg) };
+        if recognizer.is_null() {
+            return Err("Failed initializing NVIDIA Parakeet-TDT-0.6B-v2 CPU recognizer".to_string());
+        }
+        Ok(Self { rt, recognizer })
+    }
+
+    /// Transcribe normalized 16 kHz mono f32 audio in-process (~180-320 ms on 4 CPU P-cores, 0 MB GPU VRAM).
+    pub fn transcribe_16k(&self, samples: &[f32]) -> Result<String, String> {
+        if samples.is_empty() {
+            return Ok(String::new());
+        }
+        unsafe {
+            let stream = (self.rt.create_offline_stream)(self.recognizer);
+            if stream.is_null() {
+                return Err("Failed creating Parakeet offline stream".to_string());
+            }
+            (self.rt.accept_waveform_offline)(
+                stream,
+                16000,
+                samples.as_ptr(),
+                samples.len() as i32,
+            );
+            (self.rt.decode_offline_stream)(self.recognizer, stream);
+            let res = (self.rt.get_offline_result)(stream);
+            let text = if !res.is_null() {
+                let r = &*res;
+                let s = if !r.text.is_null() {
+                    CStr::from_ptr(r.text)
+                        .to_str()
+                        .unwrap_or("")
+                        .trim()
+                        .to_string()
+                } else {
+                    String::new()
+                };
+                (self.rt.destroy_offline_result)(res);
+                s
+            } else {
+                String::new()
+            };
+            (self.rt.destroy_offline_stream)(stream);
+            Ok(text)
+        }
+    }
+}
+
+impl Drop for ParakeetAsrEngine {
+    fn drop(&mut self) {
+        if !self.recognizer.is_null() {
+            unsafe { (self.rt.destroy_offline_asr)(self.recognizer) };
         }
     }
 }

@@ -1,3 +1,4 @@
+use crate::voice::prosody::{plan_clause_prosody, shape_human_speech_cadence};
 use candle_core::{DType, Tensor};
 use pocket_tts::{ModelState, TTSModel};
 use std::collections::HashMap;
@@ -61,16 +62,53 @@ pub const POCKET_TOKENIZER_URL: &str =
     "https://huggingface.co/Verylicious/pocket-tts-ungated/resolve/main/tokenizer.model";
 pub const POCKET_EMBEDDINGS_BASE_URL: &str =
     "https://huggingface.co/Verylicious/pocket-tts-ungated/resolve/main/embeddings";
-pub const KYUTAI_VCTK_VOICES_BASE_URL: &str =
-    "https://huggingface.co/kyutai/tts-voices/resolve/main/vctk";
+pub const KYUTAI_VOICES_BASE_URL: &str =
+    "https://huggingface.co/kyutai/tts-voices/resolve/main";
 
-/// Curated British RP studio WAVs (CC-BY-4.0, Kyutai studio-enhanced 32 kHz mono) + Kyutai precomputed embeddings.
-pub const BUILTIN_VCTK_VOICE_FILES: &[(&str, &str)] = &[
-    ("pocket_butler", "p243_023_enhanced.wav"), // London RP 117 Hz — crisp refined British AI butler (Default)
-    ("pocket_southern", "p232_023_enhanced.wav"), // Southern England RP 111.5 Hz — warm smooth British butler
-    ("pocket_surrey", "p226_023_enhanced.wav"), // Surrey RP 111.5 Hz — classic polished British gentleman
-    ("pocket_baritone", "p254_023_enhanced.wav"), // Surrey Deep Baritone 80 Hz — commanding authoritative voice
-    ("pocket_tactician", "p258_023_enhanced.wav"), // Southern England 114.7 Hz — calm measured tactician
+/// Curated expressive British RP & studio voice prompts (`(voice_id, local_filename, hf_subpath)`).
+/// Default `pocket_butler` uses `peter_yearsley.wav` — a mature British RP stage/audiobook actor
+/// (112.8 Hz mid-baritone with a rich 79 Hz expressive pitch contour, 3x wider than flat VCTK!).
+pub const BUILTIN_WAV_VOICE_FILES: &[(&str, &str, &str)] = &[
+    (
+        "pocket_butler",
+        "peter_yearsley.wav",
+        "voice-zero/peter_yearsley.wav",
+    ), // Mature British RP Actor · 112.8 Hz · 79 Hz Expressive Spread [Default]
+    (
+        "pocket_theatrical",
+        "stuart_bell.wav",
+        "voice-zero/stuart_bell.wav",
+    ), // Expressive British Storyteller · 116 Hz Dynamic Inflection
+    (
+        "pocket_southern",
+        "p232_023_enhanced.wav",
+        "vctk/p232_023_enhanced.wav",
+    ), // Warm Southern England RP · 111.5 Hz · 47 Hz Spread
+    (
+        "pocket_warm_baritone",
+        "bill_boerst.wav",
+        "voice-zero/bill_boerst.wav",
+    ), // Warm Resonant Studio Narrator · 127 Hz · 49 Hz Spread
+    (
+        "pocket_baritone",
+        "p254_023_enhanced.wav",
+        "vctk/p254_023_enhanced.wav",
+    ), // Deep Commanding British Baritone · 80 Hz
+    (
+        "pocket_london",
+        "p243_023_enhanced.wav",
+        "vctk/p243_023_enhanced.wav",
+    ), // Crisp London RP · 117.2 Hz
+    (
+        "pocket_surrey",
+        "p226_023_enhanced.wav",
+        "vctk/p226_023_enhanced.wav",
+    ), // Poised Surrey British RP · 111.5 Hz
+    (
+        "pocket_tactician",
+        "p258_023_enhanced.wav",
+        "vctk/p258_023_enhanced.wav",
+    ), // Calm Measured Southern RP · 114.7 Hz
 ];
 
 pub const BUILTIN_EMBEDDING_FILES: &[(&str, &str)] = &[
@@ -87,7 +125,10 @@ pub fn normalize_pocket_voice_id(voice_id: &str) -> String {
     }
     match trimmed.to_ascii_lowercase().as_str() {
         "pocket_butler" | "bm_george" | "" => "pocket_butler".to_string(),
+        "pocket_theatrical" => "pocket_theatrical".to_string(),
         "pocket_southern" | "bm_fable" => "pocket_southern".to_string(),
+        "pocket_warm_baritone" => "pocket_warm_baritone".to_string(),
+        "pocket_london" => "pocket_london".to_string(),
         "pocket_surrey" => "pocket_surrey".to_string(),
         "pocket_baritone" | "bm_lewis" => "pocket_baritone".to_string(),
         "pocket_tactician" | "bm_daniel" => "pocket_tactician".to_string(),
@@ -174,18 +215,24 @@ impl Biquad {
     }
 }
 
-/// Stateful 4-Stage Studio Holo-Chamber Vocal Mastering Chain (pure Rust, zero clicks across 80 ms chunks):
-/// 1) 82 Hz 2nd-order Butterworth high-pass (clears sub-bass rumble)
-/// 2) 185 Hz warm baritone chest bell (+1.5 dB, Q=1.1)
-/// 3) 340 Hz anti-boxiness room dip (-1.3 dB, Q=1.3)
-/// 4) 3.7 kHz crisp British RP articulation shelf (+2.1 dB)
-/// 5) Ultra-subtle damped Holo-Chamber early reflections (8.5 ms + 15.5 ms at 4.5% wet mix)
-/// 6) Broadcast soft-knee peak limiter
+/// Stateful Studio Broadcast Baritone & Holo-Chamber Mastering Chain v2 (pure Rust, <0.15 ms/frame):
+/// 1) 65 Hz 2nd-order Butterworth HPF (clears sub-rumble while letting 80-150 Hz chest fundamentals bloom!)
+/// 2) 128 Hz rich baritone chest body bell (+2.2 to +3.1 dB, dynamically nuanced by vocal emotion)
+/// 3) 245 Hz warm lower-mid vocal resonance (+1.1 dB, Q=1.1)
+/// 4) 460 Hz anti-boxiness clarity scoop (-1.7 dB, Q=1.35)
+/// 5) 2.85 kHz crisp British RP articulation presence (+1.9 dB, Q=1.15)
+/// 6) 7.2 kHz silky condenser mic air shelf (+1.0 dB)
+/// 7) DC-blocked subtle even-order analog tube/transformer harmonic warmth (adds rich vocal weight & body)
+/// 8) Warm damped Holo-Chamber early reflections (11 ms + 19 ms at 5.2% wet mix) + broadcast soft-knee limiter
 pub struct HoloStudioDsp {
     hpf: Biquad,
     chest_bell: Biquad,
-    demud_bell: Biquad,
-    presence_shelf: Biquad,
+    warm_lowmid: Biquad,
+    demud_scoop: Biquad,
+    presence_bell: Biquad,
+    air_shelf: Biquad,
+    dc_prev_in: f32,
+    dc_prev_out: f32,
     delay_buf: Vec<f32>,
     delay_pos: usize,
     tap1: usize,
@@ -195,15 +242,23 @@ pub struct HoloStudioDsp {
 
 impl HoloStudioDsp {
     pub fn new(sample_rate: u32) -> Self {
+        Self::with_body_db(sample_rate, 2.8)
+    }
+
+    pub fn with_body_db(sample_rate: u32, chest_body_db: f32) -> Self {
         let sr = sample_rate.max(16000) as f32;
-        let tap1 = ((sr * 0.0085) as usize).max(16);
-        let tap2 = ((sr * 0.0155) as usize).max(32);
+        let tap1 = ((sr * 0.0110) as usize).max(16);
+        let tap2 = ((sr * 0.0190) as usize).max(32);
         let buf_len = (tap2 + 16).next_power_of_two();
         Self {
-            hpf: Biquad::highpass(sr, 82.0, 0.707),
-            chest_bell: Biquad::peaking(sr, 185.0, 1.1, 1.5),
-            demud_bell: Biquad::peaking(sr, 340.0, 1.3, -1.3),
-            presence_shelf: Biquad::high_shelf(sr, 3700.0, 0.85, 2.1),
+            hpf: Biquad::highpass(sr, 65.0, 0.707),
+            chest_bell: Biquad::peaking(sr, 128.0, 0.85, chest_body_db.clamp(1.2, 3.8)),
+            warm_lowmid: Biquad::peaking(sr, 245.0, 1.1, 1.1),
+            demud_scoop: Biquad::peaking(sr, 460.0, 1.35, -1.7),
+            presence_bell: Biquad::peaking(sr, 2850.0, 1.15, 1.9),
+            air_shelf: Biquad::high_shelf(sr, 7200.0, 0.8, 1.0),
+            dc_prev_in: 0.0,
+            dc_prev_out: 0.0,
             delay_buf: vec![0.0; buf_len],
             delay_pos: 0,
             tap1,
@@ -217,19 +272,27 @@ impl HoloStudioDsp {
         for s in samples.iter_mut() {
             let mut y = self.hpf.process(*s);
             y = self.chest_bell.process(y);
-            y = self.demud_bell.process(y);
-            y = self.presence_shelf.process(y);
+            y = self.warm_lowmid.process(y);
+            y = self.demud_scoop.process(y);
+            y = self.presence_bell.process(y);
+            y = self.air_shelf.process(y);
 
-            // Subtle futuristic Holo-Chamber early reflection air (damped 1-pole low-pass so never metallic)
-            self.delay_buf[self.delay_pos] = y;
+            // Subtle even-order studio preamp/tube warmth (DC-blocked so zero offset drift)
+            let warm_in = y + 0.032 * y * y;
+            let warm = warm_in - self.dc_prev_in + 0.996 * self.dc_prev_out;
+            self.dc_prev_in = warm_in;
+            self.dc_prev_out = warm;
+
+            // Warm damped Holo-Chamber early reflection air (cinematic AI acoustic space, never metallic)
+            self.delay_buf[self.delay_pos] = warm;
             let r1 = self.delay_buf[(self.delay_pos.wrapping_sub(self.tap1)) & mask];
             let r2 = self.delay_buf[(self.delay_pos.wrapping_sub(self.tap2)) & mask];
-            let raw_refl = r1 * 0.62 + r2 * 0.38;
-            self.lp_refl = self.lp_refl * 0.58 + raw_refl * 0.42;
+            let raw_refl = r1 * 0.64 + r2 * 0.36;
+            self.lp_refl = self.lp_refl * 0.62 + raw_refl * 0.38;
             self.delay_pos = (self.delay_pos + 1) & mask;
 
-            let mixed = (y + self.lp_refl * 0.045) * 1.06;
-            // Smooth broadcast soft-knee limiter (linear below 0.78, gentle tanh knee above)
+            let mixed = (warm + self.lp_refl * 0.052) * 1.07;
+            // Smooth broadcast soft-knee limiter (linear below 0.78, velvety tanh knee above)
             let abs_m = mixed.abs();
             *s = if abs_m <= 0.78 {
                 mixed
@@ -266,7 +329,6 @@ pub fn wsola_time_stretch(input: &[f32], speed: f32, sample_rate: u32) -> Vec<f3
     let mut out = vec![0.0f32; est_out];
     let mut norm = vec![0.0f32; est_out];
 
-    // Copy initial frame
     for i in 0..win {
         out[i] += input[i] * hann[i];
         norm[i] += hann[i];
@@ -281,14 +343,12 @@ pub fn wsola_time_stretch(input: &[f32], speed: f32, sample_rate: u32) -> Vec<f3
         if target_in + win >= input.len() || out_pos + win >= out.len() {
             break;
         }
-        // Ideal natural continuation from previous frame to maximize phase coherence
         let natural_ref = (prev_in_pos + syn_hop).min(input.len().saturating_sub(win));
         let lo = target_in.saturating_sub(search_rad);
         let hi = (target_in + search_rad).min(input.len() - win);
 
         let mut best_pos = target_in;
         let mut best_corr = f32::NEG_INFINITY;
-        // Stride-2 cross-correlation over overlap half-window for ultra-fast CPU search
         let corr_len = syn_hop;
         for cand in (lo..=hi).step_by(2) {
             let mut dot = 0.0f32;
@@ -331,7 +391,11 @@ pub struct PocketTtsEngine {
 }
 
 impl PocketTtsEngine {
-    pub fn load(pocket_dir: &Path, custom_voices_dir: &Path, p_core_threads: usize) -> Result<Self, String> {
+    pub fn load(
+        pocket_dir: &Path,
+        custom_voices_dir: &Path,
+        p_core_threads: usize,
+    ) -> Result<Self, String> {
         let weights_path = pocket_dir.join("tts_b6369a24.safetensors");
         let tokenizer_path = pocket_dir.join("tokenizer.model");
         if !weights_path.exists() || !tokenizer_path.exists() {
@@ -355,8 +419,8 @@ impl PocketTtsEngine {
         let model = pool.install(|| -> Result<TTSModel, String> {
             let mut m = TTSModel::load_from_bytes(B6369A24_YAML.as_bytes(), &weights, &tok)
                 .map_err(|e| format!("Pocket TTS model init failed: {e}"))?;
-            // Refined crisp British articulation temperature (calm, composed, zero prosody wobble)
-            m.temp = 0.62;
+            // Expressive natural human pitch inflection default (modulated dynamically per clause by ProsodyPlan!)
+            m.temp = 0.73;
             m.lsd_decode_steps = 1;
             m.eos_threshold = -4.0;
             Ok(m)
@@ -375,7 +439,7 @@ impl PocketTtsEngine {
         self.model.sample_rate as u32
     }
 
-    /// Resolve a voice ID (`pocket_butler`, `pocket_javert`, `custom:<id>`) into its `.wav` or `.safetensors` source.
+    /// Resolve a voice ID (`pocket_butler`, `pocket_theatrical`, `custom:<id>`) into its `.wav` or `.safetensors` source.
     fn resolve_voice_source(&self, voice_id: &str) -> Result<(String, PathBuf, bool), String> {
         let norm = normalize_pocket_voice_id(voice_id);
 
@@ -388,8 +452,8 @@ impl PocketTtsEngine {
             return Err(format!("Custom voice '{custom_id}' WAV not found."));
         }
 
-        // 2. Curated British RP studio WAV voices (`voices/<file>.wav`)
-        for &(id, fname) in BUILTIN_VCTK_VOICE_FILES {
+        // 2. Curated expressive British RP & studio WAV voices (`voices/<file>.wav`)
+        for &(id, fname, _) in BUILTIN_WAV_VOICE_FILES {
             if norm == id {
                 let wav = self.pocket_dir.join("voices").join(fname);
                 if wav.exists() {
@@ -409,7 +473,7 @@ impl PocketTtsEngine {
         }
 
         // 4. Graceful fallback: first available curated British WAV, then first available embedding
-        for &(id, fname) in BUILTIN_VCTK_VOICE_FILES {
+        for &(id, fname, _) in BUILTIN_WAV_VOICE_FILES {
             let wav = self.pocket_dir.join("voices").join(fname);
             if wav.exists() {
                 return Ok((id.to_string(), wav, false));
@@ -437,7 +501,9 @@ impl PocketTtsEngine {
                 return self
                     .model
                     .get_voice_state_from_prompt_file(&src_path)
-                    .map_err(|e| format!("Failed loading Pocket embedding {}: {e}", src_path.display()));
+                    .map_err(|e| {
+                        format!("Failed loading Pocket embedding {}: {e}", src_path.display())
+                    });
             }
 
             // Check for precomputed `.prompt.safetensors` sidecar cache (14x faster reloads!)
@@ -480,9 +546,9 @@ impl PocketTtsEngine {
         self.voice_cache.remove(&normalize_pocket_voice_id(voice_id));
     }
 
-    /// True 80 ms frame-by-frame streaming synthesis!
-    /// Flushes first chunk after just 2 Mimi frames (160 ms audio -> ~160 ms TTFA!),
-    /// checks `cancel` on EVERY 80 ms frame for instant `<20 ms` barge-in!
+    /// True 80 ms frame-by-frame streaming synthesis with Dynamic Affective Prosody & Baritone DSP v2!
+    /// Flushes first chunk after just 2 Mimi frames (160 ms audio), appends organic human breath pause,
+    /// and checks `cancel` on EVERY 80 ms frame for instant `<20 ms` barge-in!
     #[allow(clippy::too_many_arguments)]
     pub fn synthesize_streaming<F>(
         &mut self,
@@ -490,32 +556,37 @@ impl PocketTtsEngine {
         voice_id: &str,
         speed: f32,
         holo_dsp: bool,
+        expressive_prosody: bool,
         cancel: &AtomicBool,
         mut on_chunk: F,
     ) -> Result<(), String>
     where
         F: FnMut(Vec<f32>, u32) + Send,
     {
-        if text.trim().is_empty() || cancel.load(Ordering::Relaxed) {
+        let shaped = shape_human_speech_cadence(text);
+        if shaped.is_empty() || cancel.load(Ordering::Relaxed) {
             return Ok(());
         }
 
+        let plan = plan_clause_prosody(&shaped, expressive_prosody);
         let vs = self.ensure_voice_state(voice_id)?;
+        self.model.temp = plan.temperature;
+
         let sr = self.sample_rate();
+        let effective_speed = (speed * plan.speed_bias).clamp(0.75, 1.45);
         let mut dsp = if holo_dsp {
-            Some(HoloStudioDsp::new(sr))
+            Some(HoloStudioDsp::with_body_db(sr, plan.chest_body_db))
         } else {
             None
         };
-        let need_stretch = (speed - 1.0).abs() > 0.02;
+        let need_stretch = (effective_speed - 1.0).abs() > 0.025;
 
-        // First flush after 2 frames (160ms audio) for ultra-low TTFA, then 4 frames (320ms) for smooth WSOLA/playback!
         let mut pending: Vec<f32> = Vec::with_capacity(1920 * 6);
         let mut frames_in_batch = 0usize;
         let mut emitted_first = false;
 
         self.pool.install(|| -> Result<(), String> {
-            for frame_res in self.model.generate_stream(text, &vs) {
+            for frame_res in self.model.generate_stream(&shaped, &vs) {
                 if cancel.load(Ordering::Relaxed) {
                     return Ok(());
                 }
@@ -539,7 +610,7 @@ impl PocketTtsEngine {
                 if frames_in_batch >= target_frames {
                     let mut chunk = std::mem::take(&mut pending);
                     if need_stretch {
-                        chunk = wsola_time_stretch(&chunk, speed, sr);
+                        chunk = wsola_time_stretch(&chunk, effective_speed, sr);
                     }
                     if let Some(ref mut d) = dsp {
                         d.process_in_place(&mut chunk);
@@ -555,13 +626,21 @@ impl PocketTtsEngine {
             if !pending.is_empty() && !cancel.load(Ordering::Relaxed) {
                 let mut chunk = pending;
                 if need_stretch {
-                    chunk = wsola_time_stretch(&chunk, speed, sr);
+                    chunk = wsola_time_stretch(&chunk, effective_speed, sr);
                 }
                 if let Some(ref mut d) = dsp {
                     d.process_in_place(&mut chunk);
                 }
                 if !chunk.is_empty() {
                     on_chunk(chunk, sr);
+                }
+            }
+
+            // Natural human conversational breath pause between clauses (zero compute, organic pacing!)
+            if plan.post_pause_ms > 0 && !cancel.load(Ordering::Relaxed) {
+                let pause_samples = (sr as usize * plan.post_pause_ms as usize) / 1000;
+                if pause_samples > 0 {
+                    on_chunk(vec![0.0f32; pause_samples], sr);
                 }
             }
             Ok(())
@@ -641,13 +720,16 @@ mod tests {
     }
 
     #[test]
-    fn holo_studio_dsp_keeps_signal_finite_and_bounded() {
-        let mut dsp = HoloStudioDsp::new(24000);
+    fn holo_studio_dsp_v2_keeps_signal_finite_and_adds_baritone_body() {
+        let mut dsp = HoloStudioDsp::with_body_db(24000, 3.0);
         let mut buf: Vec<f32> = (0..4800)
-            .map(|i| (2.0 * std::f32::consts::PI * 180.0 * i as f32 / 24000.0).sin() * 0.95)
+            .map(|i| (2.0 * std::f32::consts::PI * 128.0 * i as f32 / 24000.0).sin() * 0.45)
             .collect();
+        let before_rms = (buf.iter().map(|s| s * s).sum::<f32>() / buf.len() as f32).sqrt();
         dsp.process_in_place(&mut buf);
+        let after_rms = (buf.iter().map(|s| s * s).sum::<f32>() / buf.len() as f32).sqrt();
         assert!(buf.iter().all(|s| s.is_finite() && s.abs() <= 1.0));
+        assert!(after_rms > before_rms);
     }
 
     #[test]

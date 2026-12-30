@@ -167,10 +167,13 @@ export const SettingsModal: React.FC = () => {
       dotColor: "#C084FC",
       meta: `${cv.duration_secs.toFixed(1)}s WAV`,
     })),
-    { value: "pocket_butler", label: "DARWIN Butler — Crisp London RP", dotColor: "#22D3EE", meta: "Default" },
+    { value: "pocket_butler", label: "DARWIN Butler — Mature Expressive British RP", dotColor: "#22D3EE", meta: "Default" },
+    { value: "pocket_theatrical", label: "British Storyteller — Dynamic Character", dotColor: "#F472B6", meta: "UK-M" },
     { value: "pocket_southern", label: "Southern Gentleman — Warm British RP", dotColor: "#34D399", meta: "UK-M" },
-    { value: "pocket_surrey", label: "Surrey Aristocrat — Poised British RP", dotColor: "#38BDF8", meta: "UK-M" },
+    { value: "pocket_warm_baritone", label: "Studio Baritone — Warm Resonant Narrator", dotColor: "#FB923C", meta: "Warm" },
     { value: "pocket_baritone", label: "Command Baritone — Deep British", dotColor: "#818CF8", meta: "UK-M" },
+    { value: "pocket_london", label: "London Aide — Crisp RP British", dotColor: "#38BDF8", meta: "UK-M" },
+    { value: "pocket_surrey", label: "Surrey Aristocrat — Poised British RP", dotColor: "#60A5FA", meta: "UK-M" },
     { value: "pocket_tactician", label: "Tactician — Measured Southern RP", dotColor: "#2DD4BF", meta: "UK-M" },
     { value: "pocket_javert", label: "Javert — Authoritative Theatrical", dotColor: "#F59E0B", meta: "Kyutai" },
     { value: "pocket_marius", label: "Marius — Warm Expressive Male", dotColor: "#A78BFA", meta: "Kyutai" },
@@ -187,6 +190,7 @@ export const SettingsModal: React.FC = () => {
   ];
 
   const isPocketEngine = (voiceStatus?.config.tts_engine ?? "pocket") !== "kokoro";
+  const isParakeetStt = (voiceStatus?.config.stt_engine ?? "parakeet") !== "whisper";
   const activeVoiceOptions = isPocketEngine ? POCKET_VOICE_OPTIONS : KOKORO_VOICE_OPTIONS;
 
   const handleImportCustomVoiceFile = async (file: File | null | undefined) => {
@@ -1102,13 +1106,14 @@ export const SettingsModal: React.FC = () => {
                             </span>
                           </div>
                           <div className="text-[10.5px] mt-0.5" style={{ color: "var(--text-muted)" }}>
-                            Pure-Rust Kyutai Pocket TTS (~60ms streaming + Zero-Shot Voice Cloning) with Silero VAD, Whisper CPU &amp; &ldquo;Hey Darwin&rdquo; wake word. Preserves 100% GPU LLM speed.
+                            Pure-Rust Kyutai Pocket TTS (Expressive Affective Prosody + Baritone Mastering + Voice Cloning) paired with NVIDIA Parakeet-TDT 0.6B Speech Recognition (6% WER, Studio Mic AGC/HPF &amp; &ldquo;Hey Darwin&rdquo; wake word). Preserves 100% GPU LLM speed.
                           </div>
                         </div>
                         <div className="flex items-center gap-2">
                           {voiceStatus.pack_installed &&
                           voiceStatus.whisper_installed &&
-                          (!isPocketEngine || voiceStatus.pocket_installed) ? (
+                          (!isPocketEngine || voiceStatus.pocket_installed) &&
+                          (!isParakeetStt || voiceStatus.parakeet_installed) ? (
                             <button
                               type="button"
                               disabled={previewingVoice}
@@ -1140,7 +1145,7 @@ export const SettingsModal: React.FC = () => {
                                 try {
                                   const st = await api.voiceInstallPack();
                                   setVoiceStatus(st);
-                                  pushToast("DARWIN Pocket TTS Voice Pack installed & ready!", "success");
+                                  pushToast("DARWIN Voice + Parakeet ASR Pack installed & ready!", "success");
                                 } catch (e) {
                                   pushToast(`Voice Pack install failed: ${String(e)}`, "error");
                                 } finally {
@@ -1152,59 +1157,94 @@ export const SettingsModal: React.FC = () => {
                               <Download className="w-3.5 h-3.5" />
                               {voiceStatus.downloading
                                 ? `${Math.round(voiceStatus.download_percent)}%`
-                                : voiceStatus.pack_installed && !voiceStatus.pocket_installed
-                                  ? "Install Pocket TTS (~230 MB)"
-                                  : "Install Voice Pack (~265 MB)"}
+                                : voiceStatus.pack_installed && !voiceStatus.parakeet_installed
+                                  ? "Install Parakeet ASR (~460 MB)"
+                                  : voiceStatus.pack_installed && !voiceStatus.pocket_installed
+                                    ? "Install Pocket TTS (~230 MB)"
+                                    : "Install Voice Pack (~720 MB)"}
                             </button>
                           )}
                         </div>
                       </div>
 
-                      {/* Pure-Rust TTS Engine Switcher */}
-                      <div className="flex flex-wrap items-center justify-between gap-2 p-2 rounded-xl border" style={{ backgroundColor: "var(--bg-canvas)", borderColor: "var(--border-subtle)" }}>
-                        <div className="flex items-center gap-1.5 text-[11px] font-medium">
-                          <Sparkles className="w-3.5 h-3.5 text-cyan-400" />
-                          <span>Neural Speech Engine</span>
-                        </div>
-                        <div className="flex items-center gap-1 p-0.5 rounded-lg border" style={{ borderColor: "var(--border-subtle)" }}>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              void patchVoiceConfig({
-                                tts_engine: "pocket",
-                                voice_id: voiceStatus.config.voice_id.startsWith("custom:")
-                                  ? voiceStatus.config.voice_id
-                                  : voiceStatus.config.voice_id.startsWith("pocket_")
+                      {/* Pure-Rust TTS + In-Process ASR Engine Switchers */}
+                      <div className="grid grid-cols-1 gap-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2 p-2 rounded-xl border" style={{ backgroundColor: "var(--bg-canvas)", borderColor: "var(--border-subtle)" }}>
+                          <div className="flex items-center gap-1.5 text-[11px] font-medium">
+                            <Sparkles className="w-3.5 h-3.5 text-cyan-400" />
+                            <span>Neural Voice Engine (TTS)</span>
+                          </div>
+                          <div className="flex items-center gap-1 p-0.5 rounded-lg border" style={{ borderColor: "var(--border-subtle)" }}>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void patchVoiceConfig({
+                                  tts_engine: "pocket",
+                                  voice_id: voiceStatus.config.voice_id.startsWith("custom:")
                                     ? voiceStatus.config.voice_id
-                                    : "pocket_butler",
-                              })
-                            }
-                            className={`px-2.5 py-1 rounded-md text-[10.5px] font-semibold transition cursor-pointer ${
-                              isPocketEngine
-                                ? "bg-cyan-400/20 text-cyan-200 border border-cyan-400/40"
-                                : "text-slate-400 hover:text-slate-200"
-                            }`}
-                          >
-                            Kyutai Pocket TTS · Rust (~60ms)
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              void patchVoiceConfig({
-                                tts_engine: "kokoro",
-                                voice_id: voiceStatus.config.voice_id.startsWith("b")
-                                  ? voiceStatus.config.voice_id
-                                  : "bm_george",
-                              })
-                            }
-                            className={`px-2.5 py-1 rounded-md text-[10.5px] font-semibold transition cursor-pointer ${
-                              !isPocketEngine
-                                ? "bg-indigo-400/20 text-indigo-200 border border-indigo-400/40"
-                                : "text-slate-400 hover:text-slate-200"
-                            }`}
-                          >
-                            Kokoro-82M · ONNX
-                          </button>
+                                    : voiceStatus.config.voice_id.startsWith("pocket_")
+                                      ? voiceStatus.config.voice_id
+                                      : "pocket_butler",
+                                })
+                              }
+                              className={`px-2.5 py-1 rounded-md text-[10.5px] font-semibold transition cursor-pointer ${
+                                isPocketEngine
+                                  ? "bg-cyan-400/20 text-cyan-200 border border-cyan-400/40"
+                                  : "text-slate-400 hover:text-slate-200"
+                              }`}
+                            >
+                              Kyutai Pocket TTS · Rust (~60ms)
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void patchVoiceConfig({
+                                  tts_engine: "kokoro",
+                                  voice_id: voiceStatus.config.voice_id.startsWith("b")
+                                    ? voiceStatus.config.voice_id
+                                    : "bm_george",
+                                })
+                              }
+                              className={`px-2.5 py-1 rounded-md text-[10.5px] font-semibold transition cursor-pointer ${
+                                !isPocketEngine
+                                  ? "bg-indigo-400/20 text-indigo-200 border border-indigo-400/40"
+                                  : "text-slate-400 hover:text-slate-200"
+                              }`}
+                            >
+                              Kokoro-82M · ONNX
+                            </button>
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap items-center justify-between gap-2 p-2 rounded-xl border" style={{ backgroundColor: "var(--bg-canvas)", borderColor: "var(--border-subtle)" }}>
+                          <div className="flex items-center gap-1.5 text-[11px] font-medium">
+                            <Mic className="w-3.5 h-3.5 text-emerald-400" />
+                            <span>Speech Recognition Engine (STT)</span>
+                          </div>
+                          <div className="flex items-center gap-1 p-0.5 rounded-lg border" style={{ borderColor: "var(--border-subtle)" }}>
+                            <button
+                              type="button"
+                              onClick={() => void patchVoiceConfig({ stt_engine: "parakeet" })}
+                              className={`px-2.5 py-1 rounded-md text-[10.5px] font-semibold transition cursor-pointer ${
+                                isParakeetStt
+                                  ? "bg-emerald-400/20 text-emerald-200 border border-emerald-400/40"
+                                  : "text-slate-400 hover:text-slate-200"
+                              }`}
+                            >
+                              NVIDIA Parakeet-TDT 0.6B · Ultra-Accurate
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void patchVoiceConfig({ stt_engine: "whisper" })}
+                              className={`px-2.5 py-1 rounded-md text-[10.5px] font-semibold transition cursor-pointer ${
+                                !isParakeetStt
+                                  ? "bg-indigo-400/20 text-indigo-200 border border-indigo-400/40"
+                                  : "text-slate-400 hover:text-slate-200"
+                              }`}
+                            >
+                              Whisper CPU · Multilingual
+                            </button>
+                          </div>
                         </div>
                       </div>
 
@@ -1482,8 +1522,13 @@ export const SettingsModal: React.FC = () => {
                           },
                           {
                             key: "holo_dsp" as const,
-                            title: "Holo-Chamber Studio Mastering",
-                            desc: "4-stage studio EQ, baritone warmth & subtle holographic air DSP",
+                            title: "Studio Baritone & Holo Mastering",
+                            desc: "128 Hz chest body, analog tube warmth & subtle holographic space",
+                          },
+                          {
+                            key: "expressive_prosody" as const,
+                            title: "Emotional Tone & Human Cadence",
+                            desc: "Adapts warmth, dry wit, urgency & natural breath pauses per sentence",
                           },
                           {
                             key: "auto_speak_replies" as const,
