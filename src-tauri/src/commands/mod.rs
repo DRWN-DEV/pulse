@@ -19,7 +19,8 @@ use crate::models::{
     DarwinNode, DarwinSettings, DarwinUpdateNodeInput, FocusSession,
     GlobalSearchResult, Goal, Habit, HfModelSearchHit, HfRepoGgufFile, LocalLlmConfig,
     LocalLlmModel, LocalLlmStatus, McpLogEntry, McpMacro, McpMacroRunResult, McpPromptInfo,
-    McpResourceInfo, McpServerConfig, McpToolInfo, Note, ParsedQuickCapture, ScrapeRecipe,
+    McpResourceInfo, McpServerConfig, McpToolInfo, NocaConfig, NocaStatus, Note, ParsedQuickCapture,
+    ScrapeRecipe,
     ScrapeSnapshot, SemanticMemoryHit, SocialAccount, SocialBounds, Storyboard, StoryboardCard,
     StoryboardEdge, Subtask, SystemMetrics, Tag, Task, TimelineEvent, TrendCluster,
     TrendDashboardPayload, TrendSettings, TrendSource, UiContextSnapshot,
@@ -30,6 +31,7 @@ use crate::models::{
     VideoEngineStatus, VoiceConfig, VoiceStatus, WorkspacePreset,
 };
 use crate::nlp::parse_quick_capture;
+use crate::noca::NocaManager;
 use crate::social::SocialManager;
 use crate::system::{
     has_ai_api_key, has_provider_api_key, list_configured_ai_providers, save_ai_api_key,
@@ -58,6 +60,7 @@ pub struct AppState {
     pub brain: BrainManager,
     pub trends: TrendEngine,
     pub darwin: DarwinManager,
+    pub noca: NocaManager,
     pub telemetry: SharedTelemetry,
     pub vault: AssetVault,
     pub updater: UpdaterManager,
@@ -3379,4 +3382,95 @@ pub fn voice_delete_custom_voice(
     id: String,
 ) -> Result<VoiceStatus, String> {
     state.voice.delete_custom_voice(&app, &state.db, &id)
+}
+
+// ============================================================
+// PULSE-NOCA AUTONOMOUS GUI & BROWSER CONTROL COMMANDS
+// ============================================================
+
+#[tauri::command]
+pub fn noca_get_status(state: State<'_, AppState>) -> NocaStatus {
+    let port = state
+        .mcp
+        .builtin_port
+        .load(std::sync::atomic::Ordering::Relaxed) as u16;
+    state.noca.status(&state.db, port)
+}
+
+#[tauri::command]
+pub fn noca_update_config(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    config: NocaConfig,
+) -> Result<NocaStatus, String> {
+    let _ = state.noca.update_config(&state.db, config)?;
+    let port = state
+        .mcp
+        .builtin_port
+        .load(std::sync::atomic::Ordering::Relaxed) as u16;
+    let st = state.noca.status(&state.db, port);
+    let _ = app.emit("pulse://noca-status-changed", &st);
+    Ok(st)
+}
+
+#[tauri::command]
+pub async fn noca_observe(
+    state: State<'_, AppState>,
+    target: Option<String>,
+    query: Option<String>,
+) -> Result<Value, String> {
+    state
+        .noca
+        .observe(
+            &state.db,
+            target.as_deref().unwrap_or("app"),
+            query.as_deref(),
+        )
+        .await
+}
+
+#[tauri::command]
+pub async fn noca_act(
+    state: State<'_, AppState>,
+    request: Value,
+) -> Result<Value, String> {
+    state.noca.execute_action(&state.db, "ui", &request).await
+}
+
+#[tauri::command]
+pub fn noca_abort(app: AppHandle, state: State<'_, AppState>) -> NocaStatus {
+    state.noca.abort_active();
+    let port = state
+        .mcp
+        .builtin_port
+        .load(std::sync::atomic::Ordering::Relaxed) as u16;
+    let st = state.noca.status(&state.db, port);
+    let _ = app.emit("pulse://noca-status-changed", &st);
+    st
+}
+
+#[tauri::command]
+pub fn noca_report_response(
+    state: State<'_, AppState>,
+    request_id: String,
+    payload: Option<Value>,
+    error: Option<String>,
+) -> bool {
+    let res = match error {
+        Some(err) if !err.trim().is_empty() => Err(err),
+        _ => Ok(payload.unwrap_or(Value::Null)),
+    };
+    state.noca.resolve_response(&request_id, res)
+}
+
+#[tauri::command]
+pub fn noca_clear_audit(app: AppHandle, state: State<'_, AppState>) -> NocaStatus {
+    state.noca.clear_audit_log();
+    let port = state
+        .mcp
+        .builtin_port
+        .load(std::sync::atomic::Ordering::Relaxed) as u16;
+    let st = state.noca.status(&state.db, port);
+    let _ = app.emit("pulse://noca-status-changed", &st);
+    st
 }

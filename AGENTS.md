@@ -11,7 +11,7 @@ This file is the **single source of truth** for safely understanding, modifying,
 
 - **Runtime footprint:** ~38–44 MB native Rust binary (zero Electron bloat).
 - **Local-first storage:** SQLite (`rusqlite` with `bundled-full` in **WAL mode** + **FTS5** + **`sqlite-vec`** semantic embeddings) at `%LOCALAPPDATA%\com.pulse.command\pulse.db`.
-- **Bidirectional MCP:** Built-in MCP Server (`http://127.0.0.1:41937/mcp` + headless `pulse.exe --mcp-stdio`) with **58 native tools**, **10 live resources**, and **5 prompts**, PLUS a native MCP Client Hub for connecting external stdio/HTTP MCP servers.
+- **Bidirectional MCP & Pulse-NOCA:** Built-in MCP Server (`http://127.0.0.1:41937/mcp` + headless `pulse.exe --mcp-stdio`) with **60 native tools**, **10 live resources**, and **5 prompts**, native **Pulse-NOCA** full app & WebView2 control endpoints (`http://127.0.0.1:41937/noca/*`), PLUS a native MCP Client Hub for connecting external stdio/HTTP MCP servers.
 
 ---
 
@@ -26,7 +26,8 @@ This file is the **single source of truth** for safely understanding, modifying,
 | `db/` | Local SQLite WAL + FTS5 persistence (`mod.rs`, `tasks.rs`, `studio.rs`, `social.rs`, `automations.rs`). |
 | `commands/mod.rs` | All `#[tauri::command]` IPC handlers invoked from `src/lib/tauri.ts`. |
 | `brain/mod.rs` | **3-Layer Pulse OS Brain:** Layer 1 Spatial World Map (`[CURRENT/ACTIVE]` markers), Layer 2 Event Ring-Buffer + Shared Action Ledger, Layer 3 `sqlite-vec` Semantic Memory & MCP Tool Router. |
-| `mcp/server.rs` | **58-Tool Built-In MCP Server** (Axum HTTP `:41937` + stdio JSON-RPC 2.0) + streaming binary media upload endpoint (`POST /vault/upload`) + local webhook triggers (`/webhook/:id`). |
+| `mcp/server.rs` | **60-Tool Built-In MCP Server** (Axum HTTP `:41937` + stdio JSON-RPC 2.0) + Pulse-NOCA HTTP controller (`/noca/*`) + streaming binary media upload endpoint (`POST /vault/upload`) + local webhook triggers (`/webhook/:id`). |
+| `noca/mod.rs` | **Pulse-NOCA Full App & WebView2 Control Engine** (NVIDIA-NOCA architecture, 0 MB VRAM) — external Separation-of-Authority policy guard (`full` / `supervised` / `read_only`), `obs_id` action-to-observation binding, multi-step `batch` reconciliation with Escape kill switch, CSP-immune WebView2 `WebMessageReceived` bridge, password redaction, and 100-entry live audit trail. |
 | `mcp/ai.rs` | Autonomous AI Orchestrator for **Local GPU GGUF** AND **9 Cloud/API Providers** (Gemini, Claude, OpenAI, OpenRouter, DeepSeek, Groq, Ollama, Custom), context budget governor, Deep Think non-empty recovery guard, prefill watchdog, live tool traces, and UI driving (`pulse://copilot-ui`). |
 | `mcp/client.rs` | Native MCP Client Manager (`stdio` child processes & Streamable HTTP/SSE servers) with auto-restart and live JSON-RPC logging. |
 | `llm/mod.rs` | Local GGUF inference engine manager (`llama-server`), binary GGUF header inspector (`block_count` + `file_type`), automatic **PrismML CUDA** routing for `PTQ1_0`/`PQ2_0`/Ternary models, universal hardware scaling (CPU / 4GB → 48GB+ VRAM), HuggingFace GGUF search & Range-resumable downloader. |

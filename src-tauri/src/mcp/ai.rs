@@ -166,7 +166,7 @@ pub fn darwin_static_local_system_prompt() -> String {
          Live workspace snapshots (exact IDs, `[CURRENT/ACTIVE]` markers, Calendar Reference & semantic memories) attach cleanly to the active user turn.\n\
          TOOLS: `inspect_pulse(scope,query)` (read world_map/tasks/storyboards/drafts/notes/goals/clipboard/social/automations/presets/memory/mcp_tools), \
          `execute_pulse_tool(domain,action,args_json)` (full CRUD across tasks/reminders/schedule/focus/storyboard/drafts/goals/notes/clipboard/social/presets/workspace/mcp), \
-         `drive_ui(command,payload)` (navigate UI live), plus matched typed tools.\n\
+         `drive_ui(command,payload)` (Pulse-NOCA full UI/Browser/Social control: observe/click/type/select/press_key/scroll/open_modal/close_modal/navigate/batch/browser_*/social_*), plus matched typed tools.\n\
          RULES:\n\
          - Reply warmly & concisely to casual chat. For app commands, ACT IMMEDIATELY with tool calls — never narrate intentions without calling a tool.\n\
          - Bulk task edits (Today/Week/Month/Inbox/Overdue/All): use `pulse_bulk_tasks` in ONE atomic call.\n\
@@ -868,6 +868,39 @@ async fn run_local_compat_loop(
         ],
     );
 
+    let want_noca_gui = contains_any(
+        &latest_prompt,
+        &[
+            "click",
+            "press",
+            "tap",
+            "button",
+            "type ",
+            "fill ",
+            "scroll",
+            "settings",
+            "modal",
+            "popup",
+            "open ",
+            "go to",
+            "navigate",
+            "switch to",
+            "browser",
+            "website",
+            "webpage",
+            "tab",
+            "screen",
+            "what's on",
+            "noca",
+            "observe",
+            "control",
+            "ui",
+            "menu",
+            "dropdown",
+            "toggle",
+        ],
+    );
+
     let want_storyboard_create = contains_any(
         &latest_prompt,
         &["generate", "create", "build", "make", "new", "add", "upgrade", "rebuild", "connect", "link", "sync", "run"],
@@ -905,6 +938,9 @@ async fn run_local_compat_loop(
                 }
                 "build_or_edit_automation" | "test_and_control_automation" if want_automation => {
                     core_tools.push(compress_tool_for_local_9b(t));
+                }
+                "noca_observe" | "noca_act" if want_noca_gui => {
+                    domain_tools.push(compress_tool_for_local_9b(t));
                 }
                 // Direct typed CRUD tools
                 "pulse_delete_storyboard"
@@ -1589,7 +1625,14 @@ async fn run_local_compat_loop(
                             let _ = app_handle.emit("pulse://ai-ui-action", ui_act.clone());
                         }
                         if let Some(cop_ui) = trace.result.get("copilot_ui") {
-                            let _ = app_handle.emit("pulse:copilot_ui", cop_ui.clone());
+                            if !trace
+                                .result
+                                .get("copilot_ui_emitted")
+                                .and_then(|v| v.as_bool())
+                                .unwrap_or(false)
+                            {
+                                let _ = app_handle.emit("pulse:copilot_ui", cop_ui.clone());
+                            }
                         }
                         let _ = app_handle.emit(
                             "pulse://llm-stream-tool",
@@ -2426,7 +2469,14 @@ fn emit_live_tool_events(app_h: &AppHandle, req_id_str: &str, trace: &AiToolCall
         let _ = app_h.emit("pulse://ai-ui-action", ui_act.clone());
     }
     if let Some(cop_ui) = trace.result.get("copilot_ui") {
-        let _ = app_h.emit("pulse:copilot_ui", cop_ui.clone());
+        if !trace
+            .result
+            .get("copilot_ui_emitted")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false)
+        {
+            let _ = app_h.emit("pulse:copilot_ui", cop_ui.clone());
+        }
     }
     let _ = app_h.emit(
         "pulse://llm-stream-tool",
@@ -3619,6 +3669,7 @@ fn is_mutating_pulse_tool(tool_name: &str, args: &Value) -> bool {
     !matches!(
         tool_name,
         "inspect_pulse"
+            | "noca_observe"
             | "pulse_list_tasks"
             | "pulse_list_goals"
             | "pulse_list_notes"

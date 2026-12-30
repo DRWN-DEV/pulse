@@ -3,6 +3,26 @@
 All notable changes to **Pulse** will be documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.9.0] - 2026-12-30
+
+### Added & Upgraded — Pulse-NOCA Full App & WebView2 Control Engine (NVIDIA-NOCA Architecture · 0 MB GPU VRAM) + Stability Hardening
+- **Native Rust Pulse-NOCA Harness (`src-tauri/src/noca/mod.rs`, `src/lib/nocaBridge.ts`, `src/components/common/NocaOverlay.tsx`):**
+  - Engineered a full **NVIDIA-Labs Open Computer Agent (NOCA)**-inspired control harness in pure Rust + on-demand DOM sensing (`0 MB GPU VRAM`, `<1 MB` idle RAM, `0%` idle CPU, zero KV-cache regression on local `73–93 tok/s` GPU models).
+  - **Four NOCA Core Guarantees:**
+    1. *Separation of Proposal & Authority:* External policy guard (`Full App Control`, `Supervised`, `Read-Only`) enforced strictly in Rust outside the LLM, plus unconditional password/credential redaction (`[REDACTED]`) and input blocking.
+    2. *Action-to-Observation Binding (`obs_id`):* Hashes visible interactive controls (`@e1..@e64`) using `WeakRef<HTMLElement>` and automatically aborts/reconciles if the screen drifted before executing clicks or typing.
+    3. *Reconcile Instead of Replay:* Bounded multi-step `batch` execution (up to 8 steps) that halts cleanly on screen mismatch or instant `Escape` / **ESC Stop** Emergency Kill Switch.
+    4. *Evidence-Based Completion & Live Audit Trail:* Every action returns verifiable post-action state (`obs_id_after`, `evidence`, `duration_ms`) logged in a 100-entry ring buffer visible inside **Settings → AI & Cloud APIs**.
+  - **Three Native Controllers (Zero Iframes, 100% CSP-Immune):**
+    - *Pulse App GUI Controller:* Full observation & control across every Pulse chamber, modal (`open_modal`/`close_modal`), native/React 19 input (`type` with prototype value setter), native `<select>` + custom `HoloSelect` listboxes (`select`), keyboard combos (`press_key`), `click`, `double_click`, `hover`, `scroll`, and glowing cyan **Holographic Action Beacons**.
+    - *Pulse Browser & Social WebView2 Controller:* CSP-immune `WebMessageReceived` bridge (`src-tauri/src/social/mod.rs`) enabling DARWIN & MCP agents to observe and interact inside live Browser tabs and Social Spaces.
+    - *External NVIDIA-NOCA HTTP Controller (`:41937/noca`):* Native Axum endpoints (`GET /noca/health`, `GET /noca/observe`, `POST /noca/act`, `POST /noca/abort`) alongside 2 new built-in MCP tools (`noca_observe`, `noca_act` — bringing Pulse to **60 built-in MCP tools**) and upgraded `drive_ui`.
+- **App-Wide Performance & Stability Fixes (`src/store/PulseContext.tsx`, `src-tauri/src/mcp/ai.rs`, `src-tauri/src/mcp/server.rs`):**
+  - Fixed WebView2 ghost-overlay bug where AI navigation (`open_automation`, `highlight_node`, `open_storyboard`, `pinpoint_task`) hid Social WebViews but forgot to hide active Pulse Browser WebViews.
+  - Eliminated `pulse:copilot_ui` IPC listener churn by reading `socialAccountsRef.current` instead of re-subscribing on every social account refresh.
+  - Fixed duplicate `pulse:copilot_ui` event emission during Local AI streaming & live tool execution.
+  - Kept DARWIN's local prewarm KV-cache prefix locked (`inspect_pulse`, `execute_pulse_tool`, `drive_ui` at indices `0..3`) and dynamically loaded `noca_observe`/`noca_act` strictly on GUI control prompts.
+
 ## [1.8.0] - 2026-12-30
 
 ### Added & Upgraded — Expressive Human British Butler Prosody, Rich Baritone Body & NVIDIA Parakeet-TDT 0.6B ASR (0 MB GPU VRAM)

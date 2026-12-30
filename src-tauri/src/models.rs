@@ -1806,3 +1806,69 @@ pub struct VoiceStatus {
     pub config: VoiceConfig,
     pub custom_voices: Vec<CustomVoiceProfile>,
 }
+
+// ============================================================
+// PULSE-NOCA AUTONOMOUS GUI & BROWSER CONTROL ENGINE
+// ============================================================
+
+fn default_noca_policy_mode() -> String {
+    "full".to_string()
+}
+fn default_noca_true() -> bool {
+    true
+}
+fn default_noca_batch_steps() -> u32 {
+    8
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NocaConfig {
+    /// "full" (autonomous app control, default) | "supervised" | "read_only"
+    #[serde(default = "default_noca_policy_mode")]
+    pub policy_mode: String,
+    #[serde(default = "default_noca_true")]
+    pub highlight_actions: bool,
+    #[serde(default = "default_noca_true")]
+    pub allow_browser_control: bool,
+    #[serde(default = "default_noca_true")]
+    pub allow_social_control: bool,
+    #[serde(default = "default_noca_batch_steps")]
+    pub max_batch_steps: u32,
+}
+
+impl Default for NocaConfig {
+    fn default() -> Self {
+        Self {
+            policy_mode: default_noca_policy_mode(),
+            highlight_actions: true,
+            allow_browser_control: true,
+            allow_social_control: true,
+            max_batch_steps: default_noca_batch_steps(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NocaAuditEntry {
+    pub id: String,
+    pub timestamp: String,
+    pub source: String,
+    pub surface: String,
+    pub action: String,
+    pub target_label: String,
+    pub obs_id_before: Option<String>,
+    pub obs_id_after: Option<String>,
+    pub ok: bool,
+    pub evidence: String,
+    pub duration_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NocaStatus {
+    pub enabled: bool,
+    pub aborted: bool,
+    pub last_obs_id: Option<String>,
+    pub http_endpoint: String,
+    pub config: NocaConfig,
+    pub recent_actions: Vec<NocaAuditEntry>,
+}

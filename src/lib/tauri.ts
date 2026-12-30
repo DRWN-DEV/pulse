@@ -54,6 +54,8 @@ import type {
   McpResourceInfo,
   McpServerConfig,
   McpToolInfo,
+  NocaConfig,
+  NocaStatus,
   Note,
   ParsedQuickCapture,
   ScrapeRecipe,
@@ -802,6 +804,30 @@ export const api = {
     }),
   voiceDeleteCustomVoice: (id: string) =>
     invoke<VoiceStatus>("voice_delete_custom_voice", { id }),
+
+  // Pulse-NOCA Full App & WebView2 Control Engine (0 MB GPU VRAM)
+  nocaGetStatus: () => invoke<NocaStatus>("noca_get_status"),
+  nocaUpdateConfig: (config: NocaConfig) =>
+    invoke<NocaStatus>("noca_update_config", { config }),
+  nocaObserve: (target?: string, query?: string) =>
+    invoke<Record<string, unknown>>("noca_observe", {
+      target: target ?? "app",
+      query: query ?? null,
+    }),
+  nocaAct: (request: Record<string, unknown>) =>
+    invoke<Record<string, unknown>>("noca_act", { request }),
+  nocaAbort: () => invoke<NocaStatus>("noca_abort"),
+  nocaReportResponse: (
+    requestId: string,
+    payload: Record<string, unknown> | null,
+    error: string | null
+  ) =>
+    invoke<boolean>("noca_report_response", {
+      requestId,
+      payload,
+      error,
+    }),
+  nocaClearAudit: () => invoke<NocaStatus>("noca_clear_audit"),
 
   // Settings, Keychain, Telemetry, Window
   getSettings: () => invoke<AppSettings>("get_settings"),

@@ -5,7 +5,9 @@ import {
   BookOpen,
   Check,
   Cloud,
+  Copy,
   Cpu,
+  Crosshair,
   Download,
   FileDown,
   KeyRound,
@@ -26,7 +28,16 @@ import {
 import { backdropVariants, modalVariants, springs } from "../../lib/motion";
 import { api } from "../../lib/tauri";
 import { usePulse } from "../../store/PulseContext";
-import type { AccentTheme, AppSettings, ThemeMode, VoiceConfig, VoiceStatus } from "../../types";
+import type {
+  AccentTheme,
+  AppSettings,
+  NocaAuditEntry,
+  NocaConfig,
+  NocaStatus,
+  ThemeMode,
+  VoiceConfig,
+  VoiceStatus,
+} from "../../types";
 import { HoloSelect, type HoloSelectOption } from "./HoloSelect";
 import { PulseManual } from "./PulseManual";
 
@@ -159,6 +170,9 @@ export const SettingsModal: React.FC = () => {
   const [previewingVoice, setPreviewingVoice] = useState(false);
   const [cloneVoiceName, setCloneVoiceName] = useState("");
   const [cloningVoice, setCloningVoice] = useState(false);
+  const [nocaStatus, setNocaStatus] = useState<NocaStatus | null>(null);
+  const [nocaTesting, setNocaTesting] = useState(false);
+  const [nocaTestSummary, setNocaTestSummary] = useState<string | null>(null);
 
   const POCKET_VOICE_OPTIONS: HoloSelectOption[] = [
     ...(voiceStatus?.custom_voices ?? []).map((cv) => ({
@@ -240,23 +254,60 @@ export const SettingsModal: React.FC = () => {
     }
   };
 
+  const patchNocaConfig = async (patch: Partial<NocaConfig>) => {
+    if (!nocaStatus) return;
+    try {
+      const updated = await api.nocaUpdateConfig({ ...nocaStatus.config, ...patch });
+      setNocaStatus(updated);
+    } catch (e) {
+      pushToast(`Pulse-NOCA config error: ${String(e)}`, "error");
+    }
+  };
+
   const selectedProviderMeta =
     AI_PROVIDER_CATALOG.find((p) => p.id === settings.ai_provider) ?? AI_PROVIDER_CATALOG[0];
 
   useEffect(() => {
+    const onOpenTab = (ev: Event) => {
+      const tab = (ev as CustomEvent<{ tab?: string }>).detail?.tab;
+      if (tab === "general" || tab === "ai" || tab === "vault" || tab === "manual") {
+        setActiveTab(tab);
+      }
+    };
+    window.addEventListener("pulse:open-settings-tab", onOpenTab);
+    return () => window.removeEventListener("pulse:open-settings-tab", onOpenTab);
+  }, []);
+
+  useEffect(() => {
     if (settingsOpen) {
       setConnResult(null);
+      setNocaTestSummary(null);
       void api.listNamedSecrets().then(setSecretNames).catch(() => {});
       void api.getConfiguredAiProviders().then(setConfiguredProviders).catch(() => {});
       void api.voiceGetStatus().then(setVoiceStatus).catch(() => {});
+      void api.nocaGetStatus().then(setNocaStatus).catch(() => {});
     }
   }, [settingsOpen]);
 
   useEffect(() => {
     if (!settingsOpen) return;
-    const unsubPromise = api.onEvent<VoiceStatus>("pulse://voice-state", setVoiceStatus);
+    const unsubVoice = api.onEvent<VoiceStatus>("pulse://voice-state", setVoiceStatus);
+    const unsubNocaStatus = api.onEvent<NocaStatus>("pulse://noca-status-changed", setNocaStatus);
+    const unsubNocaAudit = api.onEvent<NocaAuditEntry>("pulse://noca-audit", (entry) => {
+      setNocaStatus((prev) =>
+        prev
+          ? {
+              ...prev,
+              last_obs_id: entry.obs_id_after ?? prev.last_obs_id,
+              recent_actions: [entry, ...prev.recent_actions.filter((a) => a.id !== entry.id)].slice(0, 12),
+            }
+          : prev
+      );
+    });
     return () => {
-      void unsubPromise.then((fn) => fn()).catch(() => {});
+      void unsubVoice.then((fn) => fn()).catch(() => {});
+      void unsubNocaStatus.then((fn) => fn()).catch(() => {});
+      void unsubNocaAudit.then((fn) => fn()).catch(() => {});
     };
   }, [settingsOpen]);
 
@@ -1558,6 +1609,268 @@ export const SettingsModal: React.FC = () => {
                             />
                           </label>
                         ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Pulse-NOCA Full App & WebView2 Control Engine (NVIDIA-NOCA Architecture · 0 MB GPU VRAM) */}
+                  {nocaStatus && (
+                    <div
+                      className="p-4 rounded-2xl border space-y-3.5"
+                      style={{
+                        backgroundColor: "var(--bg-elevated)",
+                        borderColor: "rgba(34, 211, 238, 0.25)",
+                      }}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2.5">
+                          <div
+                            className="w-8 h-8 rounded-xl flex items-center justify-center"
+                            style={{
+                              backgroundColor: "rgba(34, 211, 238, 0.14)",
+                              color: "#22D3EE",
+                            }}
+                          >
+                            <Crosshair className="w-4 h-4" />
+                          </div>
+                          <div>
+                            <div className="text-[12px] font-semibold flex items-center gap-2">
+                              Pulse-NOCA Full App Control Engine
+                              <span
+                                className="px-1.5 py-0.5 rounded text-[9px] font-mono"
+                                style={{
+                                  backgroundColor: "rgba(16, 185, 129, 0.15)",
+                                  color: "#34D399",
+                                }}
+                              >
+                                0 MB GPU VRAM
+                              </span>
+                            </div>
+                            <div className="text-[10px]" style={{ color: "var(--text-muted)" }}>
+                              NVIDIA-NOCA architecture: observation-bound UI &amp; WebView2 control, password redaction, and instant ESC kill switch.
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              void api.copyTextToClipboard(nocaStatus.http_endpoint);
+                              pushToast(`Copied NOCA bridge URL: ${nocaStatus.http_endpoint}`, "success");
+                            }}
+                            className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg border font-mono text-[10px] hover:border-cyan-400/50 transition-colors"
+                            style={{
+                              backgroundColor: "var(--bg-canvas)",
+                              borderColor: "var(--border-subtle)",
+                              color: "#67E8F9",
+                            }}
+                            title="Copy NVIDIA-NOCA local HTTP controller endpoint"
+                          >
+                            <Copy className="w-3 h-3" />
+                            {nocaStatus.http_endpoint}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={nocaTesting}
+                            onClick={async () => {
+                              setNocaTesting(true);
+                              try {
+                                const obs = await api.nocaObserve("app");
+                                const summary = String(obs.summary ?? "Observed live Pulse UI.");
+                                setNocaTestSummary(summary);
+                                pushToast(summary, "success");
+                                void api.nocaGetStatus().then(setNocaStatus).catch(() => {});
+                              } catch (e) {
+                                setNocaTestSummary(`Error: ${String(e)}`);
+                                pushToast(`NOCA Observe failed: ${String(e)}`, "error");
+                              } finally {
+                                setNocaTesting(false);
+                              }
+                            }}
+                            className="flex items-center gap-1 px-2.5 py-1 rounded-lg text-[10px] font-semibold transition-colors"
+                            style={{
+                              backgroundColor: "rgba(34, 211, 238, 0.16)",
+                              border: "1px solid rgba(34, 211, 238, 0.35)",
+                              color: "#67E8F9",
+                            }}
+                          >
+                            <Play className="w-3 h-3" />
+                            {nocaTesting ? "Scanning..." : "Test Observe UI"}
+                          </button>
+                        </div>
+                      </div>
+
+                      {nocaTestSummary && (
+                        <div
+                          className="px-3 py-1.5 rounded-lg font-mono text-[10px]"
+                          style={{
+                            backgroundColor: "rgba(6, 182, 212, 0.1)",
+                            border: "1px solid rgba(34, 211, 238, 0.25)",
+                            color: "#A5F3FC",
+                          }}
+                        >
+                          {nocaTestSummary}
+                        </div>
+                      )}
+
+                      {/* Authority Policy Mode */}
+                      <div className="space-y-1.5">
+                        <div className="text-[11px] font-medium" style={{ color: "var(--text-muted)" }}>
+                          Separation-of-Authority Policy (Enforced Outside LLM)
+                        </div>
+                        <div className="grid grid-cols-3 gap-2">
+                          {[
+                            {
+                              id: "full" as const,
+                              label: "Full App Control",
+                              desc: "Autonomous click, type, batch & WebView control",
+                            },
+                            {
+                              id: "supervised" as const,
+                              label: "Supervised",
+                              desc: "Navigation & safe UI; blocks web form clicks",
+                            },
+                            {
+                              id: "read_only" as const,
+                              label: "Read-Only",
+                              desc: "Observe screen controls only (no clicks/typing)",
+                            },
+                          ].map((mode) => {
+                            const active = nocaStatus.config.policy_mode === mode.id;
+                            return (
+                              <button
+                                key={mode.id}
+                                type="button"
+                                onClick={() => void patchNocaConfig({ policy_mode: mode.id })}
+                                className="text-left p-2.5 rounded-xl border transition-all"
+                                style={{
+                                  backgroundColor: active
+                                    ? "rgba(34, 211, 238, 0.12)"
+                                    : "var(--bg-canvas)",
+                                  borderColor: active
+                                    ? "rgba(34, 211, 238, 0.55)"
+                                    : "var(--border-subtle)",
+                                }}
+                              >
+                                <div
+                                  className="text-[11px] font-semibold"
+                                  style={{ color: active ? "#67E8F9" : "var(--text-primary)" }}
+                                >
+                                  {mode.label}
+                                </div>
+                                <div className="text-[9.5px] opacity-65 mt-0.5 leading-snug">
+                                  {mode.desc}
+                                </div>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      {/* Controller Toggles */}
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                        {[
+                          {
+                            key: "highlight_actions" as const,
+                            title: "Holographic Action Beacon",
+                            desc: "Show cyan target reticle on AI clicks & typing",
+                          },
+                          {
+                            key: "allow_browser_control" as const,
+                            title: "Pulse Browser Control",
+                            desc: "Observe & interact inside active Browser tabs",
+                          },
+                          {
+                            key: "allow_social_control" as const,
+                            title: "Social Spaces Control",
+                            desc: "Observe & interact inside active Social WebViews",
+                          },
+                        ].map((item) => (
+                          <label
+                            key={item.key}
+                            className="flex items-center justify-between gap-2 p-2.5 rounded-xl border cursor-pointer"
+                            style={{
+                              backgroundColor: "var(--bg-canvas)",
+                              borderColor: "var(--border-subtle)",
+                            }}
+                          >
+                            <div>
+                              <div className="font-medium text-[11px]">{item.title}</div>
+                              <div className="text-[9.5px] opacity-65">{item.desc}</div>
+                            </div>
+                            <input
+                              type="checkbox"
+                              checked={nocaStatus.config[item.key]}
+                              onChange={(e) =>
+                                void patchNocaConfig({ [item.key]: e.target.checked })
+                              }
+                              className="w-4 h-4 accent-cyan-400 shrink-0"
+                            />
+                          </label>
+                        ))}
+                      </div>
+
+                      {/* Live Evidence Audit Trail */}
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between">
+                          <span className="text-[11px] font-medium" style={{ color: "var(--text-muted)" }}>
+                            Verified Action Audit Trail ({nocaStatus.recent_actions.length})
+                          </span>
+                          {nocaStatus.recent_actions.length > 0 && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void api.nocaClearAudit().then(setNocaStatus).catch(() => {})
+                              }
+                              className="text-[10px] hover:underline"
+                              style={{ color: "var(--text-muted)" }}
+                            >
+                              Clear log
+                            </button>
+                          )}
+                        </div>
+                        {nocaStatus.recent_actions.length === 0 ? (
+                          <div
+                            className="px-3 py-2 rounded-xl border text-[10px] opacity-65"
+                            style={{
+                              backgroundColor: "var(--bg-canvas)",
+                              borderColor: "var(--border-subtle)",
+                            }}
+                          >
+                            No NOCA UI actions logged yet. Ask DARWIN to click, navigate, fill, or control any view or tab.
+                          </div>
+                        ) : (
+                          <div
+                            className="max-h-36 overflow-y-auto rounded-xl border divide-y"
+                            style={{
+                              backgroundColor: "var(--bg-canvas)",
+                              borderColor: "var(--border-subtle)",
+                            }}
+                          >
+                            {nocaStatus.recent_actions.slice(0, 8).map((a) => (
+                              <div
+                                key={a.id}
+                                className="px-2.5 py-1.5 flex items-center justify-between gap-2 text-[10px]"
+                                style={{ borderColor: "var(--border-subtle)" }}
+                              >
+                                <div className="flex items-center gap-1.5 min-w-0">
+                                  <span
+                                    className="w-1.5 h-1.5 rounded-full shrink-0"
+                                    style={{ backgroundColor: a.ok ? "#34D399" : "#FB7185" }}
+                                  />
+                                  <span className="font-mono uppercase text-cyan-300 shrink-0">
+                                    {a.surface}:{a.action}
+                                  </span>
+                                  <span className="truncate opacity-80">{a.evidence}</span>
+                                </div>
+                                <span className="font-mono text-[9px] opacity-55 shrink-0">
+                                  {a.duration_ms}ms
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        )}
                       </div>
                     </div>
                   )}

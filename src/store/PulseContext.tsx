@@ -21,6 +21,7 @@ import {
   playFocusDoneBell,
   setFocusAmbience,
 } from "../lib/sound";
+import { handleNocaRequest } from "../lib/nocaBridge";
 import { api } from "../lib/tauri";
 import type {
   AdBlockStats,
@@ -515,6 +516,8 @@ export const PulseProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   socialAccountsRef.current = socialAccounts;
   const tasksRef = useRef(tasks);
   tasksRef.current = tasks;
+  const sectionRef = useRef(section);
+  sectionRef.current = section;
 
   const publishFlowThread = useCallback((thread: Omit<FlowThread, "id">) => {
     if (flowThreadTimerRef.current !== null) {
@@ -1425,6 +1428,7 @@ export const PulseProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           const autoId = String(p.automation_id ?? p.id ?? "");
           if (autoId) setSelectedAutomationId(autoId);
           void api.hideAllSocial(true);
+          void api.browserHideAll();
           setSectionRaw("automations");
           void refreshAutomations();
           break;
@@ -1440,6 +1444,7 @@ export const PulseProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             }, 6000);
           }
           void api.hideAllSocial(true);
+          void api.browserHideAll();
           setSectionRaw("automations");
           break;
         }
@@ -1450,6 +1455,7 @@ export const PulseProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             void refreshStudio(boardId);
           }
           void api.hideAllSocial(true);
+          void api.browserHideAll();
           setSectionRaw("storyboard");
           break;
         }
@@ -1459,8 +1465,8 @@ export const PulseProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           const accId = String(p.social_account_id ?? "");
           if (accId) {
             selectSocialAccount(accId);
-          } else if (socialAccounts[0]) {
-            selectSocialAccount(socialAccounts[0].id);
+          } else if (socialAccountsRef.current[0]) {
+            selectSocialAccount(socialAccountsRef.current[0].id);
           }
           break;
         }
@@ -1487,6 +1493,7 @@ export const PulseProvider: React.FC<{ children: React.ReactNode }> = ({ childre
                       ? "week"
                       : "today";
             void api.hideAllSocial(true);
+            void api.browserHideAll();
             setSectionRaw(targetSec);
             setPinpointedTaskId(tid);
             if (pinpointTimerRef.current) window.clearTimeout(pinpointTimerRef.current);
@@ -1510,12 +1517,149 @@ export const PulseProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           void toggleFocusShield(forced);
           break;
         }
+        case "open_modal": {
+          const modal = String(p.modal ?? p.target ?? "settings").toLowerCase();
+          const tab = typeof p.tab === "string" ? p.tab : null;
+          if (modal === "settings") {
+            setSettingsOpen(true);
+            if (tab) {
+              window.setTimeout(() => {
+                window.dispatchEvent(new CustomEvent("pulse:open-settings-tab", { detail: { tab } }));
+              }, 35);
+            }
+          } else if (modal === "command_palette" || modal === "palette") {
+            setCommandPaletteOpen(true);
+          } else if (modal === "shortcuts") {
+            setShortcutsOpen(true);
+          } else if (modal === "triage" || modal === "triage_deck") {
+            setTriageDeckOpen(true);
+          } else if (modal === "copilot_drawer" || modal === "ai_drawer") {
+            setAiDrawerOpen(true);
+          } else if (modal === "add_social") {
+            setAddSocialOpen(true);
+          } else if (modal === "browser_customize") {
+            setBrowserCustomizeOpen(true);
+          } else if (modal === "rollover") {
+            setRolloverOpen(true);
+          } else if (modal === "update") {
+            setUpdateModalOpen(true);
+          }
+          break;
+        }
+        case "close_modal": {
+          setSettingsOpen(false);
+          setCommandPaletteOpen(false);
+          setShortcutsOpen(false);
+          setTriageDeckOpen(false);
+          setAiDrawerOpen(false);
+          setAddSocialOpen(false);
+          setBrowserCustomizeOpen(false);
+          setRolloverOpen(false);
+          setUpdateModalOpen(false);
+          break;
+        }
       }
     });
     return () => {
       void unsub.then((fn) => fn());
     };
-  }, [openBrowserUrl, refreshAutomations, refreshStudio, selectSocialAccount, socialAccounts, toggleFocusShield]);
+  }, [openBrowserUrl, refreshAutomations, refreshStudio, selectSocialAccount, setAddSocialOpen, toggleFocusShield]);
+
+  // Listen for synchronous Pulse-NOCA observation & DOM control requests (`pulse://noca-request`)
+  useEffect(() => {
+    const callbacks = {
+      getActiveSection: () => sectionRef.current,
+      navigate: (target: AppSection, date?: string | null) => {
+        if (date && /^\d{4}-\d{2}-\d{2}/.test(date)) {
+          setSelectedCalendarDate(date.slice(0, 10));
+        }
+        if (target !== "social") {
+          void api.hideAllSocial(true);
+        }
+        if (target !== "browser") {
+          void api.browserHideAll();
+        }
+        setSectionRaw(target);
+      },
+      openModal: (rawModal: string, tab?: string | null) => {
+        const modal = rawModal.trim().toLowerCase();
+        if (modal === "settings") {
+          setSettingsOpen(true);
+          if (tab) {
+            window.setTimeout(() => {
+              window.dispatchEvent(new CustomEvent("pulse:open-settings-tab", { detail: { tab } }));
+            }, 35);
+          }
+          return true;
+        }
+        if (modal === "command_palette" || modal === "palette") {
+          setCommandPaletteOpen(true);
+          return true;
+        }
+        if (modal === "shortcuts") {
+          setShortcutsOpen(true);
+          return true;
+        }
+        if (modal === "triage" || modal === "triage_deck") {
+          setTriageDeckOpen(true);
+          return true;
+        }
+        if (modal === "copilot_drawer" || modal === "ai_drawer") {
+          setAiDrawerOpen(true);
+          return true;
+        }
+        if (modal === "add_social") {
+          setAddSocialOpen(true);
+          return true;
+        }
+        if (modal === "browser_customize") {
+          setBrowserCustomizeOpen(true);
+          return true;
+        }
+        if (modal === "rollover") {
+          setRolloverOpen(true);
+          return true;
+        }
+        if (modal === "update") {
+          setUpdateModalOpen(true);
+          return true;
+        }
+        return false;
+      },
+      closeModal: (rawModal?: string | null) => {
+        const m = (rawModal ?? "").trim().toLowerCase();
+        if (!m || m === "all" || m === "active_modal") {
+          setSettingsOpen(false);
+          setCommandPaletteOpen(false);
+          setShortcutsOpen(false);
+          setTriageDeckOpen(false);
+          setAiDrawerOpen(false);
+          setAddSocialOpen(false);
+          setBrowserCustomizeOpen(false);
+          setRolloverOpen(false);
+          setUpdateModalOpen(false);
+          return true;
+        }
+        if (m === "settings") setSettingsOpen(false);
+        else if (m === "command_palette" || m === "palette") setCommandPaletteOpen(false);
+        else if (m === "shortcuts") setShortcutsOpen(false);
+        else if (m === "triage" || m === "triage_deck") setTriageDeckOpen(false);
+        else if (m === "copilot_drawer" || m === "ai_drawer") setAiDrawerOpen(false);
+        else if (m === "add_social") setAddSocialOpen(false);
+        else if (m === "browser_customize") setBrowserCustomizeOpen(false);
+        else if (m === "rollover") setRolloverOpen(false);
+        else if (m === "update") setUpdateModalOpen(false);
+        return true;
+      },
+    };
+
+    const unsub = api.onEvent<unknown>("pulse://noca-request", (req) => {
+      void handleNocaRequest(req, callbacks);
+    });
+    return () => {
+      void unsub.then((fn) => fn());
+    };
+  }, [setAddSocialOpen]);
 
   const openCalendarOnDate = useCallback(
     (iso?: string | null) => {

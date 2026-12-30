@@ -8,6 +8,7 @@ pub mod llm;
 pub mod mcp;
 pub mod models;
 pub mod nlp;
+pub mod noca;
 pub mod social;
 pub mod system;
 pub mod trends;
@@ -25,6 +26,7 @@ use darwin::DarwinManager;
 use db::Database;
 use llm::LocalLlmManager;
 use mcp::McpManager;
+use noca::NocaManager;
 use social::SocialManager;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -156,6 +158,7 @@ pub fn run() {
                 telemetry.clone(),
             );
             let darwin_mgr = DarwinManager::new(db.clone(), mcp_mgr.clone(), llm_mgr.clone());
+            let noca_mgr = NocaManager::new();
             let trends_engine = TrendEngine::new(
                 db.clone(),
                 mcp_mgr.clone(),
@@ -209,17 +212,20 @@ pub fn run() {
             let brain_boot = brain_mgr.clone();
             let trends_boot = trends_engine.clone();
             let darwin_boot = darwin_mgr.clone();
+            let noca_boot = noca_mgr.clone();
             let db_boot = db.clone();
             let handle_boot = handle.clone();
             let mcp_enabled = settings.as_ref().map(|s| s.mcp_server_enabled).unwrap_or(true);
             let mcp_port = settings.as_ref().map(|s| s.mcp_server_port).unwrap_or(41937);
 
             tauri::async_runtime::spawn(async move {
+                noca_boot.attach_app(handle_boot.clone()).await;
                 mcp_boot.attach_app(handle_boot.clone()).await;
                 mcp_boot.attach_automations(auto_boot.clone()).await;
                 mcp_boot.attach_brain(brain_boot.clone()).await;
                 mcp_boot.attach_trends(trends_boot.clone()).await;
                 mcp_boot.attach_darwin(darwin_boot.clone()).await;
+                mcp_boot.attach_noca(noca_boot.clone()).await;
                 auto_boot.attach_intelligence(trends_boot, darwin_boot).await;
                 auto_boot.attach_and_start(handle_boot).await;
                 brain_boot.spawn_event_collector();
@@ -243,6 +249,7 @@ pub fn run() {
                 brain: brain_mgr,
                 trends: trends_engine,
                 darwin: darwin_mgr,
+                noca: noca_mgr,
                 telemetry,
                 vault: asset_vault,
                 updater: updater_mgr,
@@ -480,6 +487,14 @@ pub fn run() {
             commands::voice_list_custom_voices,
             commands::voice_import_custom_voice,
             commands::voice_delete_custom_voice,
+            // Pulse-NOCA Full App & WebView2 Control Engine
+            commands::noca_get_status,
+            commands::noca_update_config,
+            commands::noca_observe,
+            commands::noca_act,
+            commands::noca_abort,
+            commands::noca_report_response,
+            commands::noca_clear_audit,
             // Floating Windows, Backups, Vault Secrets & System
             commands::toggle_quick_capture_bar,
             commands::hide_quick_capture_bar,

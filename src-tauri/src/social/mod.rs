@@ -68,6 +68,13 @@ impl SocialManager {
         (active, sleeping)
     }
 
+    pub fn active_webview_label(&self) -> Option<(String, String)> {
+        let rt = self.inner.lock().ok()?;
+        let active_id = rt.active_id.as_deref()?;
+        let info = rt.loaded.get(active_id)?;
+        Some((info.label.clone(), info.current_url.clone()))
+    }
+
     pub fn enrich_account(&self, mut acc: SocialAccount) -> SocialAccount {
         let guard = match self.inner.lock() {
             Ok(g) => g,
@@ -1004,13 +1011,17 @@ fn suspend_background_webview(wv: &Webview) {
 pub fn apply_full_browser_webview2_settings(wv: &Webview, app: &AppHandle) {
     #[cfg(windows)]
     {
-        use webview2_com::ContainsFullScreenElementChangedEventHandler;
         use webview2_com::Microsoft::Web::WebView2::Win32::{
             ICoreWebView2Settings4, ICoreWebView2Settings5, ICoreWebView2Settings6,
         };
-        use windows::core::{Interface, BOOL};
+        use webview2_com::{
+            take_pwstr, ContainsFullScreenElementChangedEventHandler,
+            WebMessageReceivedEventHandler,
+        };
+        use windows::core::{Interface, BOOL, PWSTR};
 
         let app_fs = app.clone();
+        let app_noca = app.clone();
         let _ = wv.with_webview(move |platform_wv| unsafe {
             if let Ok(core) = platform_wv.controller().CoreWebView2() {
                 if let Ok(settings) = core.Settings() {
@@ -1046,6 +1057,42 @@ pub fn apply_full_browser_webview2_settings(wv: &Webview, app: &AppHandle) {
                         },
                     )),
                     &mut token,
+                );
+                // CSP-Immune Pulse-NOCA WebMessage bridge shared across BOTH Browser Tabs & Social Spaces
+                let mut noca_token: i64 = 0;
+                let _ = core.add_WebMessageReceived(
+                    &WebMessageReceivedEventHandler::create(Box::new(move |_, args| {
+                        let Some(args) = args else {
+                            return Ok(());
+                        };
+                        let mut raw_msg = PWSTR::null();
+                        if args.TryGetWebMessageAsString(&mut raw_msg).is_err() {
+                            return Ok(());
+                        }
+                        let text = take_pwstr(raw_msg);
+                        if let Ok(val) = serde_json::from_str::<serde_json::Value>(&text) {
+                            if val.get("__pulse_noca_msg").and_then(|v| v.as_str()) == Some("result") {
+                                if let Some(req_id) = val.get("request_id").and_then(|v| v.as_str()) {
+                                    let res = if let Some(err) =
+                                        val.get("error").and_then(|v| v.as_str())
+                                    {
+                                        Err(err.to_string())
+                                    } else {
+                                        Ok(val
+                                            .get("payload")
+                                            .cloned()
+                                            .unwrap_or(serde_json::Value::Null))
+                                    };
+                                    app_noca
+                                        .state::<crate::commands::AppState>()
+                                        .noca
+                                        .resolve_response(req_id, res);
+                                }
+                            }
+                        }
+                        Ok(())
+                    })),
+                    &mut noca_token,
                 );
             }
         });

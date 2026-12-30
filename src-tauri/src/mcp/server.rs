@@ -25,7 +25,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tower_http::cors::CorsLayer;
 use uuid::Uuid;
 
-pub const BUILT_IN_TOOL_COUNT: usize = 58;
+pub const BUILT_IN_TOOL_COUNT: usize = 60;
 
 #[derive(Clone)]
 struct HttpServerState {
@@ -799,15 +799,53 @@ pub fn builtin_tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "drive_ui",
-            "description": "Visibly drive Pulse's desktop UI live via `pulse:copilot_ui`: navigate tabs, open a specific Automation in the builder, highlight a node, open a Storyboard, or launch Social Split-View.",
-            "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true },
+            "description": "Pulse-NOCA Full UI & WebView Controller: observe live visible controls (`observe`), click any button/tab/link (`click` by ref `@eN` or visible `label`), type into any field (`type`), select dropdowns (`select`), press keys (`press_key`), scroll (`scroll`), open/close modals (`open_modal`/`close_modal`), navigate anywhere (`navigate`), run multi-step UI sequences (`batch`), or control active Pulse Browser/Social WebViews (`browser_observe`/`browser_click`/`browser_type`/`browser_scroll`/`browser_navigate`/`social_observe`/`social_click`/`social_type`/`social_scroll`) with observation-bound verification.",
+            "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false },
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "command": { "type": "string", "description": "'navigate', 'pinpoint_task', 'open_automation', 'highlight_node', 'open_storyboard', 'open_social_split', or 'toggle_focus_shield'" },
-                    "payload": { "type": "object", "description": "Payload e.g. { section: 'month', date: '2026-12-30' }, { task_id: 'task-...' }, { automation_id: '...', node_id: 'step_1' }, { board_id: '...' }" }
+                    "command": { "type": "string", "description": "'observe', 'click', 'double_click', 'type', 'select', 'press_key', 'scroll', 'hover', 'navigate', 'open_modal', 'close_modal', 'pinpoint_task', 'open_automation', 'open_storyboard', 'open_social_split', 'toggle_focus_shield', 'batch', 'browser_observe', 'browser_navigate', 'browser_click', 'browser_type', 'browser_scroll', 'social_observe', 'social_click', 'social_type', or 'social_scroll'" },
+                    "payload": { "type": "object", "description": "Action params e.g. { label: 'Settings' }, { ref: '@e4', value: 'Hello', submit: true }, { section: 'storyboard' }, { modal: 'settings', tab: 'ai' }, { steps: [...] }, { url: 'https://...' }" }
                 },
                 "required": ["command"]
+            }
+        }),
+        json!({
+            "name": "noca_observe",
+            "description": "Pulse-NOCA Sensor: capture a live, observation-bound (`obs_id`) map of visible interactive elements (`@e1..@eN`) in Pulse's desktop UI (`app`), active Pulse Browser tab (`browser`), or active Social Space (`social`). Password fields are redacted.",
+            "annotations": { "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true },
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "target": { "type": "string", "description": "'app' (default), 'browser', or 'social'" },
+                    "query": { "type": "string", "description": "Optional text filter to match specific buttons/inputs" }
+                }
+            }
+        }),
+        json!({
+            "name": "noca_act",
+            "description": "Pulse-NOCA Executor: perform an observation-bound GUI action (`click`, `double_click`, `type`, `select`, `press_key`, `scroll`, `hover`, `navigate`, `open_modal`, `close_modal`, `batch`, `browser_*`, `social_*`) with holographic visual feedback and verifiable post-action evidence.",
+            "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false },
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "description": "'click', 'double_click', 'type', 'select', 'press_key', 'scroll', 'hover', 'navigate', 'open_modal', 'close_modal', 'wait', 'batch', 'browser_navigate', 'browser_click', 'browser_type', 'browser_scroll', 'social_click', 'social_type', 'social_scroll'" },
+                    "surface": { "type": "string", "description": "'app' (default), 'browser', or 'social'" },
+                    "ref": { "type": "string", "description": "Element handle from noca_observe e.g. '@e5' or '@w3'" },
+                    "label": { "type": "string", "description": "Visible button/tab/input label (works even without prior observe!)" },
+                    "selector": { "type": "string", "description": "Optional CSS selector" },
+                    "value": { "type": "string", "description": "Text to type or option to select" },
+                    "submit": { "type": "boolean", "description": "Press Enter / submit after typing" },
+                    "key": { "type": "string", "description": "Keyboard key or combo e.g. 'Enter', 'Escape', 'Ctrl+K'" },
+                    "section": { "type": "string", "description": "Pulse section for navigate e.g. 'darwin','today','month','storyboard','automations','trends','browser','social'" },
+                    "modal": { "type": "string", "description": "Modal name for open_modal: 'settings','command_palette','shortcuts','triage','copilot_drawer'" },
+                    "tab": { "type": "string", "description": "Optional sub-tab e.g. Settings tab 'general'|'ai'|'vault'|'manual'" },
+                    "url": { "type": "string", "description": "Target URL for browser_navigate" },
+                    "direction": { "type": "string", "description": "Scroll direction: 'down'|'up'|'top'|'bottom'" },
+                    "obs_id": { "type": "string", "description": "Optional expected obs_id from noca_observe for staleness protection" },
+                    "steps": { "type": "array", "items": { "type": "object" }, "description": "Ordered actions for action='batch' (max 8)" }
+                },
+                "required": ["action"]
             }
         }),
         json!({
@@ -2777,6 +2815,10 @@ pub fn execute_builtin_tool(db: &Database, name: &str, args: &Value) -> Result<V
                 }
             }))
         }
+        "noca_observe" | "noca_act" => Ok(json!({
+            "ok": false,
+            "note": "Pulse-NOCA requires the live desktop UI window (unavailable in headless stdio mode)."
+        })),
         "pulse_list_video_analyses" => {
             let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(20) as usize;
             let list = db.list_video_analyses(limit)?;
@@ -3730,6 +3772,75 @@ async fn serve_file_with_range_async(
     .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }
 
+#[derive(serde::Deserialize)]
+struct NocaHttpObserveQuery {
+    target: Option<String>,
+    query: Option<String>,
+}
+
+async fn noca_http_health(State(state): State<HttpServerState>) -> impl IntoResponse {
+    let port = state.manager.builtin_port.load(Ordering::Relaxed) as u16;
+    if let Some(noca) = state.manager.noca_manager().await {
+        (StatusCode::OK, Json(json!(noca.status(&state.db, port))))
+    } else {
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({ "ok": false, "error": "Pulse-NOCA controller is not attached" })),
+        )
+    }
+}
+
+async fn noca_http_observe(
+    State(state): State<HttpServerState>,
+    AxumQuery(q): AxumQuery<NocaHttpObserveQuery>,
+) -> impl IntoResponse {
+    let Some(noca) = state.manager.noca_manager().await else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({ "ok": false, "error": "Pulse-NOCA controller is not attached" })),
+        );
+    };
+    match noca
+        .observe(
+            &state.db,
+            q.target.as_deref().unwrap_or("app"),
+            q.query.as_deref(),
+        )
+        .await
+    {
+        Ok(v) => (StatusCode::OK, Json(v)),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": e }))),
+    }
+}
+
+async fn noca_http_act(
+    State(state): State<HttpServerState>,
+    Json(body): Json<Value>,
+) -> impl IntoResponse {
+    let Some(noca) = state.manager.noca_manager().await else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({ "ok": false, "error": "Pulse-NOCA controller is not attached" })),
+        );
+    };
+    match noca.execute_action(&state.db, "http_noca", &body).await {
+        Ok(v) => (StatusCode::OK, Json(v)),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": e }))),
+    }
+}
+
+async fn noca_http_abort(State(state): State<HttpServerState>) -> impl IntoResponse {
+    if let Some(noca) = state.manager.noca_manager().await {
+        noca.abort_active();
+        (StatusCode::OK, Json(json!({ "ok": true, "aborted": true })))
+    } else {
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({ "ok": false, "error": "Pulse-NOCA controller is not attached" })),
+        )
+    }
+}
+
 pub async fn spawn_http_server(db: Database, manager: McpManager, port: u16) -> Result<(), String> {
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
     let listener = tokio::net::TcpListener::bind(addr)
@@ -3743,6 +3854,10 @@ pub async fn spawn_http_server(db: Database, manager: McpManager, port: u16) -> 
     let app = Router::new()
         .route("/mcp", post(mcp_http_post).get(mcp_http_info))
         .route("/health", get(mcp_http_info))
+        .route("/noca/health", get(noca_http_health))
+        .route("/noca/observe", get(noca_http_observe))
+        .route("/noca/act", post(noca_http_act))
+        .route("/noca/abort", post(noca_http_abort))
         .route("/webhook/{automation_id}", post(webhook_http_post))
         .route("/vault/blob/{hash}", get(serve_vault_blob))
         .route("/vault/thumb/{hash}", get(serve_vault_thumb))
@@ -4366,11 +4481,63 @@ pub async fn execute_live_cognitive_tool(
             }
             Some(res)
         }
+        "noca_observe" => {
+            if let Some(noca) = mcp.noca_manager().await {
+                let target = args
+                    .get("target")
+                    .or_else(|| args.get("surface"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("app");
+                let query = args.get("query").and_then(|v| v.as_str());
+                Some(noca.observe(db, target, query).await)
+            } else {
+                Some(execute_builtin_tool(db, "noca_observe", args))
+            }
+        }
+        "noca_act" => {
+            if let Some(noca) = mcp.noca_manager().await {
+                Some(noca.execute_action(db, "ai", args).await)
+            } else {
+                Some(execute_builtin_tool(db, "noca_act", args))
+            }
+        }
         "drive_ui" => {
-            let res = execute_builtin_tool(db, "drive_ui", args);
-            if let Ok(ref v) = res {
+            let cmd = args
+                .get("command")
+                .and_then(|v| v.as_str())
+                .unwrap_or("navigate")
+                .trim()
+                .to_ascii_lowercase();
+            let is_noca_interactive = matches!(
+                cmd.as_str(),
+                "observe"
+                    | "observe_ui"
+                    | "click"
+                    | "double_click"
+                    | "type"
+                    | "select"
+                    | "press_key"
+                    | "scroll"
+                    | "hover"
+                    | "open_modal"
+                    | "close_modal"
+                    | "wait"
+                    | "batch"
+            ) || cmd.starts_with("browser_")
+                || cmd.starts_with("social_");
+
+            if is_noca_interactive {
+                if let Some(noca) = mcp.noca_manager().await {
+                    return Some(noca.execute_action(db, "ai", args).await);
+                }
+            }
+            let mut res = execute_builtin_tool(db, "drive_ui", args);
+            if let Ok(ref mut v) = res {
                 if let Some(ui) = v.get("copilot_ui").cloned() {
                     mcp.emit_event("pulse:copilot_ui", ui).await;
+                    if let Some(obj) = v.as_object_mut() {
+                        obj.insert("copilot_ui_emitted".to_string(), json!(true));
+                    }
                 }
             }
             Some(res)

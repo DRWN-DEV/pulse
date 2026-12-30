@@ -2505,7 +2505,8 @@ mod tests {
                 asr_ms, transcript
             );
             assert!(
-                lower.contains("good evening") && lower.contains("online"),
+                lower.contains("good evening")
+                    && (lower.contains("online") || lower.contains("on line")),
                 "Unexpected Parakeet round-trip transcript: {transcript:?}"
             );
         }

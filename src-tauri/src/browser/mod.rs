@@ -180,6 +180,14 @@ impl BrowserManager {
         (active, sleeping)
     }
 
+    pub fn active_webview_label(&self) -> Option<(String, String)> {
+        let rt = self.inner.lock().ok()?;
+        let active_id = rt.active_tab_id.as_deref()?;
+        let tab = rt.tabs.iter().find(|t| t.id == active_id)?;
+        let lbl = tab.webview_label.clone()?;
+        Some((lbl, tab.url.clone()))
+    }
+
     pub fn list_tabs(&self) -> Vec<BrowserTab> {
         let rt = match self.inner.lock() {
             Ok(g) => g,

@@ -54,6 +54,7 @@ pub struct McpManager {
     brain: Arc<RwLock<Option<crate::brain::BrainManager>>>,
     trends: Arc<RwLock<Option<crate::trends::TrendEngine>>>,
     darwin: Arc<RwLock<Option<crate::darwin::DarwinManager>>>,
+    noca: Arc<RwLock<Option<crate::noca::NocaManager>>>,
     elicitations: Arc<Mutex<HashMap<String, tokio::sync::oneshot::Sender<Value>>>>,
     resource_subscriptions: Arc<RwLock<std::collections::HashSet<String>>>,
 }
@@ -78,6 +79,7 @@ impl McpManager {
             brain: Arc::new(RwLock::new(None)),
             trends: Arc::new(RwLock::new(None)),
             darwin: Arc::new(RwLock::new(None)),
+            noca: Arc::new(RwLock::new(None)),
             elicitations: Arc::new(Mutex::new(HashMap::new())),
             resource_subscriptions: Arc::new(RwLock::new(std::collections::HashSet::new())),
         }
@@ -117,6 +119,14 @@ impl McpManager {
 
     pub async fn darwin_manager(&self) -> Option<crate::darwin::DarwinManager> {
         self.darwin.read().await.clone()
+    }
+
+    pub async fn attach_noca(&self, mgr: crate::noca::NocaManager) {
+        *self.noca.write().await = Some(mgr);
+    }
+
+    pub async fn noca_manager(&self) -> Option<crate::noca::NocaManager> {
+        self.noca.read().await.clone()
     }
 
     pub async fn subscribe_resource(&self, uri: &str) {

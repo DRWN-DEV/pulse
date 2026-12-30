@@ -2,6 +2,7 @@ import React, { Suspense, lazy, useEffect, useRef } from "react";
 import { AnimatePresence, MotionConfig, motion } from "motion/react";
 import { ArrowRight, Dna, Mic, MicOff, Radio, Square, VolumeX, X } from "lucide-react";
 import { ErrorBoundary } from "./components/common/ErrorBoundary";
+import { NocaOverlay } from "./components/common/NocaOverlay";
 import { ToastContainer } from "./components/common/ToastContainer";
 import { LeftRail } from "./components/layout/LeftRail";
 import { StatusDeck } from "./components/layout/StatusDeck";
@@ -652,6 +653,7 @@ const PulseShell: React.FC = () => {
           {mountUpdate && <UpdateModal />}
           {mountShortcuts && <ShortcutsModal />}
         </Suspense>
+        <NocaOverlay />
         <ToastContainer />
       </div>
     </MotionConfig>

@@ -1599,3 +1599,36 @@ export interface VoiceTranscriptEvent {
   mode: VoiceMode | string;
   auto_send: boolean;
 }
+
+export type NocaPolicyMode = "full" | "supervised" | "read_only";
+
+export interface NocaConfig {
+  policy_mode: NocaPolicyMode | string;
+  highlight_actions: boolean;
+  allow_browser_control: boolean;
+  allow_social_control: boolean;
+  max_batch_steps: number;
+}
+
+export interface NocaAuditEntry {
+  id: string;
+  timestamp: string;
+  source: string;
+  surface: string;
+  action: string;
+  target_label: string;
+  obs_id_before: string | null;
+  obs_id_after: string | null;
+  ok: boolean;
+  evidence: string;
+  duration_ms: number;
+}
+
+export interface NocaStatus {
+  enabled: boolean;
+  aborted: boolean;
+  last_obs_id: string | null;
+  http_endpoint: string;
+  config: NocaConfig;
+  recent_actions: NocaAuditEntry[];
+}
