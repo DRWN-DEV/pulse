@@ -1027,6 +1027,7 @@ async fn run_local_compat_loop(
         }
     }
     let mut tool_specs = core_tools;
+    let has_domain_tools = !domain_tools.is_empty();
     let remaining_slots = 10usize.saturating_sub(tool_specs.len());
     tool_specs.extend(domain_tools.into_iter().take(remaining_slots));
 
@@ -1119,6 +1120,11 @@ async fn run_local_compat_loop(
                 && !round_tool_specs.is_empty()
                 && !force_final_answer
                 && round + 1 < MAX_ROUNDS;
+            // Hold live TTS deltas until we know this round isn't emitting a tool call (e.g., "open social").
+            // Prevents DARWIN from speaking half a preamble sentence and cutting off mid-word when tools fire!
+            let buffer_round_tts = allow_tools_this_round
+                && !has_mutated
+                && (requires_mutation || want_noca_gui || (round == 0 && has_domain_tools));
 
             if !allow_tools_this_round && !traces.is_empty() {
                 messages.push(json!({
@@ -1219,6 +1225,9 @@ async fn run_local_compat_loop(
             let resp = tokio::select! {
                 r = send_fut => r.map_err(|e| format!("Local LLM server unreachable: {e}"))?,
                 _ = cancel_watch => {
+                    if let (Some(v), Some(app_h)) = (voice, app) {
+                        v.recover_from_thinking(app_h, db);
+                    }
                     return Ok(AiChatMessage {
                         role: "assistant".to_string(),
                         content: "Generation stopped.".to_string(),
@@ -1391,7 +1400,11 @@ async fn run_local_compat_loop(
                                     "ttft_ms": first_token_ms.unwrap_or(0)
                                 }),
                             );
-                            if !content_delta.is_empty() && tool_acc.is_empty() {
+                            if !content_delta.is_empty()
+                                && tool_acc.is_empty()
+                                && !buffer_round_tts
+                                && !acc_content.contains("<tool_call")
+                            {
                                 if let (Some(v), Some(gid)) = (voice, tts_gen_id) {
                                     v.push_llm_delta(db, gid, content_delta);
                                 }
@@ -1762,10 +1775,12 @@ async fn run_local_compat_loop(
                     tool_calls: if traces.is_empty() { None } else { Some(traces) },
                     timestamp: Utc::now().to_rfc3339(),
                 };
-                if !cancel.load(Ordering::SeqCst) {
-                    if let (Some(v), Some(gid)) = (voice, tts_gen_id) {
-                        v.finish_reply_stream(db, gid, Some(&msg.content));
+                if cancel.load(Ordering::SeqCst) {
+                    if let Some(v) = voice {
+                        v.recover_from_thinking(app_handle, db);
                     }
+                } else if let (Some(v), Some(gid)) = (voice, tts_gen_id) {
+                    v.finish_reply_stream(db, gid, Some(&msg.content));
                 }
                 let _ = app_handle.emit(
                     "pulse://llm-stream-done",
@@ -3557,6 +3572,12 @@ fn prompt_requires_mutation_tool(lower_prompt: &str) -> bool {
             "execute ",
             "open ",
             "switch to ",
+            "go to ",
+            "take me to ",
+            "navigate to ",
+            "pull up ",
+            "bring up ",
+            "launch ",
         ],
     );
     let has_target = contains_any(
@@ -3576,13 +3597,29 @@ fn prompt_requires_mutation_tool(lower_prompt: &str) -> bool {
             "goal",
             "okr",
             "draft",
+            "drafts",
             "caption",
             "post",
             "account",
             "profile",
             "social",
+            "socials",
             "tiktok",
             "instagram",
+            "youtube",
+            "telegram",
+            "twitter",
+            "threads",
+            "linkedin",
+            "reddit",
+            "facebook",
+            "browser",
+            "settings",
+            "trends",
+            "darwin",
+            "mcp",
+            "analytics",
+            "clipboard",
             "storyboard",
             "scene",
             "automation",
@@ -3592,6 +3629,8 @@ fn prompt_requires_mutation_tool(lower_prompt: &str) -> bool {
             "shield",
             "this week",
             "this month",
+            "week",
+            "month",
             "inbox",
             "backlog",
             "overdue",
@@ -4439,6 +4478,11 @@ mod tests {
             r#"can you clear all of my tasks in "this week, this month, and today""#
         ));
         assert!(prompt_requires_mutation_tool("wipe my inbox and complete overdue tasks"));
+        assert!(prompt_requires_mutation_tool("open social"));
+        assert!(prompt_requires_mutation_tool("open my socials"));
+        assert!(prompt_requires_mutation_tool("go to tiktok"));
+        assert!(prompt_requires_mutation_tool("switch to settings"));
+        assert!(prompt_requires_mutation_tool("pull up the browser"));
         assert!(!prompt_requires_mutation_tool("what do i have to do today?"));
         assert!(!prompt_requires_mutation_tool("hi"));
     }

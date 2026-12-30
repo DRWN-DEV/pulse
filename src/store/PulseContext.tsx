@@ -268,6 +268,7 @@ interface PulseContextValue {
   updateProgress: AppUpdateProgressEvent | null;
   updateModalOpen: boolean;
   setUpdateModalOpen: (v: boolean) => void;
+  setTransientOverlayOpen: (key: string, open: boolean) => void;
   checkForUpdates: (opts?: { silent?: boolean; openModalIfAvailable?: boolean }) => Promise<AppUpdateInfo | null>;
   installAppUpdate: () => Promise<void>;
   toasts: ToastItem[];
@@ -493,6 +494,14 @@ export const PulseProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [updateInstalling, setUpdateInstalling] = useState(false);
   const [updateProgress, setUpdateProgress] = useState<AppUpdateProgressEvent | null>(null);
   const [updateModalOpen, setUpdateModalOpen] = useState(false);
+  const [transientOverlays, setTransientOverlays] = useState<string[]>([]);
+  const setTransientOverlayOpen = useCallback((key: string, open: boolean) => {
+    setTransientOverlays((prev) => {
+      const exists = prev.includes(key);
+      if (open) return exists ? prev : [...prev, key];
+      return exists ? prev.filter((k) => k !== key) : prev;
+    });
+  }, []);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [loading, setLoading] = useState(true);
 
@@ -938,7 +947,8 @@ export const PulseProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     updateModalOpen ||
     pendingElicitation !== null ||
     activeReviewRunId !== null ||
-    selectedTaskId !== null;
+    selectedTaskId !== null ||
+    transientOverlays.length > 0;
 
   useEffect(() => {
     if (section === "social") {
@@ -1228,15 +1238,19 @@ export const PulseProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       }
       setSplitViewMode(preset.split_view_mode);
       if (preset.target_section === "social" && preset.social_account_id) {
+        await api.browserHideAll();
         const shieldActual = await api.setFocusShield(preset.focus_shield);
         setFocusShieldState(shieldActual);
         setActiveSocialId(preset.social_account_id);
         setSectionRaw("social");
       } else {
-        // Switch away and hide/clear active social WebView BEFORE updating Focus Shield
-        // so `setFocusShield(false)` can never resurrect a hidden Social WebView over Storyboard!
+        // Switch away and hide/clear active WebViews BEFORE updating Focus Shield
+        // so `setFocusShield(false)` can never resurrect a hidden Social/Browser WebView over other tabs!
         setSectionRaw(preset.target_section);
         await api.hideAllSocial(true);
+        if (preset.target_section !== "browser") {
+          await api.browserHideAll();
+        }
         const shieldActual = await api.setFocusShield(preset.focus_shield);
         setFocusShieldState(shieldActual);
       }
@@ -1329,6 +1343,7 @@ export const PulseProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           if (ev.board_id) setActiveBoardId(ev.board_id);
           if (ev.split_view) setSplitViewMode(ev.split_view);
           if (ev.section === "social" && ev.social_account_id) {
+            await api.browserHideAll();
             if (ev.focus_shield !== undefined && ev.focus_shield !== null) {
               await toggleFocusShield(ev.focus_shield);
             }
@@ -1337,6 +1352,9 @@ export const PulseProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             if (ev.section) {
               setSectionRaw(ev.section);
               await api.hideAllSocial(true);
+              if (ev.section !== "browser") {
+                await api.browserHideAll();
+              }
             }
             if (ev.focus_shield !== undefined && ev.focus_shield !== null) {
               await toggleFocusShield(ev.focus_shield);
@@ -2439,6 +2457,7 @@ export const PulseProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       updateProgress,
       updateModalOpen,
       setUpdateModalOpen,
+      setTransientOverlayOpen,
       checkForUpdates,
       installAppUpdate,
       toasts,
@@ -2573,6 +2592,7 @@ export const PulseProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       updateInstalling,
       updateProgress,
       updateModalOpen,
+      setTransientOverlayOpen,
       checkForUpdates,
       installAppUpdate,
       toasts,

@@ -104,9 +104,12 @@ struct VoiceRuntime {
     whisper_child: Option<Child>,
     tts_tx: Option<mpsc::Sender<TtsJob>>,
     capture_stop: Option<Arc<AtomicBool>>,
+    capture_thread: Option<std::thread::JoinHandle<()>>,
     active_reply: Option<ActiveReplyStream>,
     follow_up_until: Option<Instant>,
     last_tts_end_at: Option<Instant>,
+    speaking_started_at: Option<Instant>,
+    thinking_started_at: Option<Instant>,
 }
 
 impl Default for VoiceRuntime {
@@ -123,9 +126,12 @@ impl Default for VoiceRuntime {
             whisper_child: None,
             tts_tx: None,
             capture_stop: None,
+            capture_thread: None,
             active_reply: None,
             follow_up_until: None,
             last_tts_end_at: None,
+            speaking_started_at: None,
+            thinking_started_at: None,
         }
     }
 }
@@ -1511,6 +1517,7 @@ impl VoiceManager {
                             }
                             if let Ok(mut rt) = runtime_arc.lock() {
                                 rt.speaking = false;
+                                rt.speaking_started_at = None;
                                 rt.last_tts_end_at = Some(Instant::now());
                             }
                         }
@@ -1563,7 +1570,11 @@ impl VoiceManager {
                                                 if !announced_speaking {
                                                     announced_speaking = true;
                                                     if let Ok(mut rt) = runtime_arc.lock() {
+                                                        if !rt.speaking {
+                                                            rt.speaking_started_at = Some(Instant::now());
+                                                        }
                                                         rt.speaking = true;
+                                                        rt.thinking_started_at = None;
                                                         if rt.mode == "live" {
                                                             rt.state = "speaking".to_string();
                                                         }
@@ -1612,7 +1623,11 @@ impl VoiceManager {
                                     }
                                     if let Some(ref s) = sink {
                                         if let Ok(mut rt) = runtime_arc.lock() {
+                                            if !rt.speaking {
+                                                rt.speaking_started_at = Some(Instant::now());
+                                            }
                                             rt.speaking = true;
+                                            rt.thinking_started_at = None;
                                             if rt.mode == "live" {
                                                 rt.state = "speaking".to_string();
                                             }
@@ -1665,6 +1680,8 @@ impl VoiceManager {
                             let mut next_state: Option<&str> = None;
                             if let Ok(mut rt) = runtime_arc.lock() {
                                 rt.speaking = false;
+                                rt.speaking_started_at = None;
+                                rt.thinking_started_at = None;
                                 rt.last_tts_end_at = Some(Instant::now());
                                 if rt.mode == "live" && gen_id == tts_gen.load(Ordering::SeqCst) {
                                     rt.state = "listening".to_string();
@@ -1725,7 +1742,7 @@ impl VoiceManager {
         let self_mgr = self.clone();
         let (init_tx, init_rx) = mpsc::channel::<Result<(), String>>();
 
-        std::thread::Builder::new()
+        let capture_handle = std::thread::Builder::new()
             .name("pulse-voice-mic".to_string())
             .spawn(move || {
                 let p_threads = std::thread::available_parallelism()
@@ -1855,11 +1872,12 @@ impl VoiceManager {
                 let mut barge_loud_since: Option<Instant> = None;
 
                 while !stop_worker.load(Ordering::Relaxed) {
-                    let mut chunk = match pcm_rx.recv_timeout(Duration::from_millis(80)) {
+                    let mut chunk = match pcm_rx.recv_timeout(Duration::from_millis(40)) {
                         Ok(c) => c,
                         Err(mpsc::RecvTimeoutError::Timeout) => {
                             let cfg_now = self_mgr.get_config(&db);
                             let mut relax_to_standby = false;
+                            let mut recovered_thinking = false;
                             if let Ok(mut rt) = self_mgr.runtime.lock() {
                                 if rt.mode == "live"
                                     && rt.state == "listening"
@@ -1872,9 +1890,27 @@ impl VoiceManager {
                                             relax_to_standby = true;
                                         }
                                     }
+                                } else if rt.mode == "live"
+                                    && rt.state == "thinking"
+                                    && !rt.speaking
+                                {
+                                    if let Some(since) = rt.thinking_started_at {
+                                        if since.elapsed() >= Duration::from_secs(75) {
+                                            rt.state = "listening".to_string();
+                                            rt.thinking_started_at = None;
+                                            rt.active_reply = None;
+                                            rt.follow_up_until = Some(
+                                                Instant::now()
+                                                    + Duration::from_secs(
+                                                        cfg_now.follow_up_window_secs as u64,
+                                                    ),
+                                            );
+                                            recovered_thinking = true;
+                                        }
+                                    }
                                 }
                             }
-                            if relax_to_standby {
+                            if relax_to_standby || recovered_thinking {
                                 vad.reset();
                                 vad_buf.clear();
                                 self_mgr.emit_state(&app, &db);
@@ -1888,23 +1924,66 @@ impl VoiceManager {
                         continue;
                     }
 
-                    // Studio Mic Front-End v2: 80 Hz Butterworth HPF + noise-floor-safe adaptive preamp!
+                    // 80 Hz Butterworth HPF first; measure un-amplified raw RMS BEFORE AdaptiveMicPreamp
+                    // so speaker playback / TikTok audio is NEVER boosted 5x into false self-barge-in!
                     mic_hpf.process_in_place(&mut chunk);
-                    mic_preamp.process_in_place(&mut chunk);
+                    let raw_rms = compute_rms(&chunk);
 
-                    let (mode, state, muted, last_tts_end) = {
+                    let (mode, state, muted, last_tts_end, speaking_started) = {
                         let rt = self_mgr.runtime.lock().unwrap_or_else(|e| e.into_inner());
                         (
                             rt.mode.clone(),
                             rt.state.clone(),
                             rt.muted,
                             rt.last_tts_end_at,
+                            rt.speaking_started_at,
                         )
                     };
                     if mode == "off" || muted {
                         vad_buf.clear();
+                        barge_loud_since = None;
                         continue;
                     }
+
+                    // Echo-Safe Barge-In while DARWIN is speaking:
+                    // Freeze AdaptiveMicPreamp during TTS playback so speakers / Social videos cannot
+                    // corrupt noise_floor or trigger false cutoffs; require deliberate close-mic speech
+                    // after a 650ms onset settle window sustained for 320ms!
+                    if state == "speaking" {
+                        let cfg_now = self_mgr.get_config(&db);
+                        let onset_settled = speaking_started
+                            .map(|t| t.elapsed() >= Duration::from_millis(650))
+                            .unwrap_or(false);
+                        let barge_thresh = (mic_preamp.noise_floor() * 6.5).max(0.16);
+                        if cfg_now.barge_in_enabled && onset_settled && raw_rms > barge_thresh {
+                            match barge_loud_since {
+                                None => barge_loud_since = Some(Instant::now()),
+                                Some(since) if since.elapsed() >= Duration::from_millis(320) => {
+                                    barge_loud_since = None;
+                                    self_mgr.interrupt_speech(&app, &db, self_mgr.llm.as_ref());
+                                    vad.reset();
+                                    vad_buf.clear();
+                                    self_mgr.set_state_and_emit(&app, &db, "listening");
+                                }
+                                _ => {}
+                            }
+                        } else {
+                            barge_loud_since = None;
+                        }
+                        continue;
+                    } else {
+                        barge_loud_since = None;
+                    }
+
+                    // 340ms echo guard right after TTS finishes playing (before preamp so reverb isn't tracked)
+                    if let Some(ended) = last_tts_end {
+                        if ended.elapsed() < Duration::from_millis(340) {
+                            continue;
+                        }
+                    }
+
+                    // Studio Mic Front-End v2: noise-floor-safe adaptive preamp strictly for listening/standby!
+                    mic_preamp.process_in_place(&mut chunk);
 
                     let rms = compute_rms(&chunk);
                     if last_amp_emit.elapsed() >= Duration::from_millis(50)
@@ -1920,36 +1999,6 @@ impl VoiceManager {
                                 "state": state
                             }),
                         );
-                    }
-
-                    // Brief 260ms echo guard right after TTS finishes playing
-                    if let Some(ended) = last_tts_end {
-                        if ended.elapsed() < Duration::from_millis(260) {
-                            continue;
-                        }
-                    }
-
-                    // True Barge-In while DARWIN is speaking!
-                    if state == "speaking" {
-                        let cfg_now = self_mgr.get_config(&db);
-                        if cfg_now.barge_in_enabled && rms > 0.085 {
-                            match barge_loud_since {
-                                None => barge_loud_since = Some(Instant::now()),
-                                Some(since) if since.elapsed() >= Duration::from_millis(190) => {
-                                    barge_loud_since = None;
-                                    self_mgr.interrupt_speech(&app, &db, self_mgr.llm.as_ref());
-                                    vad.reset();
-                                    vad_buf.clear();
-                                    self_mgr.set_state_and_emit(&app, &db, "listening");
-                                }
-                                _ => {}
-                            }
-                        } else {
-                            barge_loud_since = None;
-                        }
-                        continue;
-                    } else {
-                        barge_loud_since = None;
                     }
 
                     // Mode A: Standby — low-CPU `"Hey Darwin"` Keyword Spotter!
@@ -2024,6 +2073,9 @@ impl VoiceManager {
                                                     let _ = self_mgr.stop_all(&app, &db);
                                                     break;
                                                 } else {
+                                                    if let Ok(mut rt) = self_mgr.runtime.lock() {
+                                                        rt.thinking_started_at = Some(Instant::now());
+                                                    }
                                                     self_mgr.set_state_and_emit(&app, &db, "thinking");
                                                 }
                                             } else {
@@ -2047,19 +2099,42 @@ impl VoiceManager {
             })
             .map_err(|e| format!("Failed spawning mic capture thread: {e}"))?;
 
-        init_rx
+        match init_rx
             .recv_timeout(Duration::from_secs(25))
-            .map_err(|_| "Timed out starting microphone & speech recognition engine".to_string())??;
+            .map_err(|_| "Timed out starting microphone & speech recognition engine".to_string())
+        {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => {
+                stop_flag.store(true, Ordering::SeqCst);
+                let _ = capture_handle.join();
+                return Err(e);
+            }
+            Err(e) => {
+                stop_flag.store(true, Ordering::SeqCst);
+                return Err(e);
+            }
+        }
 
         let mut rt = self.runtime.lock().map_err(|e| e.to_string())?;
         rt.capture_stop = Some(stop_flag);
+        rt.capture_thread = Some(capture_handle);
         Ok(())
     }
 
     fn stop_mic_pipeline(&self) {
-        if let Ok(mut rt) = self.runtime.lock() {
+        let handle_opt = if let Ok(mut rt) = self.runtime.lock() {
             if let Some(flag) = rt.capture_stop.take() {
                 flag.store(true, Ordering::SeqCst);
+            }
+            rt.capture_thread.take()
+        } else {
+            None
+        };
+        // Wait for the old thread to drop its WASAPI `cpal::Stream` BEFORE opening a new microphone
+        // (avoids AUDCLNT_E_DEVICE_IN_USE races when switching mics live; never self-join in dictation).
+        if let Some(handle) = handle_opt {
+            if handle.thread().id() != std::thread::current().id() {
+                let _ = handle.join();
             }
         }
     }
@@ -2136,15 +2211,44 @@ impl VoiceManager {
         Ok(self.status(db))
     }
 
-    /// Reload active microphone KWS worker cleanly after wake-phrase config changes.
-    pub fn reload_mic_if_active(&self, app: AppHandle, db: Database) {
+    /// Reload active microphone worker cleanly after wake-phrase, STT engine, or input device changes.
+    pub fn reload_mic_if_active(&self, app: AppHandle, db: Database) -> Result<(), String> {
         let is_active = self
             .runtime
             .lock()
             .map(|rt| rt.mode != "off" && rt.capture_stop.is_some())
             .unwrap_or(false);
         if is_active {
-            let _ = self.start_mic_pipeline(app, db);
+            self.start_mic_pipeline(app, db)?;
+        }
+        Ok(())
+    }
+
+    /// Recover Voice Link cleanly if an AI stream errors or cancels while stuck in `"thinking"`.
+    pub fn recover_from_thinking(&self, app: &AppHandle, db: &Database) {
+        let cfg = self.get_config(db);
+        let mut changed = false;
+        if let Ok(mut rt) = self.runtime.lock() {
+            if !rt.speaking && matches!(rt.state.as_str(), "thinking" | "transcribing") {
+                rt.active_reply = None;
+                rt.thinking_started_at = None;
+                rt.state = match rt.mode.as_str() {
+                    "live" => {
+                        rt.follow_up_until = Some(
+                            Instant::now()
+                                + Duration::from_secs(cfg.follow_up_window_secs as u64),
+                        );
+                        "listening".to_string()
+                    }
+                    "wake_standby" => "standby".to_string(),
+                    "dictation" => "listening".to_string(),
+                    _ => "idle".to_string(),
+                };
+                changed = true;
+            }
+        }
+        if changed {
+            self.emit_state(app, db);
         }
     }
 
@@ -2168,6 +2272,8 @@ impl VoiceManager {
             rt.mode = "off".to_string();
             rt.state = "idle".to_string();
             rt.speaking = false;
+            rt.speaking_started_at = None;
+            rt.thinking_started_at = None;
             rt.follow_up_until = None;
             rt.active_reply = None;
         }
@@ -2213,6 +2319,8 @@ impl VoiceManager {
                 let _ = tx.send(TtsJob::Interrupt);
             }
             rt.speaking = false;
+            rt.speaking_started_at = None;
+            rt.thinking_started_at = None;
             rt.active_reply = None;
             if rt.mode == "live" {
                 rt.state = "listening".to_string();
@@ -2244,6 +2352,7 @@ impl VoiceManager {
             });
             if rt.mode == "live" {
                 rt.state = "thinking".to_string();
+                rt.thinking_started_at = Some(Instant::now());
             }
         }
         Some(gen_id)
@@ -2263,6 +2372,7 @@ impl VoiceManager {
                     let _ = tx.send(TtsJob::Interrupt);
                 }
                 rt.speaking = false;
+                rt.speaking_started_at = None;
             }
             rt.active_reply = Some(ActiveReplyStream {
                 gen_id: new_gen_id,
@@ -2271,6 +2381,7 @@ impl VoiceManager {
             });
             if rt.mode == "live" {
                 rt.state = "thinking".to_string();
+                rt.thinking_started_at = Some(Instant::now());
             }
             Some(new_gen_id)
         } else {
@@ -2701,6 +2812,10 @@ impl AdaptiveMicPreamp {
             speech_env: 0.06,
             current_gain: 1.5,
         }
+    }
+
+    fn noise_floor(&self) -> f32 {
+        self.noise_floor
     }
 
     fn process_in_place(&mut self, samples: &mut [f32]) {

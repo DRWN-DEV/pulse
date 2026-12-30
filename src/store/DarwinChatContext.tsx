@@ -436,6 +436,18 @@ export const DarwinChatProvider: React.FC<{ children: React.ReactNode }> = ({ ch
 
   const sendPromptRef = useRef(sendPrompt);
   sendPromptRef.current = sendPrompt;
+  const streamingRef = useRef(streaming);
+  streamingRef.current = streaming;
+  const queuedVoicePromptRef = useRef<string | null>(null);
+
+  // Dispatch any spoken voice prompt queued while an earlier reply was finishing
+  useEffect(() => {
+    if (streaming) return;
+    const queued = queuedVoicePromptRef.current;
+    if (!queued) return;
+    queuedVoicePromptRef.current = null;
+    void sendPrompt(queued, { voiceMode: true });
+  }, [streaming, sendPrompt]);
 
   // Consume prompts launched from Command Palette, Trends Radar, Storyboard, Browser, or Task Drawer
   useEffect(() => {
@@ -530,7 +542,11 @@ export const DarwinChatProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         const spoken = (ev.text ?? "").trim();
         if (!spoken) return;
         if (ev.auto_send) {
-          void sendPromptRef.current(spoken, { voiceMode: true });
+          if (streamingRef.current) {
+            queuedVoicePromptRef.current = spoken;
+          } else {
+            void sendPromptRef.current(spoken, { voiceMode: true });
+          }
         } else {
           setInput((prev) => (prev.trim() ? `${prev.trim()} ${spoken}` : spoken));
         }
@@ -620,11 +636,17 @@ export const DarwinChatProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         );
         const voiceLabel = customMatch
           ? customMatch.name
-          : updated.config.voice_id === "pocket_butler"
-            ? "DARWIN Butler (Pocket TTS)"
-            : updated.config.voice_id === "bm_george"
-              ? "George"
-              : updated.config.voice_id;
+          : updated.config.voice_id === "jarvis_authentic"
+            ? "J.A.R.V.I.S. Authentic"
+            : updated.config.voice_id === "jarvis_wry"
+              ? "J.A.R.V.I.S. Wry Wit"
+              : updated.config.voice_id === "jarvis_tactical"
+                ? "J.A.R.V.I.S. Tactical"
+                : updated.config.voice_id === "pocket_butler"
+                  ? "DARWIN Butler (Pocket TTS)"
+                  : updated.config.voice_id === "bm_george"
+                    ? "George"
+                    : updated.config.voice_id;
         pushToast(
           `Voice Link live (${voiceLabel} · 0 MB VRAM) — speak anytime or say "${updated.config.wake_phrase}"`,
           "success"

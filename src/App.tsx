@@ -2,6 +2,7 @@ import React, { Suspense, lazy, useEffect, useRef } from "react";
 import { AnimatePresence, MotionConfig, motion } from "motion/react";
 import { ArrowRight, Dna, Mic, MicOff, Radio, Square, VolumeX, X } from "lucide-react";
 import { ErrorBoundary } from "./components/common/ErrorBoundary";
+import { MicSelectorPopover } from "./components/common/MicSelectorPopover";
 import { NocaOverlay } from "./components/common/NocaOverlay";
 import { ToastContainer } from "./components/common/ToastContainer";
 import { LeftRail } from "./components/layout/LeftRail";
@@ -245,15 +246,18 @@ const DarwinActiveTopBanner: React.FC = () => {
 
           <div className="flex items-center gap-1 pl-1.5 border-l border-slate-700/60 shrink-0">
             {voiceActive && (
-              <button
-                type="button"
-                onClick={() => void api.voiceSetMuted(!voiceStatus?.muted)}
-                className="p-1 rounded-lg hover:bg-white/10 cursor-pointer"
-                style={{ color: voiceStatus?.muted ? "#FB7185" : "#67E8F9" }}
-                title={voiceStatus?.muted ? "Unmute mic" : "Mute mic"}
-              >
-                {voiceStatus?.muted ? <MicOff className="w-3.5 h-3.5" /> : <Mic className="w-3.5 h-3.5" />}
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={() => void api.voiceSetMuted(!voiceStatus?.muted)}
+                  className="p-1 rounded-lg hover:bg-white/10 cursor-pointer"
+                  style={{ color: voiceStatus?.muted ? "#FB7185" : "#67E8F9" }}
+                  title={voiceStatus?.muted ? "Unmute mic" : "Mute mic"}
+                >
+                  {voiceStatus?.muted ? <MicOff className="w-3.5 h-3.5" /> : <Mic className="w-3.5 h-3.5" />}
+                </button>
+                <MicSelectorPopover placement="down" align="right" compact overlayKey="mic-pill" />
+              </>
             )}
             {(aiBusy || voiceStatus?.speaking) && (
               <button

@@ -3,6 +3,22 @@
 All notable changes to **Pulse** will be documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.9.3] - 2026-12-30
+
+### Fixed & Added — Zero Mid-Sentence Voice Cutoffs, App-Wide Stability Hardening & Instant Microphone Selector
+- **Eliminated Mid-Sentence Voice Cutoff on App/Social Commands (`src-tauri/src/mcp/ai.rs`, `src-tauri/src/voice/mod.rs`):**
+  - Buffered Round-0 TTS deltas while tool-calling / navigation / NOCA actions (`open social`, `go to tiktok`, `switch to settings`, etc.) are resolving so DARWIN executes the action first and delivers a single smooth, uninterrupted spoken confirmation instead of cutting off half a preamble sentence mid-word.
+  - Expanded navigation verb & destination matching (`open`, `go to`, `switch to`, `pull up`, `take me to`, `launch` + `social/socials`, `tiktok`, `youtube`, `telegram`, `browser`, `settings`, `trends`, `darwin`, etc.) so voice navigation commands reliably invoke the real UI tool on Round 0.
+- **Echo-Safe Barge-In & Preamp Freeze During Playback (`src-tauri/src/voice/mod.rs`):**
+  - Measured un-amplified raw mic RMS *before* `AdaptiveMicPreamp` and froze preamp gain adaptation whenever DARWIN is speaking (`state == "speaking"`), with a `650 ms` speech-onset grace window, `320 ms` sustained threshold, and `340 ms` post-TTS echo guard — preventing speaker playback and auto-playing TikTok/Social videos from falsely interrupting J.A.R.V.I.S. mid-sentence.
+- **Whole-App Stability & Race Fixes (`src-tauri/src/voice/mod.rs`, `commands/mod.rs`, `src/store/PulseContext.tsx`, `DarwinChatContext.tsx`):**
+  - **Joinable WASAPI Mic-Switch Teardown + Auto-Rollback:** `stop_mic_pipeline` now waits cleanly for the previous `cpal::Stream` thread to drop before opening the newly selected microphone (preventing Windows `AUDCLNT_E_DEVICE_IN_USE` races without ever self-joining in dictation mode), and automatically restores the previous working mic if a selected device fails to open.
+  - **Stuck-`"thinking"` Recovery + 75s Watchdog:** Added `VoiceManager::recover_from_thinking` on AI stream errors/cancellations and an automatic `75 s` safety watchdog so Voice Link can never stall silently in `"thinking"`.
+  - **Zero Dropped Voice Transcripts:** Spoken transcripts arriving while an earlier stream is still finalizing now queue in `DarwinChatContext` and auto-dispatch cleanly instead of being silently dropped.
+  - **Browser & Social WebView2 Overlay Hygiene:** Fixed `applyPreset` and `pulse://ai-ui-action` `switch_workspace` to always hide inactive Browser WebView2 tabs alongside Social Spaces, and added ref-counted `setTransientOverlayOpen` so floating popovers cleanly pause native WebView2 HWNDs while open.
+- **Instant Microphone Selector Everywhere (`src/components/common/MicSelectorPopover.tsx`, `DarwinBrainView.tsx`, `App.tsx`, `Titlebar.tsx`):**
+  - Added a 1-click **Select Microphone** popover directly inside the **DARWIN Live Voice HUD**, the **DARWIN Chat Composer Bar** (pick your mic even before starting Voice Link), the **DARWIN Active Floating Pill**, and the **Titlebar** when Voice Link is live (works even over Social Spaces & Pulse Browser), complete with live device refresh, native `kHz · ch` specs, hot-swap switching, and a 1-click jump to **3.5s Mic Test & Voice Tuning**.
+
 ## [1.9.2] - 2026-12-30
 
 ### Fixed — J.A.R.V.I.S. Voice Polish: Eliminated Sudden Pitch Jumps & Rare Word Repetitions

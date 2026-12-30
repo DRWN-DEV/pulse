@@ -49,6 +49,7 @@ import {
 import { AutoGrowTextarea } from "../common/AutoGrowTextarea";
 import { HoloSelect, type HoloSelectOption } from "../common/HoloSelect";
 import { MarkdownRenderer } from "../common/MarkdownRenderer";
+import { MicSelectorPopover } from "../common/MicSelectorPopover";
 import { SandboxedWidgetFrame } from "../common/SandboxedWidgetFrame";
 import { AiTelemetryCockpit } from "../llm/AiTelemetryCockpit";
 import { ConstellationCanvas, DARWIN_KIND_COLORS } from "./ConstellationCanvas";
@@ -766,6 +767,8 @@ export const DarwinBrainView: React.FC = () => {
                         <Mic className="w-3.5 h-3.5" />
                       )}
                     </button>
+
+                    <MicSelectorPopover placement="up" align="right" overlayKey="mic-hud" />
 
                     {voiceStatus?.mode !== "dictation" && (
                       <button
@@ -2086,6 +2089,13 @@ export const DarwinBrainView: React.FC = () => {
               </div>
 
               <div className="flex items-center gap-1.5">
+                <MicSelectorPopover
+                  placement="up"
+                  align="right"
+                  compact
+                  overlayKey="mic-composer"
+                />
+
                 <button
                   type="button"
                   disabled={voiceBusy || Boolean(voiceStatus?.downloading)}

@@ -693,15 +693,19 @@ pub async fn ai_chat_stream(
     state: State<'_, AppState>,
     request: AiChatRequest,
 ) -> Result<AiChatMessage, String> {
-    run_ai_command_streaming(
-        app,
+    let res = run_ai_command_streaming(
+        app.clone(),
         &state.db,
         &state.mcp,
         &state.llm,
         Some(&state.voice),
         request,
     )
-    .await
+    .await;
+    if res.is_err() {
+        state.voice.recover_from_thinking(&app, &state.db);
+    }
+    res
 }
 
 #[tauri::command]
@@ -3288,7 +3292,21 @@ pub fn voice_update_config(
         || prev.stt_engine != updated.stt_engine
         || prev.input_device != updated.input_device
     {
-        state.voice.reload_mic_if_active(app.clone(), state.db.clone());
+        if let Err(err) = state
+            .voice
+            .reload_mic_if_active(app.clone(), state.db.clone())
+        {
+            // Roll back broken microphone selection cleanly so live voice capture stays operational!
+            if prev.input_device != updated.input_device {
+                let mut reverted = updated.clone();
+                reverted.input_device = prev.input_device.clone();
+                let _ = state.voice.update_config(&state.db, reverted);
+                let _ = state
+                    .voice
+                    .reload_mic_if_active(app.clone(), state.db.clone());
+            }
+            return Err(err);
+        }
     }
     let st = state.voice.status(&state.db);
     let _ = app.emit("pulse://voice-state", &st);

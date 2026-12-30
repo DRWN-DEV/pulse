@@ -21,6 +21,7 @@ import { springs } from "../../lib/motion";
 import { api } from "../../lib/tauri";
 import { useDarwinChat } from "../../store/DarwinChatContext";
 import { useFocusTimer, usePulse } from "../../store/PulseContext";
+import { MicSelectorPopover } from "../common/MicSelectorPopover";
 import { RemindersRadar } from "../productivity/RemindersRadar";
 
 const TitlebarDarwinBeacon: React.FC<{ inDarwin: boolean; generation: number; onJump: () => void }> = ({
@@ -45,54 +46,59 @@ const TitlebarDarwinBeacon: React.FC<{ inDarwin: boolean; generation: number; on
   })();
 
   return (
-    <button
-      type="button"
-      onClick={() => {
-        clearUnreadBackgroundReply();
-        onJump();
-      }}
-      className="hidden sm:inline-flex items-center gap-1.5 h-7 px-2.5 rounded-full border text-[11px] font-semibold cursor-pointer transition-all shrink-0 hover:brightness-115"
-      style={{
-        background: liveAway
-          ? "linear-gradient(135deg, rgba(16,185,129,0.28), rgba(34,211,238,0.26))"
-          : inDarwin
-            ? "linear-gradient(135deg, rgba(34,211,238,0.22), rgba(16,185,129,0.22))"
-            : "rgba(7, 21, 33, 0.85)",
-        borderColor: liveAway
-          ? "rgba(52, 211, 153, 0.72)"
-          : inDarwin
-            ? "rgba(34, 211, 238, 0.6)"
-            : "rgba(34, 211, 238, 0.25)",
-        color: liveAway || inDarwin ? "#ECFEFF" : "#67E8F9",
-        boxShadow: liveAway
-          ? "0 0 22px rgba(16, 185, 129, 0.36)"
-          : inDarwin
-            ? "0 0 18px rgba(34, 211, 238, 0.28)"
-            : "none",
-      }}
-      title={
-        liveAway
-          ? "DARWIN is active — click to jump straight back to DARWIN (Press D)"
-          : "DARWIN — Beating Heart of Pulse (Press D)"
-      }
-    >
-      <span className="relative flex items-center justify-center w-3.5 h-3.5">
-        <span
-          className={`absolute inset-0 rounded-full border ${
-            liveAway ? "border-emerald-300 animate-ping" : "border-cyan-400/60 darwin-heart-ring"
-          }`}
-        />
-        <Dna className={`w-3 h-3 relative z-10 ${liveAway ? "text-emerald-200" : "text-cyan-300"}`} />
-      </span>
-      <span className="tracking-wider">DARWIN</span>
-      <span
-        className={`font-mono text-[9.5px] font-bold ${
-          liveAway ? "px-1.5 py-0.2 rounded-full bg-emerald-400/20 text-emerald-200" : "text-emerald-300 opacity-90"
-        }`}
+    <div className="hidden sm:inline-flex items-center gap-1 shrink-0">
+      <button
+        type="button"
+        onClick={() => {
+          clearUnreadBackgroundReply();
+          onJump();
+        }}
+        className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-full border text-[11px] font-semibold cursor-pointer transition-all shrink-0 hover:brightness-115"
+        style={{
+          background: liveAway
+            ? "linear-gradient(135deg, rgba(16,185,129,0.28), rgba(34,211,238,0.26))"
+            : inDarwin
+              ? "linear-gradient(135deg, rgba(34,211,238,0.22), rgba(16,185,129,0.22))"
+              : "rgba(7, 21, 33, 0.85)",
+          borderColor: liveAway
+            ? "rgba(52, 211, 153, 0.72)"
+            : inDarwin
+              ? "rgba(34, 211, 238, 0.6)"
+              : "rgba(34, 211, 238, 0.25)",
+          color: liveAway || inDarwin ? "#ECFEFF" : "#67E8F9",
+          boxShadow: liveAway
+            ? "0 0 22px rgba(16, 185, 129, 0.36)"
+            : inDarwin
+              ? "0 0 18px rgba(34, 211, 238, 0.28)"
+              : "none",
+        }}
+        title={
+          liveAway
+            ? "DARWIN is active — click to jump straight back to DARWIN (Press D)"
+            : "DARWIN — Beating Heart of Pulse (Press D)"
+        }
       >
-        {badgeText}
-      </span>
-    </button>
+        <span className="relative flex items-center justify-center w-3.5 h-3.5">
+          <span
+            className={`absolute inset-0 rounded-full border ${
+              liveAway ? "border-emerald-300 animate-ping" : "border-cyan-400/60 darwin-heart-ring"
+            }`}
+          />
+          <Dna className={`w-3 h-3 relative z-10 ${liveAway ? "text-emerald-200" : "text-cyan-300"}`} />
+        </span>
+        <span className="tracking-wider">DARWIN</span>
+        <span
+          className={`font-mono text-[9.5px] font-bold ${
+            liveAway ? "px-1.5 py-0.2 rounded-full bg-emerald-400/20 text-emerald-200" : "text-emerald-300 opacity-90"
+          }`}
+        >
+          {badgeText}
+        </span>
+      </button>
+      {voiceActive && (
+        <MicSelectorPopover placement="down" align="left" compact overlayKey="mic-titlebar" />
+      )}
+    </div>
   );
 };
 
