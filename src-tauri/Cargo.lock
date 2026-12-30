@@ -4461,7 +4461,7 @@ checksum = "1d8f70e07b9c3962945a74e59ca1c511bba65b6419468acc217c457d93f3c740"
 
 [[package]]
 name = "pulse"
-version = "1.9.0"
+version = "1.9.1"
 dependencies = [
  "arboard",
  "axum",

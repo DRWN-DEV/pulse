@@ -28,7 +28,8 @@ use crate::models::{
     UpdateStoryboardCardInput, UpdateStoryboardEdgeInput, UpdateTaskInput, UpsertAutomationInput,
     UpsertBookmarkInput, UpsertContentDraftInput, UpsertMcpMacroInput, UpsertMcpServerInput,
     UpsertScrapeRecipeInput, UpsertTrendSourceInput, UpsertWorkspacePresetInput, VideoAnalysisResult,
-    VideoEngineStatus, VoiceConfig, VoiceStatus, WorkspacePreset,
+    VideoEngineStatus, VoiceConfig, VoiceInputDeviceInfo, VoiceMicTestResult, VoiceStatus,
+    WorkspacePreset,
 };
 use crate::nlp::parse_quick_capture;
 use crate::noca::NocaManager;
@@ -3283,7 +3284,10 @@ pub fn voice_update_config(
             .unwrap_or_else(|| "Ctrl+Shift+Space".to_string());
         sync_all_global_hotkeys(&app, &main_hk, &state.db, &state.automations, &state.voice);
     }
-    if prev.wake_phrase != updated.wake_phrase || prev.stt_engine != updated.stt_engine {
+    if prev.wake_phrase != updated.wake_phrase
+        || prev.stt_engine != updated.stt_engine
+        || prev.input_device != updated.input_device
+    {
         state.voice.reload_mic_if_active(app.clone(), state.db.clone());
     }
     let st = state.voice.status(&state.db);
@@ -3382,6 +3386,32 @@ pub fn voice_delete_custom_voice(
     id: String,
 ) -> Result<VoiceStatus, String> {
     state.voice.delete_custom_voice(&app, &state.db, &id)
+}
+
+#[tauri::command]
+pub fn voice_list_input_devices(state: State<'_, AppState>) -> Vec<VoiceInputDeviceInfo> {
+    state.voice.list_input_devices()
+}
+
+#[tauri::command]
+pub async fn voice_test_mic(
+    state: State<'_, AppState>,
+    duration_secs: Option<f32>,
+) -> Result<VoiceMicTestResult, String> {
+    let voice = state.voice.clone();
+    let db = state.db.clone();
+    let dur = duration_secs.unwrap_or(3.5);
+    tokio::task::spawn_blocking(move || voice.test_microphone_asr(&db, dur))
+        .await
+        .map_err(|e| format!("Mic test task error: {e}"))?
+}
+
+#[tauri::command]
+pub async fn voice_install_jarvis_dataset(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<VoiceStatus, String> {
+    state.voice.install_jarvis_dataset(&app, &state.db).await
 }
 
 // ============================================================

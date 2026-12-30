@@ -34,10 +34,10 @@ pub fn plan_clause_prosody(text: &str, expressive: bool) -> ProsodyPlan {
     if !expressive {
         return ProsodyPlan {
             emotion: VocalEmotion::Composed,
-            temperature: 0.70,
+            temperature: 0.60,
             speed_bias: 1.0,
-            chest_body_db: 2.6,
-            post_pause_ms: 140,
+            chest_body_db: 0.8,
+            post_pause_ms: 130,
         };
     }
 
@@ -66,10 +66,10 @@ pub fn plan_clause_prosody(text: &str, expressive: bool) -> ProsodyPlan {
     if tactical_hits.iter().any(|k| lower.contains(k)) {
         return ProsodyPlan {
             emotion: VocalEmotion::Tactical,
-            temperature: 0.65,
+            temperature: 0.58,
             speed_bias: 1.03,
-            chest_body_db: 2.2,
-            post_pause_ms: 120,
+            chest_body_db: 0.6,
+            post_pause_ms: 110,
         };
     }
 
@@ -101,10 +101,10 @@ pub fn plan_clause_prosody(text: &str, expressive: bool) -> ProsodyPlan {
     {
         return ProsodyPlan {
             emotion: VocalEmotion::Wry,
-            temperature: 0.80,
+            temperature: 0.69,
             speed_bias: 0.99,
-            chest_body_db: 2.9,
-            post_pause_ms: 200,
+            chest_body_db: 1.0,
+            post_pause_ms: 175,
         };
     }
 
@@ -131,10 +131,10 @@ pub fn plan_clause_prosody(text: &str, expressive: bool) -> ProsodyPlan {
     if warm_hits.iter().any(|k| lower.contains(k)) {
         return ProsodyPlan {
             emotion: VocalEmotion::Warm,
-            temperature: 0.76,
-            speed_bias: 0.98,
-            chest_body_db: 3.1,
-            post_pause_ms: 185,
+            temperature: 0.66,
+            speed_bias: 0.99,
+            chest_body_db: 1.2,
+            post_pause_ms: 165,
         };
     }
 
@@ -157,20 +157,20 @@ pub fn plan_clause_prosody(text: &str, expressive: bool) -> ProsodyPlan {
     if trimmed.ends_with('?') || thoughtful_hits.iter().any(|k| lower.contains(k)) {
         return ProsodyPlan {
             emotion: VocalEmotion::Thoughtful,
-            temperature: 0.74,
+            temperature: 0.64,
             speed_bias: 1.0,
-            chest_body_db: 2.8,
-            post_pause_ms: 220,
+            chest_body_db: 0.9,
+            post_pause_ms: 190,
         };
     }
 
-    // 5. Default: Composed, velvety, human British butler poise
+    // 5. Default: Composed, crisp, authentic J.A.R.V.I.S. poise (tight speaker-identity lock!)
     ProsodyPlan {
         emotion: VocalEmotion::Composed,
-        temperature: 0.73,
+        temperature: 0.63,
         speed_bias: 1.0,
-        chest_body_db: 2.8,
-        post_pause_ms: 165,
+        chest_body_db: 0.9,
+        post_pause_ms: 150,
     }
 }
 
@@ -200,16 +200,16 @@ mod tests {
     fn classifies_butler_emotions_and_temperatures_cleanly() {
         let warm = plan_clause_prosody("Good evening, sir. Consider it done.", true);
         assert_eq!(warm.emotion, VocalEmotion::Warm);
-        assert!(warm.temperature >= 0.74);
-        assert!(warm.chest_body_db >= 3.0);
+        assert!(warm.temperature >= 0.64);
+        assert!(warm.chest_body_db >= 1.0);
 
         let wry = plan_clause_prosody("If I may say so, sir, that's a rather ambitious schedule!", true);
         assert_eq!(wry.emotion, VocalEmotion::Wry);
-        assert!(wry.temperature >= 0.78);
+        assert!(wry.temperature >= 0.67);
 
         let tactical = plan_clause_prosody("Warning: two high-priority tasks are overdue.", true);
         assert_eq!(tactical.emotion, VocalEmotion::Tactical);
-        assert!(tactical.temperature < 0.68);
+        assert!(tactical.temperature < 0.61);
         assert!(tactical.speed_bias > 1.0);
 
         let thoughtful = plan_clause_prosody("Would you like me to draft the captions as well?", true);

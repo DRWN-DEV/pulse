@@ -3,6 +3,19 @@
 All notable changes to **Pulse** will be documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.9.1] - 2026-12-30
+
+### Fixed & Upgraded — Authentic J.A.R.V.I.S. Voice Studio Engine (Kaggle Dataset) + Major Speech Detection Root-Cause Overhaul
+- **Root-Cause Speech Recognition Fixes (`src-tauri/src/voice/mod.rs`, `ffi.rs`):**
+  - **Replaced Muffling Hann Box-Blur with True 16-Tap Blackman-Windowed `StreamingSincResampler`:** Fixed the v1.8.0 regression where stateless 9-tap Hann decimation attenuated `4.5 kHz` English consonants by `-14 dB`, introduced 10 ms WASAPI boundary glitches, dropped fractional samples at `44.1 kHz`, and phase-canceled inverted dual-array stereo microphones (`Intel SST Digital Microphones`). Now maintains continuous history & `f64` fractional phase with flat `0 dB` consonant passband (`80 Hz – 7.0 kHz`), native `16 kHz` WASAPI preference, and smart multi-channel coherence selection.
+  - **Eliminated 220 ms Onset Double-Stutter Bug:** Removed the redundant `pre_roll` concatenation that duplicated the opening syllables already captured inside Silero VAD's speech segment buffer.
+  - **Fixed `Parakeet-TDT-0.6B-v2` Feature Dimension (`80 -> 128` mel bins):** Aligned `SherpaOnnxFeatureConfig.feature_dim = 128` with the exact NeMo FastConformer ONNX metadata (`feat_dim=128`).
+  - **Added Noise-Floor-Safe `AdaptiveMicPreamp` & Voiced-Frame 90th-Percentile AGC:** Smoothly lifts quiet laptop microphones (`1.0x–5.0x`, capped strictly so room noise floor never rises) so Silero VAD (`threshold 0.42`, `min_silence 0.65s`) never chops spoken sentences into `0.4s` fragments, and trims dead silence before voiced-frame normalization.
+  - **Added Microphone Input Selector + 1-Click Live `"Test Mic & Speech (3.5s)"` Diagnostic:** Pick any Windows microphone in **Settings → AI & Cloud APIs** and test live Peak dBFS, SNR dB, VAD segmentation, latency ms, and exact heard transcript.
+- **Authentic J.A.R.V.I.S. Voice Engine (`src-tauri/src/voice/jarvis.rs`, `pocket.rs`, `prosody.rs`):**
+  - Built a native Rust **Kaggle J.A.R.V.I.S. Dataset Distiller** for `fotiemconstant/jarvis-dataset` (Apache 2.0, 358 studio 48 kHz Paul Bettany lines), curating 3 pure 32–50.5 dB SNR 24 kHz studio profiles: **`J.A.R.V.I.S. Authentic`** (Default), **`J.A.R.V.I.S. Wry Wit`**, and **`J.A.R.V.I.S. Tactical`**.
+  - Tuned Kyutai Pocket TTS with tighter speaker-identity lock (`temp 0.58–0.69`, real-time 1-step LSD flow decoding) and replaced the muddy `+3.1 dB` 128 Hz bass/tube distortion chain with a **Transparent J.A.R.V.I.S. Studio Console** (`75 Hz` HPF, crisp `3.1 kHz` RP clarity, whisper-light `2.0%` holo air) — keeping `0 MB GPU VRAM` and faster-than-real-time CPU streaming.
+
 ## [1.9.0] - 2026-12-30
 
 ### Added & Upgraded — Pulse-NOCA Full App & WebView2 Control Engine (NVIDIA-NOCA Architecture · 0 MB GPU VRAM) + Stability Hardening

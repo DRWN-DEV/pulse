@@ -905,11 +905,11 @@ impl SileroVadEngine {
         let c_provider = cstr_str("cpu")?;
         let mut cfg: SherpaOnnxVadModelConfig = unsafe { std::mem::zeroed() };
         cfg.silero_vad.model = c_model.as_ptr();
-        // Human conversational tuning: sensitive enough for relaxed speaking volume,
-        // and patient enough (0.85s silence) to never split natural mid-sentence breaths!
-        cfg.silero_vad.threshold = 0.35;
-        cfg.silero_vad.min_silence_duration = 0.85;
-        cfg.silero_vad.min_speech_duration = 0.22;
+        // Desktop microphone tuning: accurate speech pickup without triggering on room hiss/fan,
+        // and clean 0.65s pause tolerance so utterances end snappily without giant silent tails!
+        cfg.silero_vad.threshold = 0.42;
+        cfg.silero_vad.min_silence_duration = 0.65;
+        cfg.silero_vad.min_speech_duration = 0.18;
         cfg.silero_vad.window_size = 512;
         cfg.silero_vad.max_speech_duration = 20.0;
         cfg.sample_rate = 16000;
@@ -1124,7 +1124,8 @@ impl ParakeetAsrEngine {
 
         let mut cfg: SherpaOnnxOfflineRecognizerConfig = unsafe { std::mem::zeroed() };
         cfg.feat_config.sample_rate = 16000;
-        cfg.feat_config.feature_dim = 80;
+        // Exact NeMo FastConformer mel-filterbank dimension verified from encoder.int8.onnx metadata (`feat_dim=128`)!
+        cfg.feat_config.feature_dim = 128;
         cfg.model_config.transducer.encoder = c_enc.as_ptr();
         cfg.model_config.transducer.decoder = c_dec.as_ptr();
         cfg.model_config.transducer.joiner = c_join.as_ptr();

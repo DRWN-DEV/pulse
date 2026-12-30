@@ -1568,11 +1568,36 @@ export interface VoiceConfig {
   auto_speak_replies: boolean;
   global_voice_hotkey: string;
   volume: number;
+  input_device?: string | null;
+}
+
+export interface VoiceInputDeviceInfo {
+  name: string;
+  is_default: boolean;
+  sample_rate: number;
+  channels: number;
+}
+
+export interface VoiceMicTestResult {
+  device_name: string;
+  native_sample_rate: number;
+  channels: number;
+  stt_engine: string;
+  duration_secs: number;
+  peak_dbfs: number;
+  noise_floor_dbfs: number;
+  snr_db: number;
+  vad_segments: number;
+  raw_transcript: string;
+  transcript: string;
+  asr_ms: number;
+  diagnosis: string;
 }
 
 export interface VoiceStatus {
   pack_installed: boolean;
   pocket_installed: boolean;
+  jarvis_installed: boolean;
   kokoro_installed: boolean;
   parakeet_installed: boolean;
   whisper_installed: boolean;

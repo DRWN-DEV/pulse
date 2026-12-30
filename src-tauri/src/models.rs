@@ -1697,7 +1697,7 @@ fn default_stt_engine() -> String {
     "parakeet".to_string()
 }
 fn default_voice_id() -> String {
-    "pocket_butler".to_string()
+    "jarvis_authentic".to_string()
 }
 fn default_voice_persona() -> String {
     "butler".to_string()
@@ -1763,6 +1763,9 @@ pub struct VoiceConfig {
     pub global_voice_hotkey: String,
     #[serde(default = "default_voice_volume")]
     pub volume: f32,
+    /// Optional explicit Windows microphone name (`None` = system default recording device)
+    #[serde(default)]
+    pub input_device: Option<String>,
 }
 
 impl Default for VoiceConfig {
@@ -1782,14 +1785,41 @@ impl Default for VoiceConfig {
             auto_speak_replies: true,
             global_voice_hotkey: default_voice_hotkey(),
             volume: default_voice_volume(),
+            input_device: None,
         }
     }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VoiceInputDeviceInfo {
+    pub name: String,
+    pub is_default: bool,
+    pub sample_rate: u32,
+    pub channels: u16,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VoiceMicTestResult {
+    pub device_name: String,
+    pub native_sample_rate: u32,
+    pub channels: u16,
+    pub stt_engine: String,
+    pub duration_secs: f32,
+    pub peak_dbfs: f32,
+    pub noise_floor_dbfs: f32,
+    pub snr_db: f32,
+    pub vad_segments: usize,
+    pub raw_transcript: String,
+    pub transcript: String,
+    pub asr_ms: u64,
+    pub diagnosis: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VoiceStatus {
     pub pack_installed: bool,
     pub pocket_installed: bool,
+    pub jarvis_installed: bool,
     pub kokoro_installed: bool,
     pub parakeet_installed: bool,
     pub whisper_installed: bool,

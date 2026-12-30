@@ -36,6 +36,8 @@ import type {
   NocaStatus,
   ThemeMode,
   VoiceConfig,
+  VoiceInputDeviceInfo,
+  VoiceMicTestResult,
   VoiceStatus,
 } from "../../types";
 import { HoloSelect, type HoloSelectOption } from "./HoloSelect";
@@ -170,18 +172,44 @@ export const SettingsModal: React.FC = () => {
   const [previewingVoice, setPreviewingVoice] = useState(false);
   const [cloneVoiceName, setCloneVoiceName] = useState("");
   const [cloningVoice, setCloningVoice] = useState(false);
+  const [installingJarvis, setInstallingJarvis] = useState(false);
+  const [inputDevices, setInputDevices] = useState<VoiceInputDeviceInfo[]>([]);
+  const [testingMic, setTestingMic] = useState(false);
+  const [micTestResult, setMicTestResult] = useState<VoiceMicTestResult | null>(null);
   const [nocaStatus, setNocaStatus] = useState<NocaStatus | null>(null);
   const [nocaTesting, setNocaTesting] = useState(false);
   const [nocaTestSummary, setNocaTestSummary] = useState<string | null>(null);
 
   const POCKET_VOICE_OPTIONS: HoloSelectOption[] = [
+    ...(voiceStatus?.jarvis_installed
+      ? [
+          {
+            value: "jarvis_authentic",
+            label: "J.A.R.V.I.S. Authentic — Studio Master (Kaggle Dataset)",
+            dotColor: "#22D3EE",
+            meta: "Default",
+          },
+          {
+            value: "jarvis_wry",
+            label: "J.A.R.V.I.S. Wry Wit — Dry British Banter (Kaggle)",
+            dotColor: "#38BDF8",
+            meta: "Studio",
+          },
+          {
+            value: "jarvis_tactical",
+            label: "J.A.R.V.I.S. Tactical — Crisp Command Briefing (Kaggle)",
+            dotColor: "#34D399",
+            meta: "50dB SNR",
+          },
+        ]
+      : []),
     ...(voiceStatus?.custom_voices ?? []).map((cv) => ({
       value: `custom:${cv.id}`,
       label: `${cv.name} (Cloned)`,
       dotColor: "#C084FC",
       meta: `${cv.duration_secs.toFixed(1)}s WAV`,
     })),
-    { value: "pocket_butler", label: "DARWIN Butler — Mature Expressive British RP", dotColor: "#22D3EE", meta: "Default" },
+    { value: "pocket_butler", label: "DARWIN Butler — Expressive British RP Actor", dotColor: "#22D3EE", meta: "UK-M" },
     { value: "pocket_theatrical", label: "British Storyteller — Dynamic Character", dotColor: "#F472B6", meta: "UK-M" },
     { value: "pocket_southern", label: "Southern Gentleman — Warm British RP", dotColor: "#34D399", meta: "UK-M" },
     { value: "pocket_warm_baritone", label: "Studio Baritone — Warm Resonant Narrator", dotColor: "#FB923C", meta: "Warm" },
@@ -285,6 +313,7 @@ export const SettingsModal: React.FC = () => {
       void api.listNamedSecrets().then(setSecretNames).catch(() => {});
       void api.getConfiguredAiProviders().then(setConfiguredProviders).catch(() => {});
       void api.voiceGetStatus().then(setVoiceStatus).catch(() => {});
+      void api.voiceListInputDevices().then(setInputDevices).catch(() => {});
       void api.nocaGetStatus().then(setNocaStatus).catch(() => {});
     }
   }, [settingsOpen]);
@@ -1233,9 +1262,12 @@ export const SettingsModal: React.FC = () => {
                                   tts_engine: "pocket",
                                   voice_id: voiceStatus.config.voice_id.startsWith("custom:")
                                     ? voiceStatus.config.voice_id
-                                    : voiceStatus.config.voice_id.startsWith("pocket_")
+                                    : voiceStatus.config.voice_id.startsWith("jarvis_") ||
+                                        voiceStatus.config.voice_id.startsWith("pocket_")
                                       ? voiceStatus.config.voice_id
-                                      : "pocket_butler",
+                                      : voiceStatus.jarvis_installed
+                                        ? "jarvis_authentic"
+                                        : "pocket_butler",
                                 })
                               }
                               className={`px-2.5 py-1 rounded-md text-[10.5px] font-semibold transition cursor-pointer ${
@@ -1297,6 +1329,124 @@ export const SettingsModal: React.FC = () => {
                             </button>
                           </div>
                         </div>
+
+                        {/* Microphone Input Selector + Live 3.5s Speech Detection Diagnostic */}
+                        <div
+                          className="p-2.5 rounded-xl border space-y-2"
+                          style={{
+                            backgroundColor: "var(--bg-canvas)",
+                            borderColor: "var(--border-subtle)",
+                          }}
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex items-center gap-1.5 text-[11px] font-medium">
+                              <Mic className="w-3.5 h-3.5 text-cyan-400" />
+                              <span>Microphone Input &amp; Live Detection Test</span>
+                            </div>
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void api.voiceListInputDevices().then(setInputDevices).catch(() => {})
+                                }
+                                className="px-2 py-1 rounded-lg border text-[10px] hover:border-cyan-400/50 transition-colors cursor-pointer"
+                                style={{ borderColor: "var(--border-subtle)" }}
+                                title="Refresh Windows microphones"
+                              >
+                                <RefreshCw className="w-3 h-3" />
+                              </button>
+                              <button
+                                type="button"
+                                disabled={testingMic}
+                                onClick={async () => {
+                                  setTestingMic(true);
+                                  setMicTestResult(null);
+                                  pushToast(
+                                    "Listening for 3.5 seconds — speak a normal sentence now...",
+                                    "info"
+                                  );
+                                  try {
+                                    const res = await api.voiceTestMic(3.5);
+                                    setMicTestResult(res);
+                                  } catch (e) {
+                                    pushToast(`Mic test failed: ${String(e)}`, "error");
+                                  } finally {
+                                    setTestingMic(false);
+                                  }
+                                }}
+                                className="flex items-center gap-1 px-2.5 py-1 rounded-lg text-[10.5px] font-semibold transition-colors cursor-pointer disabled:opacity-50"
+                                style={{
+                                  backgroundColor: testingMic
+                                    ? "rgba(244, 63, 94, 0.2)"
+                                    : "rgba(16, 185, 129, 0.16)",
+                                  border: testingMic
+                                    ? "1px solid rgba(244, 63, 94, 0.5)"
+                                    : "1px solid rgba(16, 185, 129, 0.4)",
+                                  color: testingMic ? "#FDA4AF" : "#6EE7B7",
+                                }}
+                              >
+                                <Mic className="w-3 h-3" />
+                                {testingMic ? "Listening (3.5s)..." : "Test Mic & Speech (3.5s)"}
+                              </button>
+                            </div>
+                          </div>
+
+                          <HoloSelect
+                            value={voiceStatus.config.input_device ?? ""}
+                            options={[
+                              {
+                                value: "",
+                                label: "System Default Microphone (Auto-Select)",
+                                dotColor: "#22D3EE",
+                                meta: "Auto",
+                              },
+                              ...inputDevices.map((d) => ({
+                                value: d.name,
+                                label: d.name,
+                                dotColor: d.is_default ? "#34D399" : "#94A3B8",
+                                meta: `${Math.round(d.sample_rate / 1000)}kHz · ${d.channels}ch`,
+                              })),
+                            ]}
+                            onChange={(val) =>
+                              void patchVoiceConfig({ input_device: val ? val : null })
+                            }
+                            size="sm"
+                            accentBorder
+                            className="w-full rounded-xl"
+                            ariaLabel="Microphone Input Device"
+                          />
+
+                          {micTestResult && (
+                            <div
+                              className="rounded-lg border p-2.5 space-y-1 text-[10.5px]"
+                              style={{
+                                backgroundColor: "rgba(6, 182, 212, 0.06)",
+                                borderColor: micTestResult.transcript
+                                  ? "rgba(52, 211, 153, 0.35)"
+                                  : "rgba(251, 191, 36, 0.35)",
+                              }}
+                            >
+                              <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[9.5px] opacity-80">
+                                <span>
+                                  {micTestResult.device_name} · {micTestResult.native_sample_rate}Hz{" "}
+                                  {micTestResult.channels}ch · {micTestResult.stt_engine.toUpperCase()} ({micTestResult.asr_ms}ms)
+                                </span>
+                                <span>
+                                  Peak {micTestResult.peak_dbfs} dBFS · SNR {micTestResult.snr_db} dB
+                                </span>
+                              </div>
+                              <div className="text-[11px] font-medium text-cyan-200">
+                                Heard:{" "}
+                                {micTestResult.transcript ? (
+                                  <span className="text-emerald-300">“{micTestResult.transcript}”</span>
+                                ) : (
+                                  <span className="text-amber-300">(no speech detected)</span>
+                                )}
+                              </div>
+                              <div className="text-[10px] opacity-75">{micTestResult.diagnosis}</div>
+                            </div>
+                          )}
+                        </div>
                       </div>
 
                       {voiceStatus.downloading && (
@@ -1351,6 +1501,67 @@ export const SettingsModal: React.FC = () => {
                           />
                         </div>
                       </div>
+
+                      {/* Authentic J.A.R.V.I.S. Studio Dataset Distiller (Kaggle fotiemconstant/jarvis-dataset) */}
+                      {isPocketEngine && (
+                        <div
+                          className="rounded-xl border p-2.5 flex flex-wrap items-center justify-between gap-2"
+                          style={{
+                            backgroundColor: "rgba(34, 211, 238, 0.06)",
+                            borderColor: voiceStatus.jarvis_installed
+                              ? "rgba(52, 211, 153, 0.35)"
+                              : "rgba(34, 211, 238, 0.3)",
+                          }}
+                        >
+                          <div className="space-y-0.5 min-w-0">
+                            <div className="text-[11px] font-semibold flex items-center gap-1.5">
+                              <span>Authentic J.A.R.V.I.S. Studio Voice (Kaggle Dataset)</span>
+                              {voiceStatus.jarvis_installed && (
+                                <span className="px-1.5 py-0.5 rounded text-[9px] font-mono bg-emerald-500/20 text-emerald-300">
+                                  3 Studio Profiles Ready
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-[10px] opacity-70">
+                              Distills pure 50 dB SNR Paul Bettany studio lines from{" "}
+                              <span className="font-mono text-cyan-300">fotiemconstant/jarvis-dataset</span>{" "}
+                              into 24 kHz Pocket TTS Mimi speaker-conditioning prompts.
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            disabled={installingJarvis || voiceStatus.downloading}
+                            onClick={async () => {
+                              setInstallingJarvis(true);
+                              try {
+                                const st = await api.voiceInstallJarvisDataset();
+                                setVoiceStatus(st);
+                                pushToast(
+                                  "Authentic J.A.R.V.I.S. studio voice distilled & activated! Click Test Voice to audition.",
+                                  "success"
+                                );
+                              } catch (e) {
+                                pushToast(`J.A.R.V.I.S. dataset distill failed: ${String(e)}`, "error");
+                              } finally {
+                                setInstallingJarvis(false);
+                              }
+                            }}
+                            className="px-2.5 py-1.5 rounded-lg text-[10.5px] font-semibold flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50 shrink-0"
+                            style={{
+                              backgroundColor: "rgba(34, 211, 238, 0.18)",
+                              border: "1px solid rgba(34, 211, 238, 0.4)",
+                              color: "#67E8F9",
+                            }}
+                          >
+                            <Download className="w-3 h-3" />
+                            {installingJarvis
+                              ? "Distilling..."
+                              : voiceStatus.jarvis_installed
+                                ? "Rebuild J.A.R.V.I.S. Voice"
+                                : "Install J.A.R.V.I.S. Voice (80 MB)"}
+                          </button>
+                        </div>
+                      )}
 
                       {/* Zero-Shot Custom Voice Cloner (Kyutai Pocket TTS Mimi Encoder) */}
                       {isPocketEngine && (
@@ -1573,8 +1784,8 @@ export const SettingsModal: React.FC = () => {
                           },
                           {
                             key: "holo_dsp" as const,
-                            title: "Studio Baritone & Holo Mastering",
-                            desc: "128 Hz chest body, analog tube warmth & subtle holographic space",
+                            title: "Transparent J.A.R.V.I.S. Studio Console",
+                            desc: "Crisp British RP clarity (3.1 kHz), clean 75 Hz HPF & delicate holo micro-air (zero muddy bass)",
                           },
                           {
                             key: "expressive_prosody" as const,

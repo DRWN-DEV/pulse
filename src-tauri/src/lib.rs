@@ -487,6 +487,9 @@ pub fn run() {
             commands::voice_list_custom_voices,
             commands::voice_import_custom_voice,
             commands::voice_delete_custom_voice,
+            commands::voice_list_input_devices,
+            commands::voice_test_mic,
+            commands::voice_install_jarvis_dataset,
             // Pulse-NOCA Full App & WebView2 Control Engine
             commands::noca_get_status,
             commands::noca_update_config,

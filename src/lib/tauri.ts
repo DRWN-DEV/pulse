@@ -87,6 +87,8 @@ import type {
   VideoAnalysisResult,
   VideoEngineStatus,
   VoiceConfig,
+  VoiceInputDeviceInfo,
+  VoiceMicTestResult,
   VoiceStatus,
   WorkspacePreset,
 } from "../types";
@@ -804,6 +806,12 @@ export const api = {
     }),
   voiceDeleteCustomVoice: (id: string) =>
     invoke<VoiceStatus>("voice_delete_custom_voice", { id }),
+  voiceListInputDevices: () => invoke<VoiceInputDeviceInfo[]>("voice_list_input_devices"),
+  voiceTestMic: (durationSecs?: number) =>
+    invoke<VoiceMicTestResult>("voice_test_mic", {
+      durationSecs: durationSecs ?? 3.5,
+    }),
+  voiceInstallJarvisDataset: () => invoke<VoiceStatus>("voice_install_jarvis_dataset"),
 
   // Pulse-NOCA Full App & WebView2 Control Engine (0 MB GPU VRAM)
   nocaGetStatus: () => invoke<NocaStatus>("noca_get_status"),

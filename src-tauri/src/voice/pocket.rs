@@ -65,9 +65,14 @@ pub const POCKET_EMBEDDINGS_BASE_URL: &str =
 pub const KYUTAI_VOICES_BASE_URL: &str =
     "https://huggingface.co/kyutai/tts-voices/resolve/main";
 
+/// Distilled Authentic J.A.R.V.I.S. Studio Profiles (compiled locally from Kaggle `fotiemconstant/jarvis-dataset`).
+pub const JARVIS_LOCAL_WAV_VOICES: &[(&str, &str)] = &[
+    ("jarvis_authentic", "jarvis_authentic.wav"), // Paul Bettany J.A.R.V.I.S. Studio Master [Default]
+    ("jarvis_wry", "jarvis_wry.wav"),             // J.A.R.V.I.S. Dry British Wit
+    ("jarvis_tactical", "jarvis_tactical.wav"),   // J.A.R.V.I.S. Crisp Command Briefing
+];
+
 /// Curated expressive British RP & studio voice prompts (`(voice_id, local_filename, hf_subpath)`).
-/// Default `pocket_butler` uses `peter_yearsley.wav` — a mature British RP stage/audiobook actor
-/// (112.8 Hz mid-baritone with a rich 79 Hz expressive pitch contour, 3x wider than flat VCTK!).
 pub const BUILTIN_WAV_VOICE_FILES: &[(&str, &str, &str)] = &[
     (
         "pocket_butler",
@@ -124,7 +129,10 @@ pub fn normalize_pocket_voice_id(voice_id: &str) -> String {
         return trimmed.to_string();
     }
     match trimmed.to_ascii_lowercase().as_str() {
-        "pocket_butler" | "bm_george" | "" => "pocket_butler".to_string(),
+        "jarvis_authentic" | "jarvis" | "" => "jarvis_authentic".to_string(),
+        "jarvis_wry" => "jarvis_wry".to_string(),
+        "jarvis_tactical" => "jarvis_tactical".to_string(),
+        "pocket_butler" | "bm_george" => "pocket_butler".to_string(),
         "pocket_theatrical" => "pocket_theatrical".to_string(),
         "pocket_southern" | "bm_fable" => "pocket_southern".to_string(),
         "pocket_warm_baritone" => "pocket_warm_baritone".to_string(),
@@ -215,24 +223,20 @@ impl Biquad {
     }
 }
 
-/// Stateful Studio Broadcast Baritone & Holo-Chamber Mastering Chain v2 (pure Rust, <0.15 ms/frame):
-/// 1) 65 Hz 2nd-order Butterworth HPF (clears sub-rumble while letting 80-150 Hz chest fundamentals bloom!)
-/// 2) 128 Hz rich baritone chest body bell (+2.2 to +3.1 dB, dynamically nuanced by vocal emotion)
-/// 3) 245 Hz warm lower-mid vocal resonance (+1.1 dB, Q=1.1)
-/// 4) 460 Hz anti-boxiness clarity scoop (-1.7 dB, Q=1.35)
-/// 5) 2.85 kHz crisp British RP articulation presence (+1.9 dB, Q=1.15)
-/// 6) 7.2 kHz silky condenser mic air shelf (+1.0 dB)
-/// 7) DC-blocked subtle even-order analog tube/transformer harmonic warmth (adds rich vocal weight & body)
-/// 8) Warm damped Holo-Chamber early reflections (11 ms + 19 ms at 5.2% wet mix) + broadcast soft-knee limiter
+/// Transparent J.A.R.V.I.S. Studio Console Mastering Chain v3 (pure Rust, <0.12 ms/frame):
+/// Designed to PRESERVE authentic Paul Bettany vocal timbre with zero muddy bass boom or distortion:
+/// 1) 75 Hz clean 2nd-order Butterworth sub-rumble HPF
+/// 2) 170 Hz gentle poised warmth (+0.6 to +1.4 dB, never boomy!)
+/// 3) 420 Hz subtle anti-boxiness clarity cut (-1.1 dB, Q=1.3)
+/// 4) 3.1 kHz crisp British RP consonant articulation (+1.6 dB, Q=1.15)
+/// 5) 7.5 kHz silky condenser mic air shelf (+0.9 dB)
+/// 6) Ultra-subtle clean Holo-Chamber micro-air (9 ms + 16 ms at 2.0% wet mix) + transparent limiter
 pub struct HoloStudioDsp {
     hpf: Biquad,
-    chest_bell: Biquad,
-    warm_lowmid: Biquad,
+    poise_warmth: Biquad,
     demud_scoop: Biquad,
     presence_bell: Biquad,
     air_shelf: Biquad,
-    dc_prev_in: f32,
-    dc_prev_out: f32,
     delay_buf: Vec<f32>,
     delay_pos: usize,
     tap1: usize,
@@ -242,23 +246,20 @@ pub struct HoloStudioDsp {
 
 impl HoloStudioDsp {
     pub fn new(sample_rate: u32) -> Self {
-        Self::with_body_db(sample_rate, 2.8)
+        Self::with_body_db(sample_rate, 0.9)
     }
 
-    pub fn with_body_db(sample_rate: u32, chest_body_db: f32) -> Self {
+    pub fn with_body_db(sample_rate: u32, poise_db: f32) -> Self {
         let sr = sample_rate.max(16000) as f32;
-        let tap1 = ((sr * 0.0110) as usize).max(16);
-        let tap2 = ((sr * 0.0190) as usize).max(32);
+        let tap1 = ((sr * 0.0090) as usize).max(16);
+        let tap2 = ((sr * 0.0160) as usize).max(32);
         let buf_len = (tap2 + 16).next_power_of_two();
         Self {
-            hpf: Biquad::highpass(sr, 65.0, 0.707),
-            chest_bell: Biquad::peaking(sr, 128.0, 0.85, chest_body_db.clamp(1.2, 3.8)),
-            warm_lowmid: Biquad::peaking(sr, 245.0, 1.1, 1.1),
-            demud_scoop: Biquad::peaking(sr, 460.0, 1.35, -1.7),
-            presence_bell: Biquad::peaking(sr, 2850.0, 1.15, 1.9),
-            air_shelf: Biquad::high_shelf(sr, 7200.0, 0.8, 1.0),
-            dc_prev_in: 0.0,
-            dc_prev_out: 0.0,
+            hpf: Biquad::highpass(sr, 75.0, 0.707),
+            poise_warmth: Biquad::peaking(sr, 170.0, 0.95, poise_db.clamp(0.4, 1.8)),
+            demud_scoop: Biquad::peaking(sr, 420.0, 1.3, -1.1),
+            presence_bell: Biquad::peaking(sr, 3100.0, 1.15, 1.6),
+            air_shelf: Biquad::high_shelf(sr, 7500.0, 0.8, 0.9),
             delay_buf: vec![0.0; buf_len],
             delay_pos: 0,
             tap1,
@@ -271,33 +272,26 @@ impl HoloStudioDsp {
         let mask = self.delay_buf.len() - 1;
         for s in samples.iter_mut() {
             let mut y = self.hpf.process(*s);
-            y = self.chest_bell.process(y);
-            y = self.warm_lowmid.process(y);
+            y = self.poise_warmth.process(y);
             y = self.demud_scoop.process(y);
             y = self.presence_bell.process(y);
             y = self.air_shelf.process(y);
 
-            // Subtle even-order studio preamp/tube warmth (DC-blocked so zero offset drift)
-            let warm_in = y + 0.032 * y * y;
-            let warm = warm_in - self.dc_prev_in + 0.996 * self.dc_prev_out;
-            self.dc_prev_in = warm_in;
-            self.dc_prev_out = warm;
-
-            // Warm damped Holo-Chamber early reflection air (cinematic AI acoustic space, never metallic)
-            self.delay_buf[self.delay_pos] = warm;
+            // Whisper-light damped Holo-Chamber micro-air (2.0% wet — clean cinema presence, zero echo)
+            self.delay_buf[self.delay_pos] = y;
             let r1 = self.delay_buf[(self.delay_pos.wrapping_sub(self.tap1)) & mask];
             let r2 = self.delay_buf[(self.delay_pos.wrapping_sub(self.tap2)) & mask];
-            let raw_refl = r1 * 0.64 + r2 * 0.36;
-            self.lp_refl = self.lp_refl * 0.62 + raw_refl * 0.38;
+            let raw_refl = r1 * 0.65 + r2 * 0.35;
+            self.lp_refl = self.lp_refl * 0.65 + raw_refl * 0.35;
             self.delay_pos = (self.delay_pos + 1) & mask;
 
-            let mixed = (warm + self.lp_refl * 0.052) * 1.07;
-            // Smooth broadcast soft-knee limiter (linear below 0.78, velvety tanh knee above)
+            let mixed = (y + self.lp_refl * 0.020) * 1.04;
+            // Transparent soft-knee limiter (linear up to 0.84, zero gritty distortion!)
             let abs_m = mixed.abs();
-            *s = if abs_m <= 0.78 {
+            *s = if abs_m <= 0.84 {
                 mixed
             } else {
-                mixed.signum() * (0.78 + 0.21 * ((abs_m - 0.78) / 0.21).tanh())
+                mixed.signum() * (0.84 + 0.15 * ((abs_m - 0.84) / 0.15).tanh())
             };
         }
     }
@@ -419,8 +413,8 @@ impl PocketTtsEngine {
         let model = pool.install(|| -> Result<TTSModel, String> {
             let mut m = TTSModel::load_from_bytes(B6369A24_YAML.as_bytes(), &weights, &tok)
                 .map_err(|e| format!("Pocket TTS model init failed: {e}"))?;
-            // Expressive natural human pitch inflection default (modulated dynamically per clause by ProsodyPlan!)
-            m.temp = 0.73;
+            // Tight authentic speaker-identity lock + Kyutai's trained 1-step LSD flow decoding (zero-stutter real-time!)
+            m.temp = 0.63;
             m.lsd_decode_steps = 1;
             m.eos_threshold = -4.0;
             Ok(m)
@@ -452,6 +446,16 @@ impl PocketTtsEngine {
             return Err(format!("Custom voice '{custom_id}' WAV not found."));
         }
 
+        // 1b. Distilled Authentic J.A.R.V.I.S. Studio Profiles (from Kaggle `fotiemconstant/jarvis-dataset`)
+        for &(id, fname) in JARVIS_LOCAL_WAV_VOICES {
+            if norm == id {
+                let wav = self.pocket_dir.join("voices").join(fname);
+                if wav.exists() {
+                    return Ok((norm, wav, false));
+                }
+            }
+        }
+
         // 2. Curated expressive British RP & studio WAV voices (`voices/<file>.wav`)
         for &(id, fname, _) in BUILTIN_WAV_VOICE_FILES {
             if norm == id {
@@ -472,7 +476,13 @@ impl PocketTtsEngine {
             }
         }
 
-        // 4. Graceful fallback: first available curated British WAV, then first available embedding
+        // 4. Graceful fallback: distilled J.A.R.V.I.S. first, then curated British WAV, then embedding
+        for &(id, fname) in JARVIS_LOCAL_WAV_VOICES {
+            let wav = self.pocket_dir.join("voices").join(fname);
+            if wav.exists() {
+                return Ok((id.to_string(), wav, false));
+            }
+        }
         for &(id, fname, _) in BUILTIN_WAV_VOICE_FILES {
             let wav = self.pocket_dir.join("voices").join(fname);
             if wav.exists() {
@@ -721,9 +731,9 @@ mod tests {
 
     #[test]
     fn holo_studio_dsp_v2_keeps_signal_finite_and_adds_baritone_body() {
-        let mut dsp = HoloStudioDsp::with_body_db(24000, 3.0);
+        let mut dsp = HoloStudioDsp::with_body_db(24000, 1.4);
         let mut buf: Vec<f32> = (0..4800)
-            .map(|i| (2.0 * std::f32::consts::PI * 128.0 * i as f32 / 24000.0).sin() * 0.45)
+            .map(|i| (2.0 * std::f32::consts::PI * 170.0 * i as f32 / 24000.0).sin() * 0.45)
             .collect();
         let before_rms = (buf.iter().map(|s| s * s).sum::<f32>() / buf.len() as f32).sqrt();
         dsp.process_in_place(&mut buf);
