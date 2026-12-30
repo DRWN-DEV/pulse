@@ -353,9 +353,46 @@ impl Database {
 
     pub fn delete_storyboard(&self, id: &str) -> Result<(), String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute("DELETE FROM storyboard_edges WHERE board_id = ?1", params![id])
+            .map_err(|e| e.to_string())?;
+        conn.execute("DELETE FROM storyboard_cards WHERE board_id = ?1", params![id])
+            .map_err(|e| e.to_string())?;
         conn.execute("DELETE FROM storyboards WHERE id = ?1", params![id])
             .map_err(|e| e.to_string())?;
         Ok(())
+    }
+
+    pub fn delete_all_storyboards(&self) -> Result<usize, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute("DELETE FROM storyboard_edges", [])
+            .map_err(|e| e.to_string())?;
+        conn.execute("DELETE FROM storyboard_cards", [])
+            .map_err(|e| e.to_string())?;
+        let removed = conn
+            .execute("DELETE FROM storyboards", [])
+            .map_err(|e| e.to_string())?;
+        Ok(removed)
+    }
+
+    pub fn clear_storyboard_cards(&self, board_id: &str) -> Result<usize, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute(
+            "DELETE FROM storyboard_edges WHERE board_id = ?1",
+            params![board_id],
+        )
+        .map_err(|e| e.to_string())?;
+        let removed = conn
+            .execute(
+                "DELETE FROM storyboard_cards WHERE board_id = ?1",
+                params![board_id],
+            )
+            .map_err(|e| e.to_string())?;
+        let now = Utc::now().to_rfc3339();
+        let _ = conn.execute(
+            "UPDATE storyboards SET updated_at = ?1 WHERE id = ?2",
+            params![now, board_id],
+        );
+        Ok(removed)
     }
 
     pub fn list_storyboard_cards(&self, board_id: &str) -> Result<Vec<StoryboardCard>, String> {
@@ -1435,4 +1472,49 @@ fn map_video_analysis_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<VideoAnalys
         needs_vision_rerun: r.get::<_, i64>(33).unwrap_or(0) != 0,
         created_at: r.get(26)?,
     })
+}
+
+#[cfg(test)]
+mod storyboard_delete_tests {
+    use super::*;
+    use crate::models::CreateStoryboardCardInput;
+
+    #[test]
+    fn clear_cards_and_delete_all_storyboards_remove_records_cleanly() {
+        let dir = std::env::temp_dir().join(format!("pulse-sb-test-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = Database::open(&dir.join("test.db")).unwrap();
+
+        let b1 = db.create_storyboard("Board A", None, Some("9:16".to_string())).unwrap();
+        let b2 = db.create_storyboard("Board B", None, Some("16:9".to_string())).unwrap();
+        db.create_storyboard_card(CreateStoryboardCardInput {
+            board_id: b1.id.clone(),
+            card_type: "script".to_string(),
+            title: "Hook".to_string(),
+            x: Some(40.0),
+            y: Some(40.0),
+            width: Some(260.0),
+            height: Some(180.0),
+            asset_hash: None,
+            data_json: None,
+            annotations_json: None,
+            duration_secs: Some(3.0),
+        })
+        .unwrap();
+
+        assert_eq!(db.list_storyboard_cards(&b1.id).unwrap().len(), 1);
+        let cleared = db.clear_storyboard_cards(&b1.id).unwrap();
+        assert_eq!(cleared, 1);
+        assert!(db.list_storyboard_cards(&b1.id).unwrap().is_empty());
+        assert!(db.list_storyboards().unwrap().iter().any(|b| b.id == b1.id));
+
+        db.delete_storyboard(&b2.id).unwrap();
+        assert!(!db.list_storyboards().unwrap().iter().any(|b| b.id == b2.id));
+
+        let removed_all = db.delete_all_storyboards().unwrap();
+        assert!(removed_all >= 1);
+        assert!(db.list_storyboards().unwrap().is_empty());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

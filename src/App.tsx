@@ -1,6 +1,6 @@
-import React, { Suspense, lazy, useEffect, useRef, useState } from "react";
+import React, { Suspense, lazy, useEffect, useRef } from "react";
 import { AnimatePresence, MotionConfig, motion } from "motion/react";
-import { Mic, MicOff, Radio, VolumeX, X } from "lucide-react";
+import { ArrowRight, Dna, Mic, MicOff, Radio, Square, VolumeX, X } from "lucide-react";
 import { ErrorBoundary } from "./components/common/ErrorBoundary";
 import { ToastContainer } from "./components/common/ToastContainer";
 import { LeftRail } from "./components/layout/LeftRail";
@@ -9,8 +9,8 @@ import { Titlebar } from "./components/layout/Titlebar";
 import { TodayView } from "./components/productivity/TodayView";
 import { pageVariants, springs } from "./lib/motion";
 import { api } from "./lib/tauri";
+import { DarwinChatProvider, useDarwinChat } from "./store/DarwinChatContext";
 import { PulseProvider, usePulse } from "./store/PulseContext";
-import type { VoiceStatus, VoiceTranscriptEvent } from "./types";
 
 // Lazy-loaded modals & drawers: zero parse/eval cost during cold boot, instant load from local assets on first open
 const SettingsModal = lazy(() =>
@@ -125,6 +125,176 @@ const ViewFallback: React.FC = () => (
   </div>
 );
 
+const DarwinActiveTopBanner: React.FC = () => {
+  const { section, setSection } = usePulse();
+  const {
+    streaming,
+    streamText,
+    streamTools,
+    livePhase,
+    liveTps,
+    voiceStatus,
+    unreadBackgroundReply,
+    clearUnreadBackgroundReply,
+    stopStream,
+  } = useDarwinChat();
+
+  const onDarwinView = section === "darwin" || section === "local_ai";
+  // Native WebView2 surfaces (Social / Browser) sit above DOM; Titlebar displays the always-on-top beacon there!
+  const isNativeWebview = section === "social" || section === "browser";
+  const voiceActive = Boolean(voiceStatus && voiceStatus.mode !== "off");
+  const aiBusy = streaming || Boolean(livePhase);
+  const show = !onDarwinView && !isNativeWebview && (aiBusy || voiceActive || Boolean(unreadBackgroundReply));
+
+  const lastTool = streamTools.length > 0 ? streamTools[streamTools.length - 1] : null;
+  const liveSnippet = streamText
+    .replace(/<think>[\s\S]*?<\/think>/gi, "")
+    .replace(/[*_`#>]/g, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(-80);
+
+  const statusHeadline = (() => {
+    if (voiceStatus?.state === "speaking") return "DARWIN Speaking";
+    if (voiceStatus?.state === "transcribing") return "DARWIN Transcribing...";
+    if (voiceStatus?.state === "listening" && !aiBusy) return "DARWIN Listening...";
+    if (aiBusy) {
+      if (lastTool) return `DARWIN · ${lastTool.tool_name}`;
+      if (liveTps > 0) return `DARWIN Active · ${liveTps.toFixed(0)} tok/s`;
+      return livePhase?.phase === "prefilling_kv"
+        ? "DARWIN Prefilling..."
+        : "DARWIN Active";
+    }
+    if (voiceStatus?.state === "standby") {
+      return `DARWIN Voice Standby · "${voiceStatus.config.wake_phrase}"`;
+    }
+    if (unreadBackgroundReply) return "DARWIN Replied";
+    return "DARWIN Active";
+  })();
+
+  const isEmerald = voiceStatus?.state === "speaking" || (!aiBusy && Boolean(unreadBackgroundReply));
+
+  return (
+    <AnimatePresence>
+      {show && (
+        <motion.div
+          key="darwin-active-top-popup"
+          initial={{ opacity: 0, y: -18, scale: 0.95 }}
+          animate={{ opacity: 1, y: 0, scale: 1 }}
+          exit={{ opacity: 0, y: -14, scale: 0.95 }}
+          transition={springs.snappy}
+          className="absolute top-3 left-1/2 -translate-x-1/2 z-40 max-w-[min(620px,calc(100%-24px))] flex items-center gap-2 pl-2.5 pr-2 py-1.5 rounded-2xl border backdrop-blur-2xl shadow-2xl"
+          style={{
+            backgroundColor: "rgba(4, 15, 26, 0.94)",
+            borderColor: isEmerald ? "rgba(52, 211, 153, 0.58)" : "rgba(34, 211, 238, 0.55)",
+            boxShadow: isEmerald
+              ? "0 8px 32px rgba(16, 185, 129, 0.24)"
+              : "0 8px 32px rgba(34, 211, 238, 0.22)",
+          }}
+        >
+          <button
+            type="button"
+            onClick={() => {
+              clearUnreadBackgroundReply();
+              setSection("darwin");
+            }}
+            className="flex items-center gap-2 min-w-0 flex-1 text-left cursor-pointer group"
+            title="Click to return to DARWIN"
+          >
+            <span className="relative flex items-center justify-center w-6 h-6 rounded-xl shrink-0 bg-cyan-500/15 border border-cyan-400/40">
+              <span
+                className={`absolute inset-0 rounded-xl border ${
+                  isEmerald ? "border-emerald-400/60" : "border-cyan-400/60"
+                } animate-ping opacity-35`}
+              />
+              {voiceActive && !aiBusy ? (
+                <Radio className={`w-3.5 h-3.5 ${isEmerald ? "text-emerald-300" : "text-cyan-300"}`} />
+              ) : (
+                <Dna className={`w-3.5 h-3.5 ${isEmerald ? "text-emerald-300" : "text-cyan-300"}`} />
+              )}
+            </span>
+
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-1.5">
+                <span
+                  className={`text-[11.5px] font-bold tracking-wide truncate ${
+                    isEmerald ? "text-emerald-200" : "text-cyan-100"
+                  }`}
+                >
+                  {statusHeadline}
+                </span>
+                {voiceActive && (
+                  <span className="px-1.5 py-0.2 rounded font-mono text-[9px] bg-emerald-500/15 text-emerald-300 border border-emerald-500/25 shrink-0">
+                    VOICE
+                  </span>
+                )}
+              </div>
+              {(liveSnippet || unreadBackgroundReply) && (
+                <div className="text-[10.5px] text-slate-300/85 truncate">
+                  {liveSnippet || unreadBackgroundReply}
+                </div>
+              )}
+            </div>
+
+            <span className="hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[10.5px] font-semibold bg-cyan-400/15 text-cyan-200 border border-cyan-400/30 group-hover:bg-cyan-400/25 transition-colors shrink-0">
+              Return
+              <ArrowRight className="w-3 h-3" />
+            </span>
+          </button>
+
+          <div className="flex items-center gap-1 pl-1.5 border-l border-slate-700/60 shrink-0">
+            {voiceActive && (
+              <button
+                type="button"
+                onClick={() => void api.voiceSetMuted(!voiceStatus?.muted)}
+                className="p-1 rounded-lg hover:bg-white/10 cursor-pointer"
+                style={{ color: voiceStatus?.muted ? "#FB7185" : "#67E8F9" }}
+                title={voiceStatus?.muted ? "Unmute mic" : "Mute mic"}
+              >
+                {voiceStatus?.muted ? <MicOff className="w-3.5 h-3.5" /> : <Mic className="w-3.5 h-3.5" />}
+              </button>
+            )}
+            {(aiBusy || voiceStatus?.speaking) && (
+              <button
+                type="button"
+                onClick={() => {
+                  void stopStream();
+                  if (voiceStatus?.speaking) void api.voiceInterrupt();
+                }}
+                className="h-6 px-2 rounded-lg text-[10px] font-semibold bg-rose-500/20 text-rose-300 border border-rose-400/35 hover:bg-rose-500/30 flex items-center gap-1 cursor-pointer"
+                title="Stop DARWIN"
+              >
+                {voiceStatus?.speaking ? <VolumeX className="w-3 h-3" /> : <Square className="w-2.5 h-2.5" />}
+                Stop
+              </button>
+            )}
+            {!aiBusy && voiceActive && (
+              <button
+                type="button"
+                onClick={() => void api.voiceSetMode("off")}
+                className="p-1 rounded-lg hover:bg-rose-500/20 text-slate-400 hover:text-rose-300 cursor-pointer"
+                title="Disconnect Voice Link"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+            {!aiBusy && !voiceActive && unreadBackgroundReply && (
+              <button
+                type="button"
+                onClick={clearUnreadBackgroundReply}
+                className="p-1 rounded-lg hover:bg-white/10 text-slate-400 hover:text-white cursor-pointer"
+                title="Dismiss"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+        </motion.div>
+      )}
+    </AnimatePresence>
+  );
+};
+
 const PulseShell: React.FC = () => {
   const {
     section,
@@ -163,85 +333,8 @@ const PulseShell: React.FC = () => {
     activeReviewRunId,
     setActiveReviewRunId,
     refreshAutomations,
-    refreshAll,
-    refreshLocalLlm,
-    localLlmStatus,
-    localLlmModels,
     pushToast,
   } = usePulse();
-
-  // Global cross-chamber DARWIN Voice Link state & background transcript handler
-  // (when on DARWIN tab, DarwinBrainView owns transcripts directly; on any other chamber, App.tsx handles hands-free voice!)
-  const [globalVoiceStatus, setGlobalVoiceStatus] = useState<VoiceStatus | null>(null);
-  const [bgVoiceRunning, setBgVoiceRunning] = useState(false);
-  const sectionRef = useRef(section);
-  sectionRef.current = section;
-  const settingsRef = useRef(settings);
-  settingsRef.current = settings;
-  const llmStatusRef = useRef(localLlmStatus);
-  llmStatusRef.current = localLlmStatus;
-  const llmModelsRef = useRef(localLlmModels);
-  llmModelsRef.current = localLlmModels;
-  const bgVoiceRunningRef = useRef(bgVoiceRunning);
-  bgVoiceRunningRef.current = bgVoiceRunning;
-
-  useEffect(() => {
-    void api.voiceGetStatus().then(setGlobalVoiceStatus).catch(() => {});
-    const unsubs = [
-      api.onEvent<VoiceStatus>("pulse://voice-state", (st) => {
-        setGlobalVoiceStatus(st);
-      }),
-      api.onEvent<{ action: string; mode?: string }>("pulse://voice-hotkey", (ev) => {
-        if (ev.action === "needs_install") {
-          setSection("darwin");
-          pushToast(
-            "Install DARWIN's 100% CPU Voice Pack (~350 MB) from the Voice button in DARWIN or Settings.",
-            "info"
-          );
-        } else if (ev.action === "toggled" && ev.mode === "live") {
-          pushToast("DARWIN Voice Link active (0 MB GPU VRAM) — listening...", "info");
-        }
-      }),
-      api.onEvent<VoiceTranscriptEvent>("pulse://voice-transcript", async (ev) => {
-        const spoken = (ev.text ?? "").trim();
-        if (!spoken || !ev.auto_send) return;
-        // When DARWIN chamber is mounted, DarwinBrainView handles the live turn directly
-        if (sectionRef.current === "darwin" || sectionRef.current === "local_ai") return;
-        if (bgVoiceRunningRef.current) return;
-        setBgVoiceRunning(true);
-        try {
-          const curSettings = settingsRef.current;
-          if (curSettings.ai_provider === "local" && llmStatusRef.current?.state !== "ready") {
-            const target = llmModelsRef.current.find(
-              (m) => m.downloaded && !m.id.toLowerCase().includes("dflash") && !m.name.toLowerCase().includes("draft")
-            );
-            if (target) {
-              await api.startLocalLlmModel(target.id);
-              await refreshLocalLlm();
-            }
-          }
-          await api.aiChatStream(
-            [{ role: "user", content: spoken, timestamp: new Date().toISOString() }],
-            true,
-            {
-              fastMode: true,
-              voiceMode: true,
-              providerOverride: curSettings.ai_provider,
-              modelOverride: curSettings.ai_provider === "local" ? undefined : curSettings.ai_model,
-            }
-          );
-          await refreshAll();
-        } catch (err) {
-          pushToast(`DARWIN Voice error: ${String(err)}`, "error");
-        } finally {
-          setBgVoiceRunning(false);
-        }
-      }),
-    ];
-    return () => {
-      unsubs.forEach((p) => p.then((fn) => fn()).catch(() => {}));
-    };
-  }, [pushToast, refreshAll, refreshLocalLlm, setSection]);
 
   const mountCommandPalette = useOpenedOnce(commandPaletteOpen);
   const mountTaskDrawer = useOpenedOnce(selectedTaskId !== null);
@@ -490,6 +583,9 @@ const PulseShell: React.FC = () => {
                 <span className="pointer-events-none absolute bottom-0 left-0 w-3.5 h-3.5 border-b-[1.5px] border-l-[1.5px] border-cyan-400/40 rounded-bl-2xl z-30" />
                 <span className="pointer-events-none absolute bottom-0 right-0 w-3.5 h-3.5 border-b-[1.5px] border-r-[1.5px] border-cyan-400/40 rounded-br-2xl z-30" />
 
+                {/* Top Floating "DARWIN Active" Clickable Popup whenever DARWIN is working/speaking while on other tabs */}
+                <DarwinActiveTopBanner />
+
                 <ErrorBoundary resetKey={viewKey} label="Workspace">
                   <AnimatePresence mode="popLayout" initial={false}>
                     <motion.div
@@ -509,88 +605,6 @@ const PulseShell: React.FC = () => {
           </div>
           <StatusDeck />
         </div>
-
-        {/* Cross-Chamber Floating DARWIN Voice Pill (shown when Voice Link is live outside DARWIN view) */}
-        <AnimatePresence>
-          {section !== "darwin" &&
-            section !== "local_ai" &&
-            globalVoiceStatus &&
-            globalVoiceStatus.mode !== "off" && (
-              <motion.div
-                key="global-voice-hud"
-                initial={{ opacity: 0, y: 12, scale: 0.96 }}
-                animate={{ opacity: 1, y: 0, scale: 1 }}
-                exit={{ opacity: 0, y: 10, scale: 0.96 }}
-                transition={springs.snappy}
-                className="fixed bottom-10 left-1/2 -translate-x-1/2 z-40 flex items-center gap-2 px-3 py-1.5 rounded-2xl border backdrop-blur-2xl shadow-2xl"
-                style={{
-                  backgroundColor: "rgba(4, 15, 25, 0.92)",
-                  borderColor:
-                    globalVoiceStatus.state === "speaking"
-                      ? "rgba(52, 211, 153, 0.55)"
-                      : "rgba(34, 211, 238, 0.45)",
-                  boxShadow: "0 0 24px rgba(34, 211, 238, 0.2)",
-                }}
-              >
-                <Radio
-                  className={`w-3.5 h-3.5 ${
-                    globalVoiceStatus.state === "speaking"
-                      ? "text-emerald-400 animate-pulse"
-                      : "text-cyan-400 animate-pulse"
-                  }`}
-                />
-                <span className="text-[11px] font-medium text-cyan-50 whitespace-nowrap">
-                  DARWIN Voice ·{" "}
-                  {globalVoiceStatus.muted
-                    ? "Muted"
-                    : globalVoiceStatus.state === "speaking"
-                      ? "Speaking"
-                      : globalVoiceStatus.state === "transcribing"
-                        ? "Transcribing..."
-                        : globalVoiceStatus.state === "thinking" || bgVoiceRunning
-                          ? "Thinking..."
-                          : globalVoiceStatus.state === "standby"
-                            ? `Say "${globalVoiceStatus.config.wake_phrase}"`
-                            : "Listening..."}
-                </span>
-                {(globalVoiceStatus.speaking || bgVoiceRunning) && (
-                  <button
-                    type="button"
-                    onClick={() => void api.voiceInterrupt()}
-                    className="h-5 px-1.5 rounded-md text-[10px] font-semibold bg-amber-500/20 text-amber-300 border border-amber-400/35 cursor-pointer flex items-center gap-0.5"
-                    title="Interrupt DARWIN"
-                  >
-                    <VolumeX className="w-2.5 h-2.5" />
-                    Stop
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => void api.voiceSetMuted(!globalVoiceStatus.muted)}
-                  className="p-1 rounded-md hover:bg-white/10 cursor-pointer"
-                  style={{ color: globalVoiceStatus.muted ? "#FB7185" : "#67E8F9" }}
-                  title={globalVoiceStatus.muted ? "Unmute mic" : "Mute mic"}
-                >
-                  {globalVoiceStatus.muted ? <MicOff className="w-3 h-3" /> : <Mic className="w-3 h-3" />}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setSection("darwin")}
-                  className="h-5 px-1.5 rounded-md text-[10px] font-medium text-cyan-300 hover:bg-cyan-500/15 border border-cyan-500/25 cursor-pointer"
-                >
-                  Open DARWIN
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void api.voiceSetMode("off")}
-                  className="p-0.5 rounded-md hover:bg-rose-500/20 text-slate-400 hover:text-rose-300 cursor-pointer"
-                  title="Disconnect Voice Link"
-                >
-                  <X className="w-3 h-3" />
-                </button>
-              </motion.div>
-            )}
-        </AnimatePresence>
 
         {/* Spring-Animated Modals, Drawers & Toasts (loaded lazily on first open for fast startup) */}
         <Suspense fallback={null}>
@@ -675,7 +689,9 @@ export function App() {
   return (
     <ErrorBoundary label="Pulse Shell">
       <PulseProvider>
-        <PulseShell />
+        <DarwinChatProvider>
+          <PulseShell />
+        </DarwinChatProvider>
       </PulseProvider>
     </ErrorBoundary>
   );

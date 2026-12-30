@@ -3,6 +3,24 @@
 All notable changes to **Pulse** will be documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.6.1] - 2026-12-30
+
+### Added & Improved
+- **Persistent DARWIN Chat & Background Streaming (`src/store/DarwinChatContext.tsx`, `DarwinBrainView.tsx`):**
+  - Lifted DARWIN chat sessions, messages, half-typed input drafts, active streaming buffers, tool traces, 3D constellation highlights, and live Voice Link listeners into a root `DarwinChatProvider` so switching tabs/chambers never clears your conversation or drops in-flight AI responses, and automatically restores your most recent saved conversation on boot.
+- **Top "DARWIN Active" Clickable Signal Beacon (`src/App.tsx`, `Titlebar.tsx`):**
+  - Added a sleek drop-down holographic **DARWIN Active** popup at the top of non-WebView chambers showing live phase, `tok/s`, active tool, streaming preview, Stop control, and 1-click **Return to DARWIN**, paired with a pulsing **Titlebar DARWIN Beacon** (`ACTIVE` / `SPEAKING` / `LISTENING` / `REPLIED`) that remains visible even over native WebView2 Social & Browser spaces.
+- **Storyboard Delete, Clear Cards & Delete All Controls (`StoryboardView.tsx`, `src-tauri/src/db/studio.rs`, `commands/mod.rs`):**
+  - Added a dedicated **Delete** button next to the upgraded `HoloSelect` Storyboard switcher opening a safe **Manage & Delete Storyboards** modal supporting **Clear Cards**, **Delete Current Board**, and 2-step **Delete All Storyboards** with real-time `pulse://storyboard-updated` & `pulse://external-data-mutated` sync, plus a clean empty-state CTA.
+- **Deep Autonomous Trends Intelligence Dossier (`TrendsDashboardView.tsx`, `src-tauri/src/trends/mod.rs`):**
+  - Upgraded Rust AI synthesis to analyze top 10 clusters with multi-source matched headlines, summaries, and engagement metrics; expanded dashboard signal depth to 72h / 240 signals.
+  - Added lifecycle **Stage Filter Pills**, 5 `HoloSelect` sort modes (`Momentum`, `Velocity Surge`, `Convergence`, `Opportunity`, `Most Signals`), dual Momentum/Opportunity progress bars, clickable keyword tags, **→ Board** handoff, and a slide-over **Executive Trend Intelligence Dossier** displaying the full strategic brief, root catalyst, 24h recommended move, copyable/draftable content hooks, source convergence matrix, and all underlying cross-source live signals.
+
+### Fixed
+- **Eliminated UI Overlaps Across DARWIN & Global Chrome (`DarwinBrainView.tsx`, `ConstellationCanvas.tsx`, `Titlebar.tsx`):**
+  - Re-architected DARWIN's cramped single-row right chat header into a clean two-tier layout so the **History**, **New Chat**, **Evolution DNA**, and **Settings** buttons never collide with the Engine switcher, Models, or Voice buttons.
+  - Unified DARWIN's 3D canvas top-left search & top-right galaxy action pills into one responsive non-overlapping flex bar, fixed popover vertical offsets (`top-[112px]`), constrained the 3D bottom-left archetype legend (`max-w-[calc(100%-255px)]`) to never overlap the 3D Camera HUD or Voice HUD, and made the Titlebar Command Spotlight width fluid across all desktop window sizes.
+
 ## [1.6.0] - 2026-12-30
 
 ### Added — DARWIN Live Voice Link (100% CPU-Only · 0 MB GPU VRAM)

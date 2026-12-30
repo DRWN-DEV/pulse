@@ -35,20 +35,11 @@ import {
 } from "lucide-react";
 import { backdropVariants, modalVariants, springs } from "../../lib/motion";
 import { api } from "../../lib/tauri";
+import { useDarwinChat } from "../../store/DarwinChatContext";
 import { usePulse } from "../../store/PulseContext";
 import type {
-  AiChatMessage,
-  AiChatSession,
-  AiToolCallTrace,
   AppSection,
-  DarwinEdge,
   DarwinNode,
-  LlmEnginePhaseEvent,
-  LlmStreamChunkEvent,
-  LlmStreamDoneEvent,
-  VoiceAmplitudeEvent,
-  VoiceStatus,
-  VoiceTranscriptEvent,
 } from "../../types";
 import {
   AiActionCard,
@@ -180,66 +171,6 @@ function toolJumpTarget(
   }
 }
 
-/**
- * Instant client-side 3D constellation resonance matcher:
- * lights up matching stars & 1-hop synapses in real time as you chat with DARWIN!
- */
-function resonateConstellationForText(
-  text: string,
-  nodes: DarwinNode[],
-  edges: DarwinEdge[]
-): { nodeIds: string[]; edgeIds: string[]; topNodeId: string | null } {
-  const tokens = text
-    .toLowerCase()
-    .replace(/[^a-z0-9\s-]/g, " ")
-    .split(/\s+/)
-    .filter((w) => w.length >= 3);
-  if (tokens.length === 0 || nodes.length === 0) {
-    return { nodeIds: [], edgeIds: [], topNodeId: null };
-  }
-
-  const scored = nodes
-    .map((n) => {
-      const titleL = n.title.toLowerCase();
-      const contentL = n.content.toLowerCase();
-      const constL = n.constellation_name.toLowerCase();
-      const conceptsL = n.concepts.map((c) => c.toLowerCase());
-      let score = 0;
-      for (const tok of tokens) {
-        if (titleL.includes(tok)) score += 4;
-        if (conceptsL.some((c) => c.includes(tok))) score += 3;
-        if (constL.includes(tok)) score += 2.5;
-        if (contentL.includes(tok)) score += 1;
-      }
-      if (score > 0) score += n.luminosity * 0.8;
-      return { id: n.id, score };
-    })
-    .filter((s) => s.score > 0)
-    .sort((a, b) => b.score - a.score)
-    .slice(0, 6);
-
-  if (scored.length === 0) {
-    return { nodeIds: [], edgeIds: [], topNodeId: null };
-  }
-
-  const nodeSet = new Set(scored.map((s) => s.id));
-  const edgeIds: string[] = [];
-  for (const e of edges) {
-    if (nodeSet.has(e.source_id) || nodeSet.has(e.target_id)) {
-      edgeIds.push(e.id);
-      if (nodeSet.size < 12) {
-        nodeSet.add(e.source_id);
-        nodeSet.add(e.target_id);
-      }
-    }
-  }
-  return {
-    nodeIds: Array.from(nodeSet),
-    edgeIds,
-    topNodeId: scored[0]?.id ?? null,
-  };
-}
-
 export const DarwinBrainView: React.FC = () => {
   const {
     darwinGraph,
@@ -252,10 +183,6 @@ export const DarwinBrainView: React.FC = () => {
     localLlmStatus,
     localLlmModels,
     refreshLocalLlm,
-    refreshProductivity,
-    refreshStudio,
-    pendingAiPrompt,
-    clearPendingAiPrompt,
     mcpServers,
     mcpTools,
     settings,
@@ -263,13 +190,48 @@ export const DarwinBrainView: React.FC = () => {
     setSettingsOpen,
   } = usePulse();
 
-  // 3D Constellation State
+  // Persistent DARWIN Chat, Streaming Engine & Voice State (lives at app root — never lost on tab switch!)
+  const {
+    sessions,
+    activeSessionId,
+    messages,
+    input,
+    setInput,
+    pinnedContextTokens,
+    setPinnedContextTokens,
+    fastMode,
+    setFastMode,
+    enableMcp,
+    setEnableMcp,
+    streaming,
+    streamText,
+    streamReasoning,
+    streamTools,
+    livePhase,
+    activatedNodeIds,
+    activatedEdgeIds,
+    flyToNodeId,
+    setActivatedNodeIds,
+    setActivatedEdgeIds,
+    setFlyToNodeId,
+    voiceStatus,
+    setVoiceStatus,
+    voiceBusy,
+    voiceVisualRef,
+    sendPrompt: handleSendPrompt,
+    stopStream,
+    loadSession,
+    deleteSession,
+    startNewChat,
+    refreshSessions,
+    toggleVoiceLink: handleToggleVoiceLink,
+    quickDictate: handleQuickDictate,
+  } = useDarwinChat();
+
+  // 3D Constellation Local View State
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
-  const [flyToNodeId, setFlyToNodeId] = useState<string | null>(null);
   const [constellationFilter, setConstellationFilter] = useState<string>("all");
   const [searchTerm, setSearchTerm] = useState("");
-  const [activatedNodeIds, setActivatedNodeIds] = useState<string[]>([]);
-  const [activatedEdgeIds, setActivatedEdgeIds] = useState<string[]>([]);
   const [showAbsorbBar, setShowAbsorbBar] = useState(false);
 
   // Instant Cosmic Absorb form
@@ -289,58 +251,8 @@ export const DarwinBrainView: React.FC = () => {
   const [linkTargetId, setLinkTargetId] = useState("");
   const [linkRel, setLinkRel] = useState("amplifies");
 
-  // Unified Chat State (Full Streaming Local GPU + Cloud API + 58 Tools + MCP)
-  const [sessions, setSessions] = useState<AiChatSession[]>([]);
-  const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
-  const [messages, setMessages] = useState<AiChatMessage[]>([]);
-  const messagesRef = useRef(messages);
-  messagesRef.current = messages;
-  const activeSessionIdRef = useRef(activeSessionId);
-  activeSessionIdRef.current = activeSessionId;
-
-  const [input, setInput] = useState("");
-  const [streaming, setStreaming] = useState(false);
-  const [streamText, setStreamText] = useState("");
-  const [streamReasoning, setStreamReasoning] = useState("");
-  const [streamTools, setStreamTools] = useState<AiToolCallTrace[]>([]);
-  const [livePhase, setLivePhase] = useState<LlmEnginePhaseEvent | null>(null);
-  const [pinnedContextTokens, setPinnedContextTokens] = useState<string[]>([]);
-  const [fastMode, setFastMode] = useState(true);
-  const [enableMcp, setEnableMcp] = useState(true);
-  const activeReqIdRef = useRef<string | null>(null);
   const chatScrollRef = useRef<HTMLDivElement>(null);
-  const streamTextBufRef = useRef("");
-  const streamReasoningBufRef = useRef("");
-  const streamFlushRafRef = useRef<number | null>(null);
   const lastAutoScrollAtRef = useRef(0);
-
-  const clearStreamBuffers = useCallback(() => {
-    if (streamFlushRafRef.current !== null) {
-      window.cancelAnimationFrame(streamFlushRafRef.current);
-      streamFlushRafRef.current = null;
-    }
-    streamTextBufRef.current = "";
-    streamReasoningBufRef.current = "";
-    setStreamText("");
-    setStreamReasoning("");
-  }, []);
-
-  const scheduleStreamFlush = useCallback(() => {
-    if (streamFlushRafRef.current !== null) return;
-    streamFlushRafRef.current = window.requestAnimationFrame(() => {
-      streamFlushRafRef.current = null;
-      setStreamText(streamTextBufRef.current);
-      setStreamReasoning(streamReasoningBufRef.current);
-      const now = performance.now();
-      if (now - lastAutoScrollAtRef.current >= 64) {
-        lastAutoScrollAtRef.current = now;
-        chatScrollRef.current?.scrollTo({
-          top: chatScrollRef.current.scrollHeight,
-          behavior: "auto",
-        });
-      }
-    });
-  }, []);
 
   // Clean Popovers & Modals (Zero Main-Screen Clutter)
   const [showHistoryPopover, setShowHistoryPopover] = useState(false);
@@ -348,11 +260,6 @@ export const DarwinBrainView: React.FC = () => {
   const [showContextMenu, setShowContextMenu] = useState(false);
   const [showModelsModal, setShowModelsModal] = useState(false);
   const [bootingLocalGpu, setBootingLocalGpu] = useState(false);
-  const [voiceStatus, setVoiceStatus] = useState<VoiceStatus | null>(null);
-  const [voiceBusy, setVoiceBusy] = useState(false);
-  const voiceVisualRef = useRef<{ state: string; level: number }>({ state: "idle", level: 0 });
-  const voiceStatusRef = useRef<VoiceStatus | null>(null);
-  voiceStatusRef.current = voiceStatus;
 
   useEffect(() => {
     if (!darwinGraph) void refreshDarwin();
@@ -360,21 +267,19 @@ export const DarwinBrainView: React.FC = () => {
 
   useEffect(() => {
     void refreshLocalLlm();
-    void api.listAiSessions().then(setSessions).catch(() => {});
-    void api
-      .voiceGetStatus()
-      .then((st) => {
-        setVoiceStatus(st);
-        voiceVisualRef.current.state = st.state;
-      })
-      .catch(() => {});
-  }, [refreshLocalLlm]);
+    void refreshSessions();
+  }, [refreshLocalLlm, refreshSessions]);
 
+  // Keep conversation scrolled smoothly to bottom on mount, new messages & streaming tokens
   useEffect(() => {
-    if (localLlmStatus?.config) {
-      setFastMode(localLlmStatus.config.fast_mode);
-    }
-  }, [localLlmStatus?.config?.fast_mode]);
+    const now = performance.now();
+    if (now - lastAutoScrollAtRef.current < 64 && streaming) return;
+    lastAutoScrollAtRef.current = now;
+    chatScrollRef.current?.scrollTo({
+      top: chatScrollRef.current.scrollHeight,
+      behavior: streaming ? "auto" : "smooth",
+    });
+  }, [messages.length, streamText, streamTools.length, streaming]);
 
   const nodes = darwinGraph?.nodes ?? [];
   const edges = darwinGraph?.edges ?? [];
@@ -385,11 +290,6 @@ export const DarwinBrainView: React.FC = () => {
     auto_absorb: true,
     auto_evolve: true,
   };
-
-  const nodesRef = useRef(nodes);
-  nodesRef.current = nodes;
-  const edgesRef = useRef(edges);
-  edgesRef.current = edges;
 
   const isLocalReady = localLlmStatus?.state === "ready";
   const isCloudProvider = settings.ai_provider !== "local";
@@ -470,343 +370,11 @@ export const DarwinBrainView: React.FC = () => {
       .filter((x) => x.neighbor !== null);
   }, [edges, nodes, selectedNode]);
 
-  const persistSession = useCallback(async (nextMessages: AiChatMessage[], sessionId: string | null) => {
-    const firstUser = nextMessages.find((m) => m.role === "user");
-    if (!firstUser) return;
-    const title = firstUser.content.replace(/\s+/g, " ").trim().slice(0, 44) || "DARWIN Session";
-    try {
-      const saved = await api.saveAiSession(sessionId, title, nextMessages);
-      setActiveSessionId(saved.id);
-      const all = await api.listAiSessions();
-      setSessions(all);
-    } catch {
-      // ignore non-critical persistence failure
-    }
-  }, []);
-
-  // Live SSE Token Stream (rAF-Batched for Zero-Jank 60fps 3D Constellations!) + Tool Sync
-  useEffect(() => {
-    const unsubs = [
-      api.onEvent<LlmStreamChunkEvent>("pulse://llm-stream-chunk", (ev) => {
-        if (ev.request_id !== activeReqIdRef.current) return;
-        if (ev.delta) streamTextBufRef.current += ev.delta;
-        if (ev.reasoning_delta) streamReasoningBufRef.current += ev.reasoning_delta;
-        scheduleStreamFlush();
-      }),
-      api.onEvent<{ request_id: string }>("pulse://llm-stream-reset", (ev) => {
-        if (ev.request_id !== activeReqIdRef.current) return;
-        clearStreamBuffers();
-      }),
-      api.onEvent<LlmEnginePhaseEvent>("pulse://llm-engine-phase", (ev) => {
-        if (ev.request_id && activeReqIdRef.current && ev.request_id !== activeReqIdRef.current) {
-          return;
-        }
-        setLivePhase(ev.phase === "idle" ? null : ev);
-      }),
-      api.onEvent<{ request_id: string; trace: AiToolCallTrace }>(
-        "pulse://llm-stream-tool",
-        (ev) => {
-          if (ev.request_id !== activeReqIdRef.current) return;
-          setStreamTools((prev) => [...prev, ev.trace]);
-          if (streamFlushRafRef.current !== null) {
-            window.cancelAnimationFrame(streamFlushRafRef.current);
-            streamFlushRafRef.current = null;
-          }
-          streamTextBufRef.current = "";
-          setStreamText("");
-
-          // Live-illuminate 3D stars if DARWIN tools were invoked!
-          const res = ev.trace.result as Record<string, unknown> | null | undefined;
-          if (res && typeof res === "object") {
-            const actNodes = Array.isArray(res.activated_node_ids)
-              ? (res.activated_node_ids as string[])
-              : [];
-            const actEdges = Array.isArray(res.activated_edge_ids)
-              ? (res.activated_edge_ids as string[])
-              : [];
-            if (actNodes.length > 0) {
-              setActivatedNodeIds(actNodes);
-              setActivatedEdgeIds(actEdges);
-              setFlyToNodeId(actNodes[0]);
-            }
-            const createdNode = res.node as { id?: string } | undefined;
-            if (createdNode?.id) {
-              setActivatedNodeIds([createdNode.id]);
-              setFlyToNodeId(createdNode.id);
-            }
-          }
-
-          void refreshProductivity();
-          void refreshStudio();
-          if (ev.trace.tool_name.includes("darwin") || ev.trace.tool_name.includes("trend")) {
-            void refreshDarwin();
-          }
-          chatScrollRef.current?.scrollTo({
-            top: chatScrollRef.current.scrollHeight,
-            behavior: "auto",
-          });
-        }
-      ),
-      api.onEvent<LlmStreamDoneEvent>("pulse://llm-stream-done", (ev) => {
-        if (ev.request_id !== activeReqIdRef.current) return;
-        activeReqIdRef.current = null;
-        setStreaming(false);
-        clearStreamBuffers();
-        setStreamTools([]);
-        setLivePhase(null);
-        const finalList = [...messagesRef.current, ev.message];
-        setMessages(finalList);
-        void persistSession(finalList, activeSessionIdRef.current);
-        void refreshProductivity();
-        void refreshStudio();
-        void refreshDarwin();
-        window.setTimeout(() => {
-          chatScrollRef.current?.scrollTo({
-            top: chatScrollRef.current.scrollHeight,
-            behavior: "smooth",
-          });
-        }, 30);
-      }),
-    ];
-    return () => {
-      if (streamFlushRafRef.current !== null) {
-        window.cancelAnimationFrame(streamFlushRafRef.current);
-        streamFlushRafRef.current = null;
-      }
-      unsubs.forEach((p) => p.then((fn) => fn()).catch(() => {}));
-    };
-  }, [clearStreamBuffers, persistSession, refreshDarwin, refreshProductivity, refreshStudio, scheduleStreamFlush]);
-
-  const handleSendPrompt = useCallback(
-    async (overrideText?: string, sendOpts?: { voiceMode?: boolean }) => {
-      const raw = (overrideText ?? input).trim();
-      if (!raw || streaming) return;
-
-      const isVoiceTurn = Boolean(
-        sendOpts?.voiceMode || voiceStatusRef.current?.mode === "live"
-      );
-
-      const missingPins = pinnedContextTokens.filter(
-        (tok) => !raw.toLowerCase().includes(tok.toLowerCase())
-      );
-      const content =
-        missingPins.length > 0 && !overrideText ? `${missingPins.join(" ")} ${raw}` : raw;
-
-      // Immediately resonate the 3D floating constellation with the user's question!
-      const resonance = resonateConstellationForText(content, nodesRef.current, edgesRef.current);
-      if (resonance.nodeIds.length > 0) {
-        setActivatedNodeIds(resonance.nodeIds);
-        setActivatedEdgeIds(resonance.edgeIds);
-        if (resonance.topNodeId) setFlyToNodeId(resonance.topNodeId);
-      }
-
-      const userMsg: AiChatMessage = {
-        role: "user",
-        content,
-        timestamp: new Date().toISOString(),
-      };
-      const nextHistory = [...messagesRef.current, userMsg];
-      const reqId = `darwin-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-      activeReqIdRef.current = reqId;
-      setMessages(nextHistory);
-      setInput("");
-      setShowContextMenu(false);
-      setStreaming(true);
-      clearStreamBuffers();
-      setStreamTools([]);
-      setLivePhase({
-        request_id: reqId,
-        phase: "assembling_context",
-        detail: "Assembling live Pulse & DARWIN context...",
-        round: 1,
-        max_rounds: 6,
-      });
-
-      window.setTimeout(() => {
-        chatScrollRef.current?.scrollTo({
-          top: chatScrollRef.current.scrollHeight,
-          behavior: "smooth",
-        });
-      }, 20);
-
-      try {
-        // Auto-wake Local GPU model seamlessly if Local GPU is selected and currently in Standby!
-        if (settings.ai_provider === "local" && !isLocalReady) {
-          if (bestLocalStandaloneModel) {
-            setLivePhase({
-              request_id: reqId,
-              phase: "assembling_context",
-              detail: `Booting ${bestLocalStandaloneModel.name}${isDflashInstalled ? " + DFlash" : ""} on GPU...`,
-              round: 1,
-              max_rounds: 6,
-            });
-            await api.startLocalLlmModel(bestLocalStandaloneModel.id);
-            await refreshLocalLlm();
-          } else {
-            throw new Error(
-              "No local GGUF model downloaded yet. Open Models to download Ornith-1.5 9B Turbo (IQ4_XS) or switch to a Cloud API."
-            );
-          }
-        }
-
-        const resolvedMsg = await api.aiChatStream(nextHistory, enableMcp, {
-          fastMode,
-          requestId: reqId,
-          providerOverride: settings.ai_provider,
-          modelOverride: settings.ai_provider === "local" ? undefined : settings.ai_model,
-          voiceMode: isVoiceTurn,
-        });
-        if (activeReqIdRef.current === reqId) {
-          activeReqIdRef.current = null;
-          setStreaming(false);
-          clearStreamBuffers();
-          setStreamTools([]);
-          setLivePhase(null);
-          const finalList = [...messagesRef.current, resolvedMsg];
-          setMessages(finalList);
-          void persistSession(finalList, activeSessionIdRef.current);
-          void refreshProductivity();
-          void refreshStudio();
-          void refreshDarwin();
-        }
-      } catch (err) {
-        if (activeReqIdRef.current === reqId) {
-          activeReqIdRef.current = null;
-          setStreaming(false);
-          clearStreamBuffers();
-          setStreamTools([]);
-          setLivePhase(null);
-          setMessages((prev) => [
-            ...prev,
-            {
-              role: "assistant",
-              content: `Error: ${String(err)}`,
-              timestamp: new Date().toISOString(),
-            },
-          ]);
-        }
-      }
-    },
-    [
-      bestLocalStandaloneModel,
-      clearStreamBuffers,
-      enableMcp,
-      fastMode,
-      input,
-      isDflashInstalled,
-      isLocalReady,
-      persistSession,
-      pinnedContextTokens,
-      refreshDarwin,
-      refreshLocalLlm,
-      refreshProductivity,
-      refreshStudio,
-      settings.ai_model,
-      settings.ai_provider,
-      streaming,
-    ]
-  );
-
-  // Consume prompts dispatched from Ctrl+K, Trends Radar, Browser Scraper, Task Drawer, or Storyboard
-  useEffect(() => {
-    if (!pendingAiPrompt || streaming) return;
-    const text = pendingAiPrompt;
-    clearPendingAiPrompt();
-    void handleSendPrompt(text);
-  }, [pendingAiPrompt, streaming, clearPendingAiPrompt, handleSendPrompt]);
-
-  // DARWIN Live Voice Link Event Listeners (amplitude updates bypass React state via ref for 60fps!)
-  const handleSendPromptRef = useRef(handleSendPrompt);
-  handleSendPromptRef.current = handleSendPrompt;
-
-  useEffect(() => {
-    const unsubs = [
-      api.onEvent<VoiceStatus>("pulse://voice-state", (st) => {
-        setVoiceStatus(st);
-        voiceVisualRef.current.state = st.state;
-        if (st.state === "idle" || st.state === "standby") {
-          voiceVisualRef.current.level = 0;
-        }
-      }),
-      api.onEvent<VoiceAmplitudeEvent>("pulse://voice-amplitude", (ev) => {
-        voiceVisualRef.current = { state: ev.state, level: ev.level };
-      }),
-      api.onEvent<VoiceTranscriptEvent>("pulse://voice-transcript", (ev) => {
-        const spoken = (ev.text ?? "").trim();
-        if (!spoken) return;
-        if (ev.auto_send) {
-          void handleSendPromptRef.current(spoken, { voiceMode: true });
-        } else {
-          setInput((prev) => (prev.trim() ? `${prev.trim()} ${spoken}` : spoken));
-        }
-      }),
-      api.onEvent<{ keyword?: string }>("pulse://voice-wake", () => {
-        voiceVisualRef.current = { state: "listening", level: 0.85 };
-      }),
-    ];
-    return () => {
-      unsubs.forEach((p) => p.then((fn) => fn()).catch(() => {}));
-    };
-  }, []);
-
   const voicePackReady = Boolean(voiceStatus?.pack_installed && voiceStatus?.whisper_installed);
   const voiceIsLive = voiceStatus?.mode === "live";
   const voiceIsStandby = voiceStatus?.mode === "wake_standby";
   const voiceIsDictation = voiceStatus?.mode === "dictation";
   const voiceIsActive = Boolean(voiceStatus && voiceStatus.mode !== "off");
-
-  const handleToggleVoiceLink = useCallback(async () => {
-    if (voiceBusy) return;
-    setVoiceBusy(true);
-    try {
-      const current = voiceStatusRef.current ?? (await api.voiceGetStatus());
-      if (!current.pack_installed || !current.whisper_installed) {
-        pushToast(
-          "Installing DARWIN CPU Voice Pack (~350 MB, 0 MB GPU VRAM)...",
-          "info"
-        );
-        const installed = await api.voiceInstallPack();
-        setVoiceStatus(installed);
-        pushToast("DARWIN Voice Pack ready! Activating Live Voice Link...", "success");
-        const live = await api.voiceSetMode("live");
-        setVoiceStatus(live);
-        return;
-      }
-      const nextMode = current.mode === "live" ? "off" : "live";
-      const updated = await api.voiceSetMode(nextMode);
-      setVoiceStatus(updated);
-      if (nextMode === "live") {
-        pushToast(
-          `Voice Link live (${updated.config.voice_id === "bm_george" ? "George" : updated.config.voice_id} · 0 MB VRAM) — speak anytime or say "${updated.config.wake_phrase}"`,
-          "success"
-        );
-      }
-    } catch (err) {
-      pushToast(`Voice Link error: ${String(err)}`, "error");
-    } finally {
-      setVoiceBusy(false);
-    }
-  }, [pushToast, voiceBusy]);
-
-  const handleQuickDictate = useCallback(async () => {
-    if (voiceBusy) return;
-    setVoiceBusy(true);
-    try {
-      const current = voiceStatusRef.current ?? (await api.voiceGetStatus());
-      if (!current.pack_installed || !current.whisper_installed) {
-        pushToast("Installing DARWIN CPU Voice Pack (~350 MB, 0 MB GPU VRAM)...", "info");
-        const installed = await api.voiceInstallPack();
-        setVoiceStatus(installed);
-      }
-      const nextMode = current.mode === "dictation" ? "off" : "dictation";
-      const updated = await api.voiceSetMode(nextMode);
-      setVoiceStatus(updated);
-    } catch (err) {
-      pushToast(`Dictation error: ${String(err)}`, "error");
-    } finally {
-      setVoiceBusy(false);
-    }
-  }, [pushToast, voiceBusy]);
 
   const switchToLocalGpuAndBoot = useCallback(async () => {
     setBootingLocalGpu(true);
@@ -1055,6 +623,7 @@ export const DarwinBrainView: React.FC = () => {
           activatedEdgeIds={activatedEdgeIds}
           flyToNodeId={flyToNodeId}
           inferenceActive={streaming}
+          hideBottomLegend={voiceIsActive || Boolean(voiceStatus?.downloading)}
           voiceVisualRef={voiceVisualRef}
           onSelectNode={handleSelectNode}
           onPinNodePosition={handlePinNodePosition}
@@ -1069,7 +638,7 @@ export const DarwinBrainView: React.FC = () => {
               animate={{ opacity: 1, y: 0, scale: 1 }}
               exit={{ opacity: 0, y: 12, scale: 0.96 }}
               transition={springs.snappy}
-              className="absolute bottom-14 left-1/2 -translate-x-1/2 z-20 flex items-center gap-2.5 px-3.5 py-2 rounded-2xl border backdrop-blur-2xl shadow-2xl"
+              className="absolute bottom-16 left-1/2 -translate-x-1/2 z-20 max-w-[calc(100%-24px)] flex items-center gap-2.5 px-3.5 py-2 rounded-2xl border backdrop-blur-2xl shadow-2xl"
               style={{
                 backgroundColor: "rgba(4, 15, 25, 0.9)",
                 borderColor:
@@ -1232,87 +801,90 @@ export const DarwinBrainView: React.FC = () => {
           )}
         </AnimatePresence>
 
-        {/* TOP-LEFT MINIMAL SEARCH & SECTOR PILL */}
-        <div
-          className="absolute top-3 left-3 z-10 flex items-center gap-1.5 p-1 rounded-2xl border backdrop-blur-xl shadow-lg"
-          style={{
-            backgroundColor: "rgba(5, 9, 20, 0.8)",
-            borderColor: "rgba(148, 163, 184, 0.18)",
-          }}
-        >
-          <div className="flex items-center gap-1.5 px-2 h-7">
-            <Search className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
-            <input
-              value={searchTerm}
-              onChange={(e) => setSearchTerm(e.target.value)}
-              placeholder="Find star..."
-              className="w-32 sm:w-40 bg-transparent text-[11.5px] text-slate-100 outline-none placeholder:text-slate-500"
-            />
-            {searchTerm && (
-              <button
-                type="button"
-                onClick={() => setSearchTerm("")}
-                className="text-slate-400 hover:text-white cursor-pointer"
-              >
-                <X className="w-3 h-3" />
-              </button>
+        {/* UNIFIED NON-OVERLAPPING TOP GALAXY CONTROL BAR */}
+        <div className="absolute top-3 left-3 right-3 z-10 flex items-center justify-between gap-2 flex-wrap pointer-events-none">
+          {/* Left: Search & Sector Filter */}
+          <div
+            className="pointer-events-auto flex items-center gap-1.5 p-1 rounded-2xl border backdrop-blur-xl shadow-lg max-w-full"
+            style={{
+              backgroundColor: "rgba(5, 9, 20, 0.84)",
+              borderColor: "rgba(148, 163, 184, 0.18)",
+            }}
+          >
+            <div className="flex items-center gap-1.5 px-2 h-7">
+              <Search className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+              <input
+                value={searchTerm}
+                onChange={(e) => setSearchTerm(e.target.value)}
+                placeholder="Find star..."
+                className="w-24 xl:w-36 bg-transparent text-[11.5px] text-slate-100 outline-none placeholder:text-slate-500"
+              />
+              {searchTerm && (
+                <button
+                  type="button"
+                  onClick={() => setSearchTerm("")}
+                  className="text-slate-400 hover:text-white cursor-pointer"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              )}
+            </div>
+            {constellations.length > 0 && (
+              <>
+                <span className="h-4 w-[1px] bg-cyan-400/20 shrink-0" />
+                <HoloSelect
+                  value={constellationFilter}
+                  options={constellationSelectOptions}
+                  onChange={setConstellationFilter}
+                  size="sm"
+                  menuMinWidth={240}
+                  className="max-w-[155px] xl:max-w-[185px]"
+                  title="Filter by 3D Constellation Sector"
+                  ariaLabel="Filter by 3D Constellation Sector"
+                />
+              </>
             )}
           </div>
-          {constellations.length > 0 && (
-            <>
-              <span className="h-4 w-[1px] bg-cyan-400/20" />
-              <HoloSelect
-                value={constellationFilter}
-                options={constellationSelectOptions}
-                onChange={setConstellationFilter}
-                size="sm"
-                menuMinWidth={240}
-                className="max-w-[190px]"
-                title="Filter by 3D Constellation Sector"
-                ariaLabel="Filter by 3D Constellation Sector"
-              />
-            </>
-          )}
-        </div>
 
-        {/* TOP-RIGHT MINIMAL GALAXY ACTIONS */}
-        <div
-          className="absolute top-3 right-3 z-10 flex items-center gap-1 p-1 rounded-2xl border backdrop-blur-xl shadow-lg"
-          style={{
-            backgroundColor: "rgba(5, 9, 20, 0.8)",
-            borderColor: "rgba(52, 211, 153, 0.22)",
-          }}
-        >
-          <button
-            type="button"
-            onClick={() => setShowAbsorbBar((v) => !v)}
-            className="h-7 px-2.5 rounded-xl text-[11px] font-semibold flex items-center gap-1 cursor-pointer hover:bg-white/10 text-cyan-300 transition-colors"
-            style={{ backgroundColor: showAbsorbBar ? "rgba(34,211,238,0.16)" : "transparent" }}
-            title="Ignite a new thought or Markdown star directly in 3D space"
+          {/* Right: Galaxy Actions */}
+          <div
+            className="pointer-events-auto flex items-center gap-1 p-1 rounded-2xl border backdrop-blur-xl shadow-lg shrink-0"
+            style={{
+              backgroundColor: "rgba(5, 9, 20, 0.84)",
+              borderColor: "rgba(52, 211, 153, 0.22)",
+            }}
           >
-            <Plus className="w-3.5 h-3.5" />
-            Star
-          </button>
-          <button
-            type="button"
-            disabled={syncingEco}
-            onClick={() => void handleAbsorbEcosystem()}
-            className="h-7 px-2.5 rounded-xl text-[11px] font-medium flex items-center gap-1 cursor-pointer hover:bg-white/10 text-slate-200 disabled:opacity-45 transition-colors"
-            title="Absorb all Notes, Trends, Goals, Tasks, Storyboards & Captions from Pulse"
-          >
-            <RefreshCw className={`w-3 h-3 ${syncingEco ? "animate-spin text-cyan-400" : ""}`} />
-            Sync
-          </button>
-          <button
-            type="button"
-            disabled={evolving}
-            onClick={() => void handleEvolve(true)}
-            className="holo-cta h-7 px-3 rounded-xl text-[11px] font-bold flex items-center gap-1 cursor-pointer disabled:opacity-55"
-            title="Run DARWIN Evolution: wire 3D synapses, prune noise & synthesize new Superstars"
-          >
-            <Sparkles className={`w-3 h-3 ${evolving ? "animate-spin" : ""}`} />
-            {evolving ? "Evolving..." : "Evolve"}
-          </button>
+            <button
+              type="button"
+              onClick={() => setShowAbsorbBar((v) => !v)}
+              className="h-7 px-2.5 rounded-xl text-[11px] font-semibold flex items-center gap-1 cursor-pointer hover:bg-white/10 text-cyan-300 transition-colors"
+              style={{ backgroundColor: showAbsorbBar ? "rgba(34,211,238,0.16)" : "transparent" }}
+              title="Ignite a new thought or Markdown star directly in 3D space"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              Star
+            </button>
+            <button
+              type="button"
+              disabled={syncingEco}
+              onClick={() => void handleAbsorbEcosystem()}
+              className="h-7 px-2.5 rounded-xl text-[11px] font-medium flex items-center gap-1 cursor-pointer hover:bg-white/10 text-slate-200 disabled:opacity-45 transition-colors"
+              title="Absorb all Notes, Trends, Goals, Tasks, Storyboards & Captions from Pulse"
+            >
+              <RefreshCw className={`w-3 h-3 ${syncingEco ? "animate-spin text-cyan-400" : ""}`} />
+              Sync
+            </button>
+            <button
+              type="button"
+              disabled={evolving}
+              onClick={() => void handleEvolve(true)}
+              className="holo-cta h-7 px-3 rounded-xl text-[11px] font-bold flex items-center gap-1 cursor-pointer disabled:opacity-55"
+              title="Run DARWIN Evolution: wire 3D synapses, prune noise & synthesize new Superstars"
+            >
+              <Sparkles className={`w-3 h-3 ${evolving ? "animate-spin" : ""}`} />
+              {evolving ? "Evolving..." : "Evolve"}
+            </button>
+          </div>
         </div>
 
         {/* FLOATING INSTANT ABSORB STAR CARD */}
@@ -1324,7 +896,7 @@ export const DarwinBrainView: React.FC = () => {
               exit={{ opacity: 0, y: -8, scale: 0.98 }}
               transition={springs.snappy}
               onSubmit={(e) => void handleAbsorbThought(e)}
-              className="absolute top-14 left-1/2 -translate-x-1/2 z-20 w-[min(440px,92%)] p-3.5 rounded-2xl border backdrop-blur-xl shadow-2xl space-y-2.5"
+              className="absolute top-16 left-1/2 -translate-x-1/2 z-20 w-[min(440px,92%)] p-3.5 rounded-2xl border backdrop-blur-xl shadow-2xl space-y-2.5"
               style={{
                 backgroundColor: "rgba(6, 11, 24, 0.95)",
                 borderColor: "rgba(34, 211, 238, 0.42)",
@@ -1405,7 +977,7 @@ export const DarwinBrainView: React.FC = () => {
               animate={{ opacity: 1, x: 0 }}
               exit={{ opacity: 0, x: -24 }}
               transition={springs.panel}
-              className="absolute top-14 left-3 bottom-3 z-20 w-[min(350px,calc(100%-24px))] rounded-2xl border backdrop-blur-xl shadow-2xl flex flex-col overflow-hidden"
+              className="absolute top-16 left-3 bottom-3 z-20 w-[min(350px,calc(100%-24px))] rounded-2xl border backdrop-blur-xl shadow-2xl flex flex-col overflow-hidden"
               style={{
                 backgroundColor: "rgba(7, 11, 23, 0.94)",
                 borderColor: "rgba(52, 211, 153, 0.28)",
@@ -1686,140 +1258,170 @@ export const DarwinBrainView: React.FC = () => {
           backgroundColor: "rgba(4, 13, 21, 0.96)",
         }}
       >
-        {/* Clean Single-Row Chat Control Bar */}
+        {/* Spacious Non-Overlapping Two-Tier Chat Header */}
         <div
-          className="h-[44px] px-3 border-b flex items-center justify-between gap-2 shrink-0"
+          className="border-b shrink-0"
           style={{ borderColor: "rgba(148, 163, 184, 0.14)" }}
         >
-          {/* Engine / Model Switcher */}
-          <div className="flex items-center gap-1.5 min-w-0 flex-1">
-            <HoloSelect
-              value={settings.ai_provider}
-              options={providerSelectOptions}
-              onChange={(val) =>
-                void handleProviderChange(val as typeof settings.ai_provider)
-              }
-              size="sm"
-              menuMinWidth={240}
-              accentBorder={isCloudProvider || isLocalReady}
-              className="max-w-[196px] rounded-lg"
-              title="Choose DARWIN's active brain: Local GPU GGUF or Cloud Frontier API"
-              ariaLabel="Choose DARWIN AI Engine"
-            />
+          {/* Tier 1: Active Engine Selector + Crisp Utility Icons (Zero Collision at Any Width!) */}
+          <div className="h-[42px] px-3 flex items-center justify-between gap-2">
+            <div className="flex-1 min-w-0">
+              <HoloSelect
+                value={settings.ai_provider}
+                options={providerSelectOptions}
+                onChange={(val) =>
+                  void handleProviderChange(val as typeof settings.ai_provider)
+                }
+                size="sm"
+                menuMinWidth={240}
+                accentBorder={isCloudProvider || isLocalReady}
+                className="w-full max-w-[260px] rounded-lg"
+                title="Choose DARWIN's active brain: Local GPU GGUF or Cloud Frontier API"
+                ariaLabel="Choose DARWIN AI Engine"
+              />
+            </div>
 
-            <button
-              type="button"
-              onClick={() => setShowModelsModal(true)}
-              className="h-7 px-2 rounded-lg border text-[10.5px] font-medium flex items-center gap-1 cursor-pointer hover:bg-white/10 text-cyan-300 shrink-0 transition-colors"
-              style={{
-                backgroundColor: !isLocalReady && !isCloudProvider ? "rgba(34,211,238,0.12)" : "transparent",
-                borderColor:
-                  !isLocalReady && !isCloudProvider
-                    ? "rgba(34,211,238,0.45)"
-                    : "rgba(148,163,184,0.2)",
-              }}
-              title="Download, load, or unload local GGUF models & GPU inference engines"
-            >
-              <Download className="w-3 h-3" />
-              <span>Models</span>
-              <span className="font-mono text-[9.5px] opacity-70">{downloadedModelsCount}</span>
-            </button>
-
-            <button
-              type="button"
-              disabled={voiceBusy || Boolean(voiceStatus?.downloading)}
-              onClick={() => void handleToggleVoiceLink()}
-              className="h-7 px-2 rounded-lg border text-[10.5px] font-medium flex items-center gap-1 cursor-pointer hover:bg-white/10 shrink-0 transition-all disabled:opacity-60"
-              style={{
-                color: voiceIsLive
-                  ? "#34D399"
-                  : voiceIsStandby
-                    ? "#67E8F9"
-                    : "#94A3B8",
-                backgroundColor: voiceIsLive
-                  ? "rgba(16,185,129,0.16)"
-                  : voiceIsStandby
-                    ? "rgba(34,211,238,0.12)"
-                    : "transparent",
-                borderColor: voiceIsLive
-                  ? "rgba(52,211,153,0.55)"
-                  : voiceIsStandby
-                    ? "rgba(34,211,238,0.4)"
-                    : "rgba(148,163,184,0.2)",
-              }}
-              title={
-                !voicePackReady
-                  ? "Install 100% CPU DARWIN Voice Pack (~350 MB, 0 MB GPU VRAM)"
-                  : voiceIsLive
-                    ? "DARWIN Live Voice Link active (click to stop · Ctrl+Shift+V)"
-                    : `Start DARWIN Live Voice Link (0 MB GPU VRAM · Ctrl+Shift+V · "${voiceStatus?.config.wake_phrase ?? "Hey Darwin"}")`
-              }
-            >
-              {voiceIsLive ? (
-                <Radio className="w-3 h-3 animate-pulse" />
-              ) : (
-                <Volume2 className="w-3 h-3" />
-              )}
-              <span>
-                {voiceStatus?.downloading
-                  ? `${Math.round(voiceStatus.download_percent)}%`
-                  : voiceIsLive
-                    ? "Live"
-                    : voiceIsStandby
-                      ? "Standby"
-                      : "Voice"}
-              </span>
-            </button>
+            <div className="flex items-center gap-1 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowHistoryPopover((v) => !v);
+                  setShowEvolutionPopover(false);
+                }}
+                className="h-7 w-7 rounded-lg flex items-center justify-center hover:bg-white/10 cursor-pointer transition-colors"
+                style={{
+                  color: showHistoryPopover ? "#34D399" : "#94A3B8",
+                  backgroundColor: showHistoryPopover ? "rgba(16,185,129,0.14)" : "transparent",
+                }}
+                title={`Chat History (${sessions.length})`}
+              >
+                <History className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  startNewChat();
+                  setShowHistoryPopover(false);
+                }}
+                className="h-7 w-7 rounded-lg flex items-center justify-center hover:bg-white/10 text-slate-400 hover:text-white cursor-pointer transition-colors"
+                title="New Chat"
+              >
+                <Plus className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowEvolutionPopover((v) => !v);
+                  setShowHistoryPopover(false);
+                }}
+                className="h-7 w-7 rounded-lg flex items-center justify-center hover:bg-white/10 cursor-pointer transition-colors"
+                style={{
+                  color: showEvolutionPopover ? "#34D399" : "#94A3B8",
+                  backgroundColor: showEvolutionPopover ? "rgba(16,185,129,0.14)" : "transparent",
+                }}
+                title={`Evolution DNA Log (${evolutionLog.length} generations)`}
+              >
+                <Dna className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setSettingsOpen(true)}
+                className="h-7 w-7 rounded-lg flex items-center justify-center hover:bg-white/10 text-slate-400 hover:text-white cursor-pointer transition-colors"
+                title="Configure API Keys, Voice & Hardware Engine"
+              >
+                <Settings className="w-3.5 h-3.5" />
+              </button>
+            </div>
           </div>
 
-          {/* Minimalist Utility Icons */}
-          <div className="flex items-center gap-0.5 shrink-0">
-            <button
-              type="button"
-              onClick={() => {
-                setShowHistoryPopover((v) => !v);
-                setShowEvolutionPopover(false);
-              }}
-              className="p-1.5 rounded-lg hover:bg-white/10 cursor-pointer transition-colors"
-              style={{ color: showHistoryPopover ? "#34D399" : "#94A3B8" }}
-              title={`Chat History (${sessions.length})`}
-            >
-              <History className="w-3.5 h-3.5" />
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setActiveSessionId(null);
-                setMessages([]);
-                setActivatedNodeIds([]);
-                setActivatedEdgeIds([]);
-                setShowHistoryPopover(false);
-              }}
-              className="p-1.5 rounded-lg hover:bg-white/10 text-slate-400 hover:text-white cursor-pointer transition-colors"
-              title="New Chat"
-            >
-              <Plus className="w-3.5 h-3.5" />
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setShowEvolutionPopover((v) => !v);
-                setShowHistoryPopover(false);
-              }}
-              className="p-1.5 rounded-lg hover:bg-white/10 cursor-pointer transition-colors"
-              style={{ color: showEvolutionPopover ? "#34D399" : "#94A3B8" }}
-              title={`Evolution DNA Log (${evolutionLog.length} generations)`}
-            >
-              <Dna className="w-3.5 h-3.5" />
-            </button>
-            <button
-              type="button"
-              onClick={() => setSettingsOpen(true)}
-              className="p-1.5 rounded-lg hover:bg-white/10 text-slate-400 hover:text-white cursor-pointer transition-colors"
-              title="Configure API Keys & Hardware Engine"
-            >
-              <Settings className="w-3.5 h-3.5" />
-            </button>
+          {/* Tier 2: Models Hub + Live Voice Link + Persistent Session Status */}
+          <div
+            className="h-[34px] px-3 flex items-center justify-between gap-2 border-t"
+            style={{
+              backgroundColor: "rgba(3, 10, 18, 0.72)",
+              borderColor: "rgba(148, 163, 184, 0.08)",
+            }}
+          >
+            <div className="flex items-center gap-1.5 min-w-0">
+              <button
+                type="button"
+                onClick={() => setShowModelsModal(true)}
+                className="h-6 px-2 rounded-lg border text-[10.5px] font-medium flex items-center gap-1 cursor-pointer hover:bg-white/10 text-cyan-300 shrink-0 transition-colors"
+                style={{
+                  backgroundColor: !isLocalReady && !isCloudProvider ? "rgba(34,211,238,0.12)" : "transparent",
+                  borderColor:
+                    !isLocalReady && !isCloudProvider
+                      ? "rgba(34,211,238,0.45)"
+                      : "rgba(148,163,184,0.2)",
+                }}
+                title="Download, load, or unload local GGUF models & GPU inference engines"
+              >
+                <Download className="w-3 h-3" />
+                <span>Models</span>
+                <span className="font-mono text-[9.5px] opacity-75">{downloadedModelsCount}</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={voiceBusy || Boolean(voiceStatus?.downloading)}
+                onClick={() => void handleToggleVoiceLink()}
+                className="h-6 px-2 rounded-lg border text-[10.5px] font-medium flex items-center gap-1 cursor-pointer hover:bg-white/10 shrink-0 transition-all disabled:opacity-60"
+                style={{
+                  color: voiceIsLive
+                    ? "#34D399"
+                    : voiceIsStandby
+                      ? "#67E8F9"
+                      : "#94A3B8",
+                  backgroundColor: voiceIsLive
+                    ? "rgba(16,185,129,0.16)"
+                    : voiceIsStandby
+                      ? "rgba(34,211,238,0.12)"
+                      : "transparent",
+                  borderColor: voiceIsLive
+                    ? "rgba(52,211,153,0.55)"
+                    : voiceIsStandby
+                      ? "rgba(34,211,238,0.4)"
+                      : "rgba(148,163,184,0.2)",
+                }}
+                title={
+                  !voicePackReady
+                    ? "Install 100% CPU DARWIN Voice Pack (~350 MB, 0 MB GPU VRAM)"
+                    : voiceIsLive
+                      ? "DARWIN Live Voice Link active (click to stop · Ctrl+Shift+V)"
+                      : `Start DARWIN Live Voice Link (0 MB GPU VRAM · Ctrl+Shift+V · "${voiceStatus?.config.wake_phrase ?? "Hey Darwin"}")`
+                }
+              >
+                {voiceIsLive ? (
+                  <Radio className="w-3 h-3 animate-pulse" />
+                ) : (
+                  <Volume2 className="w-3 h-3" />
+                )}
+                <span>
+                  {voiceStatus?.downloading
+                    ? `${Math.round(voiceStatus.download_percent)}%`
+                    : voiceIsLive
+                      ? "Voice Live"
+                      : voiceIsStandby
+                        ? "Standby"
+                        : "Voice"}
+                </span>
+              </button>
+            </div>
+
+            <div className="flex items-center gap-1.5 text-[10px] font-mono text-slate-400 truncate">
+              <span
+                className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                  streaming ? "bg-cyan-400 animate-pulse" : messages.length > 0 ? "bg-emerald-400/80" : "bg-slate-600"
+                }`}
+              />
+              <span className="truncate">
+                {streaming
+                  ? "Streaming..."
+                  : messages.length > 0
+                    ? `${messages.length} msg${messages.length === 1 ? "" : "s"} · synced`
+                    : "Ready"}
+              </span>
+            </div>
           </div>
         </div>
 
@@ -1867,7 +1469,7 @@ export const DarwinBrainView: React.FC = () => {
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0, y: -6 }}
               transition={springs.snappy}
-              className="absolute left-3 right-3 top-[78px] z-30 max-h-[300px] rounded-2xl border backdrop-blur-xl shadow-2xl flex flex-col overflow-hidden"
+              className="absolute left-3 right-3 top-[112px] z-30 max-h-[300px] rounded-2xl border backdrop-blur-xl shadow-2xl flex flex-col overflow-hidden"
               style={{
                 backgroundColor: "rgba(8, 12, 24, 0.97)",
                 borderColor: "rgba(52, 211, 153, 0.24)",
@@ -1896,8 +1498,7 @@ export const DarwinBrainView: React.FC = () => {
                     <div
                       key={s.id}
                       onClick={() => {
-                        setActiveSessionId(s.id);
-                        setMessages(s.messages);
+                        loadSession(s);
                         setShowHistoryPopover(false);
                       }}
                       className="group flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl border text-[11.5px] cursor-pointer transition-colors hover:bg-white/5"
@@ -1915,12 +1516,7 @@ export const DarwinBrainView: React.FC = () => {
                         type="button"
                         onClick={async (e) => {
                           e.stopPropagation();
-                          await api.deleteAiSession(s.id);
-                          setSessions((prev) => prev.filter((x) => x.id !== s.id));
-                          if (activeSessionId === s.id) {
-                            setActiveSessionId(null);
-                            setMessages([]);
-                          }
+                          await deleteSession(s.id);
                         }}
                         className="opacity-0 group-hover:opacity-80 hover:text-rose-400 p-0.5 cursor-pointer shrink-0"
                       >
@@ -1942,7 +1538,7 @@ export const DarwinBrainView: React.FC = () => {
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0, y: -6 }}
               transition={springs.snappy}
-              className="absolute left-3 right-3 top-[78px] z-30 max-h-[340px] rounded-2xl border backdrop-blur-xl shadow-2xl flex flex-col overflow-hidden"
+              className="absolute left-3 right-3 top-[112px] z-30 max-h-[340px] rounded-2xl border backdrop-blur-xl shadow-2xl flex flex-col overflow-hidden"
               style={{
                 backgroundColor: "rgba(8, 12, 24, 0.97)",
                 borderColor: "rgba(52, 211, 153, 0.24)",
@@ -2514,7 +2110,7 @@ export const DarwinBrainView: React.FC = () => {
                 {streaming ? (
                   <button
                     type="button"
-                    onClick={() => void api.stopAiStream()}
+                    onClick={() => void stopStream()}
                     className="h-7 px-3 rounded-xl bg-rose-500 text-white text-[11px] font-semibold flex items-center gap-1 cursor-pointer hover:brightness-110"
                   >
                     <Square className="w-3 h-3" />

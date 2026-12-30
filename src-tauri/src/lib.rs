@@ -338,6 +338,8 @@ pub fn run() {
             commands::list_storyboards,
             commands::create_storyboard,
             commands::delete_storyboard,
+            commands::delete_all_storyboards,
+            commands::clear_storyboard_cards,
             commands::list_storyboard_cards,
             commands::get_storyboard_card,
             commands::create_storyboard_card,

@@ -232,6 +232,9 @@ export const api = {
       aspectRatio: aspectRatio ?? "9:16",
     }),
   deleteStoryboard: (id: string) => invoke<void>("delete_storyboard", { id }),
+  deleteAllStoryboards: () => invoke<number>("delete_all_storyboards"),
+  clearStoryboardCards: (boardId: string) =>
+    invoke<number>("clear_storyboard_cards", { boardId }),
   listStoryboardCards: (boardId: string) =>
     invoke<StoryboardCard[]>("list_storyboard_cards", { boardId }),
   getStoryboardCard: (id: string) => invoke<StoryboardCard | null>("get_storyboard_card", { id }),

@@ -1,13 +1,19 @@
 import React, { useMemo, useState } from "react";
+import { AnimatePresence, motion } from "motion/react";
 import {
   Activity,
+  ArrowUpRight,
   Bot,
   Brain,
   Check,
+  ChevronRight,
+  Clapperboard,
   Clock,
+  Copy,
   ExternalLink,
   FilePenLine,
   Flame,
+  Gauge,
   Globe,
   Layers,
   ListTodo,
@@ -17,15 +23,18 @@ import {
   RefreshCw,
   Search,
   Sparkles,
+  Target,
   Trash2,
   TrendingUp,
   Workflow,
   X,
   Zap,
 } from "lucide-react";
+import { backdropVariants, springs } from "../../lib/motion";
 import { api } from "../../lib/tauri";
 import { usePulse } from "../../store/PulseContext";
-import type { TrendCluster, TrendSettings, TrendSource } from "../../types";
+import type { TrendCluster, TrendSettings, TrendSignal, TrendSource } from "../../types";
+import { HoloSelect, type HoloSelectOption } from "../common/HoloSelect";
 
 const CATEGORIES = [
   { id: "all", label: "All Trends" },
@@ -100,6 +109,7 @@ export const TrendsDashboardView: React.FC = () => {
     openBrowserUrl,
     setSection,
     handoffToCaptionDraft,
+    handoffToStoryboard,
     handoffToTask,
     launchAiPrompt,
     publishFlowThread,
@@ -108,8 +118,10 @@ export const TrendsDashboardView: React.FC = () => {
 
   const [activeTab, setActiveTab] = useState<"clusters" | "signals" | "collectors">("clusters");
   const [categoryFilter, setCategoryFilter] = useState("all");
+  const [stageFilter, setStageFilter] = useState("all");
   const [searchQuery, setSearchQuery] = useState("");
-  const [sortBy, setSortBy] = useState<"momentum" | "convergence" | "opportunity">("momentum");
+  const [sortBy, setSortBy] = useState<"momentum" | "velocity" | "convergence" | "opportunity" | "signals">("momentum");
+  const [selectedClusterId, setSelectedClusterId] = useState<string | null>(null);
   const [synthesizingId, setSynthesizingId] = useState<string | null>(null);
   const [synthesizingAll, setSynthesizingAll] = useState(false);
   const [newNiche, setNewNiche] = useState("");
@@ -231,21 +243,107 @@ export const TrendsDashboardView: React.FC = () => {
     return [...clusters]
       .filter((c) => {
         if (categoryFilter !== "all" && c.category !== categoryFilter) return false;
+        if (stageFilter !== "all" && c.stage !== stageFilter) return false;
         if (!q) return true;
         return (
           c.topic.toLowerCase().includes(q) ||
           c.top_signal_title.toLowerCase().includes(q) ||
           c.ai_summary.toLowerCase().includes(q) ||
+          c.why_trending.toLowerCase().includes(q) ||
           c.keywords.some((k) => k.toLowerCase().includes(q)) ||
           c.sources.some((s) => s.toLowerCase().includes(q))
         );
       })
       .sort((a, b) => {
+        if (sortBy === "velocity") return b.velocity_delta_pct - a.velocity_delta_pct || b.momentum_score - a.momentum_score;
         if (sortBy === "convergence") return b.convergence_count - a.convergence_count || b.momentum_score - a.momentum_score;
         if (sortBy === "opportunity") return b.opportunity_score - a.opportunity_score || b.momentum_score - a.momentum_score;
+        if (sortBy === "signals") return b.signal_count - a.signal_count || b.momentum_score - a.momentum_score;
         return b.momentum_score - a.momentum_score;
       });
-  }, [categoryFilter, clusters, searchQuery, sortBy]);
+  }, [categoryFilter, clusters, searchQuery, sortBy, stageFilter]);
+
+  const selectedCluster = useMemo(
+    () => (selectedClusterId ? clusters.find((c) => c.id === selectedClusterId) ?? null : null),
+    [clusters, selectedClusterId]
+  );
+
+  // Match all underlying cross-source live signals belonging to a cluster for the Deep Intelligence Dossier
+  const matchClusterSignals = (cluster: TrendCluster): TrendSignal[] => {
+    const topicLc = cluster.topic.toLowerCase();
+    const kws = new Set(cluster.keywords.map((k) => k.toLowerCase()));
+    const urls = new Set(cluster.sample_urls);
+    return signals
+      .filter((s) => {
+        if (s.cluster_id === cluster.id) return true;
+        if (urls.has(s.url) || s.url === cluster.top_signal_url) return true;
+        if (s.title.toLowerCase().includes(topicLc)) return true;
+        let overlap = 0;
+        for (const sk of s.keywords) {
+          if (kws.has(sk.toLowerCase())) overlap += 1;
+        }
+        return overlap >= 2;
+      })
+      .sort((a, b) => b.velocity_score - a.velocity_score || b.engagement_score - a.engagement_score);
+  };
+
+  const selectedClusterSignals = useMemo(
+    () => (selectedCluster ? matchClusterSignals(selectedCluster) : []),
+    [selectedCluster, signals]
+  );
+
+  const selectedSourceBreakdown = useMemo(() => {
+    const map = new Map<string, { count: number; avgVel: number; topEng: number }>();
+    for (const s of selectedClusterSignals) {
+      const cur = map.get(s.source_name) ?? { count: 0, avgVel: 0, topEng: 0 };
+      cur.count += 1;
+      cur.avgVel += s.velocity_score;
+      cur.topEng = Math.max(cur.topEng, s.engagement_score);
+      map.set(s.source_name, cur);
+    }
+    return Array.from(map.entries())
+      .map(([name, v]) => ({
+        name,
+        count: v.count,
+        avgVel: Math.round(v.avgVel / Math.max(1, v.count)),
+        topEng: Math.round(v.topEng),
+      }))
+      .sort((a, b) => b.count - a.count || b.avgVel - a.avgVel);
+  }, [selectedClusterSignals]);
+
+  const engineOptions: HoloSelectOption[] = useMemo(
+    () =>
+      AI_ENGINES.map((e) => ({
+        value: e.id,
+        label: e.label,
+        dotColor: e.id === "auto" || e.id === "local" ? "#34D399" : "#22D3EE",
+      })),
+    []
+  );
+
+  const cadenceOptions: HoloSelectOption[] = useMemo(
+    () => [
+      { value: "0", label: "Auto-Sync: Off", dotColor: "#64748B" },
+      { value: "30", label: "Auto: Every 30m", dotColor: "#34D399" },
+      { value: "60", label: "Auto: Every 1h", dotColor: "#22D3EE" },
+      { value: "180", label: "Auto: Every 3h", dotColor: "#22D3EE" },
+      { value: "360", label: "Auto: Every 6h", dotColor: "#818CF8" },
+      { value: "720", label: "Auto: Every 12h", dotColor: "#818CF8" },
+      { value: "1440", label: "Auto: Daily", dotColor: "#A78BFA" },
+    ],
+    []
+  );
+
+  const sortOptions: HoloSelectOption[] = useMemo(
+    () => [
+      { value: "momentum", label: "Sort: Breakout Momentum", dotColor: "#FB7185" },
+      { value: "velocity", label: "Sort: Velocity Surge (+Δ%)", dotColor: "#34D399" },
+      { value: "convergence", label: "Sort: Cross-Source Convergence", dotColor: "#22D3EE" },
+      { value: "opportunity", label: "Sort: AI Opportunity Score", dotColor: "#FBBF24" },
+      { value: "signals", label: "Sort: Most Signals", dotColor: "#A78BFA" },
+    ],
+    []
+  );
 
   const filteredSignals = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -316,42 +414,34 @@ export const TrendsDashboardView: React.FC = () => {
 
         <div className="flex items-center gap-2 flex-wrap">
           {/* AI Engine Picker */}
-          <select
+          <HoloSelect
             value={settings.ai_engine}
-            onChange={(e) => void handleUpdateSettings({ ai_engine: e.target.value })}
-            className="h-8 px-2.5 rounded-xl border text-[11px] font-medium outline-none cursor-pointer"
-            style={{ backgroundColor: "var(--bg-canvas)", borderColor: "var(--border-subtle)", color: "var(--text-primary)" }}
+            options={engineOptions}
+            onChange={(val) => void handleUpdateSettings({ ai_engine: val })}
+            size="sm"
+            menuMinWidth={210}
+            className="rounded-xl"
             title="Select Local GPU or Cloud AI API for Trend Synthesis"
-          >
-            {AI_ENGINES.map((eng) => (
-              <option key={eng.id} value={eng.id}>
-                {eng.label}
-              </option>
-            ))}
-          </select>
+            ariaLabel="Trend AI Synthesis Engine"
+          />
 
           {/* Auto-Sync Cadence */}
-          <select
-            value={settings.auto_sync_enabled ? settings.sync_interval_mins : 0}
-            onChange={(e) => {
-              const mins = Number(e.target.value);
+          <HoloSelect
+            value={String(settings.auto_sync_enabled ? settings.sync_interval_mins : 0)}
+            options={cadenceOptions}
+            onChange={(val) => {
+              const mins = Number(val);
               void handleUpdateSettings({
                 auto_sync_enabled: mins > 0,
                 sync_interval_mins: mins > 0 ? mins : settings.sync_interval_mins,
               });
             }}
-            className="h-8 px-2.5 rounded-xl border text-[11px] font-medium outline-none cursor-pointer"
-            style={{ backgroundColor: "var(--bg-canvas)", borderColor: "var(--border-subtle)", color: "var(--text-primary)" }}
+            size="sm"
+            menuMinWidth={170}
+            className="rounded-xl"
             title="Background Tokio Auto-Sweep schedule"
-          >
-            <option value={0}>Auto-Sync: Off</option>
-            <option value={30}>Every 30m</option>
-            <option value={60}>Every 1h</option>
-            <option value={180}>Every 3h</option>
-            <option value={360}>Every 6h</option>
-            <option value={720}>Every 12h</option>
-            <option value={1440}>Daily</option>
-          </select>
+            ariaLabel="Auto-Sync Cadence"
+          />
 
           <button
             type="button"
@@ -614,42 +704,77 @@ export const TrendsDashboardView: React.FC = () => {
                 />
               </div>
               {activeTab === "clusters" && (
-                <select
+                <HoloSelect
                   value={sortBy}
-                  onChange={(e) => setSortBy(e.target.value as "momentum" | "convergence" | "opportunity")}
-                  className="h-8 px-2.5 rounded-xl border text-[11px] outline-none cursor-pointer"
-                  style={{ backgroundColor: "var(--bg-surface)", borderColor: "var(--border-subtle)" }}
-                >
-                  <option value="momentum">Sort: Breakout Momentum</option>
-                  <option value="convergence">Sort: Cross-Source Convergence</option>
-                  <option value="opportunity">Sort: AI Opportunity Score</option>
-                </select>
+                  options={sortOptions}
+                  onChange={(val) =>
+                    setSortBy(
+                      val as "momentum" | "velocity" | "convergence" | "opportunity" | "signals"
+                    )
+                  }
+                  size="sm"
+                  menuMinWidth={220}
+                  className="rounded-xl"
+                  title="Sort breakout clusters"
+                  ariaLabel="Sort breakout clusters"
+                />
               )}
             </div>
           )}
         </div>
 
-        {/* CATEGORY PILLS */}
+        {/* CATEGORY & LIFECYCLE STAGE FILTER PILLS */}
         {activeTab !== "collectors" && (
-          <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
-            {CATEGORIES.map((cat) => {
-              const act = categoryFilter === cat.id;
-              return (
-                <button
-                  key={cat.id}
-                  type="button"
-                  onClick={() => setCategoryFilter(cat.id)}
-                  className="px-2.5 py-1 rounded-lg border text-[11px] font-medium cursor-pointer shrink-0 transition-colors"
-                  style={{
-                    backgroundColor: act ? "rgba(6, 182, 212, 0.16)" : "var(--bg-surface)",
-                    borderColor: act ? "rgba(6, 182, 212, 0.45)" : "var(--border-subtle)",
-                    color: act ? "#22D3EE" : "var(--text-secondary)",
-                  }}
-                >
-                  {cat.label}
-                </button>
-              );
-            })}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+              {CATEGORIES.map((cat) => {
+                const act = categoryFilter === cat.id;
+                return (
+                  <button
+                    key={cat.id}
+                    type="button"
+                    onClick={() => setCategoryFilter(cat.id)}
+                    className="px-2.5 py-1 rounded-lg border text-[11px] font-medium cursor-pointer shrink-0 transition-colors"
+                    style={{
+                      backgroundColor: act ? "rgba(6, 182, 212, 0.16)" : "var(--bg-surface)",
+                      borderColor: act ? "rgba(6, 182, 212, 0.45)" : "var(--border-subtle)",
+                      color: act ? "#22D3EE" : "var(--text-secondary)",
+                    }}
+                  >
+                    {cat.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            {activeTab === "clusters" && (
+              <div className="flex items-center gap-1 flex-wrap">
+                {[
+                  { id: "all", label: "All Stages", color: "#94A3B8" },
+                  { id: "breakout", label: "Breakout", color: "#FB7185" },
+                  { id: "accelerating", label: "Accelerating", color: "#22D3EE" },
+                  { id: "peaking", label: "Peaking", color: "#FBBF24" },
+                  { id: "steady", label: "Steady", color: "#94A3B8" },
+                ].map((st) => {
+                  const act = stageFilter === st.id;
+                  return (
+                    <button
+                      key={st.id}
+                      type="button"
+                      onClick={() => setStageFilter(st.id)}
+                      className="px-2 py-0.5 rounded-md border text-[10px] font-semibold cursor-pointer transition-colors"
+                      style={{
+                        backgroundColor: act ? `${st.color}22` : "transparent",
+                        borderColor: act ? `${st.color}66` : "var(--border-subtle)",
+                        color: act ? st.color : "var(--text-muted)",
+                      }}
+                    >
+                      {st.label}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </div>
         )}
 
@@ -715,7 +840,14 @@ export const TrendsDashboardView: React.FC = () => {
                                 </span>
                               )}
                             </div>
-                            <h3 className="text-[14.5px] font-bold leading-snug">{cluster.topic}</h3>
+                            <div className="flex items-center justify-between gap-2">
+                              <h3
+                                onClick={() => setSelectedClusterId(cluster.id)}
+                                className="text-[14.5px] font-bold leading-snug cursor-pointer hover:text-cyan-300 transition-colors"
+                              >
+                                {cluster.topic}
+                              </h3>
+                            </div>
                           </div>
 
                           <div className="flex flex-col items-end gap-1 shrink-0">
@@ -730,6 +862,54 @@ export const TrendsDashboardView: React.FC = () => {
                             <SparklineSvg points={cluster.sparkline} color={st.text} />
                           </div>
                         </div>
+
+                        {/* Dual Velocity & Opportunity Gauges */}
+                        <div className="grid grid-cols-2 gap-2">
+                          <div className="space-y-0.5">
+                            <div className="flex justify-between text-[9.5px] font-mono" style={{ color: "var(--text-muted)" }}>
+                              <span>MOMENTUM</span>
+                              <span style={{ color: st.text }}>{Math.round(cluster.momentum_score)}/100</span>
+                            </div>
+                            <div className="h-1 rounded-full bg-white/10 overflow-hidden">
+                              <div
+                                className="h-full rounded-full"
+                                style={{
+                                  width: `${Math.min(100, Math.round(cluster.momentum_score))}%`,
+                                  backgroundColor: st.text,
+                                }}
+                              />
+                            </div>
+                          </div>
+                          <div className="space-y-0.5">
+                            <div className="flex justify-between text-[9.5px] font-mono" style={{ color: "var(--text-muted)" }}>
+                              <span>OPPORTUNITY</span>
+                              <span className="text-emerald-400">{Math.round(cluster.opportunity_score)}/100</span>
+                            </div>
+                            <div className="h-1 rounded-full bg-white/10 overflow-hidden">
+                              <div
+                                className="h-full rounded-full bg-emerald-400"
+                                style={{ width: `${Math.min(100, Math.round(cluster.opportunity_score))}%` }}
+                              />
+                            </div>
+                          </div>
+                        </div>
+
+                        {/* Clickable Dominant Keywords */}
+                        {cluster.keywords.length > 0 && (
+                          <div className="flex items-center gap-1 flex-wrap">
+                            {cluster.keywords.slice(0, 6).map((kw) => (
+                              <button
+                                key={kw}
+                                type="button"
+                                onClick={() => setSearchQuery(kw)}
+                                className="px-1.5 py-0.5 rounded-md text-[9.5px] font-mono bg-cyan-500/8 text-cyan-300/90 border border-cyan-500/20 hover:bg-cyan-500/20 cursor-pointer"
+                                title={`Filter trends by "${kw}"`}
+                              >
+                                #{kw}
+                              </button>
+                            ))}
+                          </div>
+                        )}
 
                         {/* Top Lead Signal & Source Pills */}
                         <button
@@ -800,6 +980,19 @@ export const TrendsDashboardView: React.FC = () => {
                                 ))}
                               </div>
                             )}
+                            {cluster.recommended_action && (
+                              <div
+                                className="px-2.5 py-1.5 rounded-lg border text-[10.5px] flex items-start gap-1.5"
+                                style={{
+                                  backgroundColor: "rgba(34, 211, 238, 0.08)",
+                                  borderColor: "rgba(34, 211, 238, 0.25)",
+                                  color: "#CFFAFE",
+                                }}
+                              >
+                                <Target className="w-3 h-3 text-cyan-400 shrink-0 mt-0.5" />
+                                <span>{cluster.recommended_action}</span>
+                              </div>
+                            )}
                           </div>
                         ) : (
                           <button
@@ -822,8 +1015,18 @@ export const TrendsDashboardView: React.FC = () => {
                       >
                         <button
                           type="button"
+                          onClick={() => setSelectedClusterId(cluster.id)}
+                          className="flex items-center gap-1 px-2.5 py-1 rounded-lg text-[10.5px] font-bold cursor-pointer bg-cyan-500/15 text-cyan-300 border border-cyan-500/35 hover:bg-cyan-500/25"
+                          title="Inspect full multi-source dossier, signals & copyable viral hooks"
+                        >
+                          <Gauge className="w-3 h-3" />
+                          Inspect Brief
+                          <ChevronRight className="w-3 h-3" />
+                        </button>
+                        <button
+                          type="button"
                           onClick={() => void handleAbsorbClusterIntoDarwin(cluster)}
-                          className="flex items-center gap-1 px-2.5 py-1 rounded-lg text-[10.5px] font-semibold cursor-pointer"
+                          className="flex items-center gap-1 px-2 py-1 rounded-lg text-[10.5px] font-semibold cursor-pointer"
                           style={{
                             backgroundColor: "rgba(52, 211, 153, 0.14)",
                             color: "#34D399",
@@ -832,7 +1035,27 @@ export const TrendsDashboardView: React.FC = () => {
                           title="Absorb into DARWIN Constellation Brain"
                         >
                           <Brain className="w-3 h-3" />
-                          Absorb → DARWIN
+                          DARWIN
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void handoffToStoryboard({
+                              title: `Trend Brief · ${cluster.topic}`,
+                              cardType: "script",
+                              body: `${cluster.ai_summary || cluster.top_signal_title}\n\nCatalyst: ${cluster.why_trending}\n\nAngles:\n${cluster.creative_angles.map((a, i) => `${i + 1}. ${a}`).join("\n")}\n\nSource: ${cluster.top_signal_url}`,
+                              dataJson: {
+                                hook: cluster.creative_angles[0] || cluster.top_signal_title,
+                              },
+                              openBoard: true,
+                            })
+                          }
+                          className="flex items-center gap-1 px-2 py-1 rounded-lg border text-[10.5px] cursor-pointer hover:bg-white/5"
+                          style={{ borderColor: "var(--border-subtle)", color: "var(--text-secondary)" }}
+                          title="Pin structured trend brief card onto your active Storyboard"
+                        >
+                          <Clapperboard className="w-3 h-3 text-purple-400" />
+                          → Board
                         </button>
                         <button
                           type="button"
@@ -851,7 +1074,7 @@ export const TrendsDashboardView: React.FC = () => {
                           style={{ borderColor: "var(--border-subtle)", color: "var(--text-secondary)" }}
                         >
                           <FilePenLine className="w-3 h-3 text-rose-400" />
-                          Draft Hook
+                          Hook
                         </button>
                         <button
                           type="button"
@@ -866,7 +1089,7 @@ export const TrendsDashboardView: React.FC = () => {
                           style={{ borderColor: "var(--border-subtle)", color: "var(--text-secondary)" }}
                         >
                           <ListTodo className="w-3 h-3 text-amber-400" />
-                          + Task
+                          Task
                         </button>
                         <button
                           type="button"
@@ -879,7 +1102,7 @@ export const TrendsDashboardView: React.FC = () => {
                           style={{ borderColor: "var(--border-subtle)", color: "var(--text-secondary)" }}
                         >
                           <Bot className="w-3 h-3 text-indigo-400" />
-                          Deep Dive AI
+                          Ask AI
                         </button>
                       </div>
                     </div>
@@ -1168,6 +1391,355 @@ export const TrendsDashboardView: React.FC = () => {
           </div>
         )}
       </div>
+
+      {/* DEEP TREND INTELLIGENCE DOSSIER SLIDE-OVER DRAWER */}
+      <AnimatePresence>
+        {selectedCluster && (
+          <motion.div
+            key="trend-dossier-backdrop"
+            variants={backdropVariants}
+            initial="initial"
+            animate="animate"
+            exit="exit"
+            onClick={() => setSelectedClusterId(null)}
+            className="fixed inset-0 z-50 flex justify-end"
+            style={{ backgroundColor: "rgba(2, 6, 14, 0.7)", backdropFilter: "blur(6px)" }}
+          >
+            <motion.aside
+              key={selectedCluster.id}
+              initial={{ x: "100%", opacity: 0.8 }}
+              animate={{ x: 0, opacity: 1 }}
+              exit={{ x: "100%", opacity: 0.8 }}
+              transition={springs.snappy}
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-2xl h-full border-l flex flex-col overflow-hidden shadow-2xl"
+              style={{
+                backgroundColor: "var(--bg-elevated)",
+                borderColor: "rgba(34, 211, 238, 0.3)",
+              }}
+            >
+              {/* Dossier Header */}
+              <div
+                className="px-5 py-4 border-b flex items-start justify-between gap-3 shrink-0"
+                style={{ borderColor: "var(--border-subtle)", backgroundColor: "var(--bg-surface)" }}
+              >
+                <div className="space-y-1.5 min-w-0">
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    {(() => {
+                      const st = stageStyle(selectedCluster.stage);
+                      return (
+                        <span
+                          className="px-2 py-0.5 rounded-md border text-[9.5px] font-bold tracking-wider"
+                          style={{ backgroundColor: st.bg, borderColor: st.border, color: st.text }}
+                        >
+                          {st.label}
+                        </span>
+                      );
+                    })()}
+                    <span className="px-2 py-0.5 rounded-md text-[9.5px] font-mono bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                      ⚡ {selectedCluster.convergence_count} SOURCE{selectedCluster.convergence_count === 1 ? "" : "S"}
+                    </span>
+                    <span className="px-2 py-0.5 rounded-md text-[9.5px] font-mono uppercase bg-white/5" style={{ color: "var(--text-muted)" }}>
+                      Window: {selectedCluster.predicted_lifespan || "week"}
+                    </span>
+                  </div>
+                  <h2 className="text-[17px] font-bold leading-snug">{selectedCluster.topic}</h2>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSelectedClusterId(null)}
+                  className="p-1.5 rounded-xl hover:bg-white/10 opacity-75 hover:opacity-100 cursor-pointer shrink-0"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              {/* Dossier Body */}
+              <div className="flex-1 overflow-y-auto p-5 space-y-5">
+                {/* 4 Telemetry Metrics */}
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                  {[
+                    { label: "Momentum", val: `${Math.round(selectedCluster.momentum_score)}/100`, color: "#22D3EE" },
+                    { label: "Velocity Surge", val: `+${Math.round(selectedCluster.velocity_delta_pct)}%`, color: "#34D399" },
+                    { label: "Opportunity", val: `${Math.round(selectedCluster.opportunity_score)}/100`, color: "#FBBF24" },
+                    { label: "Matched Signals", val: `${Math.max(selectedCluster.signal_count, selectedClusterSignals.length)}`, color: "#A78BFA" },
+                  ].map((m) => (
+                    <div
+                      key={m.label}
+                      className="p-3 rounded-xl border"
+                      style={{ backgroundColor: "var(--bg-surface)", borderColor: "var(--border-subtle)" }}
+                    >
+                      <div className="text-[10px] uppercase tracking-wider opacity-60">{m.label}</div>
+                      <div className="text-lg font-bold font-mono mt-0.5" style={{ color: m.color }}>
+                        {m.val}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                {/* Executive AI Strategist Brief */}
+                <div
+                  className="p-4 rounded-2xl border space-y-3"
+                  style={{
+                    backgroundColor: "rgba(16, 185, 129, 0.06)",
+                    borderColor: "rgba(16, 185, 129, 0.28)",
+                  }}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-emerald-300 flex items-center gap-1.5">
+                      <Sparkles className="w-3.5 h-3.5" />
+                      Executive Trend Intelligence Brief
+                    </span>
+                    <button
+                      type="button"
+                      disabled={synthesizingId === selectedCluster.id}
+                      onClick={() => void handleSynthesize(selectedCluster.id)}
+                      className="px-2.5 py-1 rounded-lg border border-emerald-500/35 text-[10.5px] font-semibold text-emerald-300 hover:bg-emerald-500/15 flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                    >
+                      <RefreshCw className={`w-3 h-3 ${synthesizingId === selectedCluster.id ? "animate-spin" : ""}`} />
+                      {synthesizingId === selectedCluster.id ? "Synthesizing..." : "Re-Synthesize AI"}
+                    </button>
+                  </div>
+
+                  <p className="text-[12.5px] leading-relaxed">
+                    {selectedCluster.ai_summary || selectedCluster.top_signal_title}
+                  </p>
+
+                  {selectedCluster.why_trending && (
+                    <div className="p-3 rounded-xl border text-[11.5px] leading-relaxed" style={{ backgroundColor: "var(--bg-canvas)", borderColor: "var(--border-subtle)" }}>
+                      <div className="text-[10px] font-bold uppercase tracking-wider text-cyan-300 mb-1">
+                        Root Catalyst &amp; Inflection Signal
+                      </div>
+                      {selectedCluster.why_trending}
+                    </div>
+                  )}
+
+                  {selectedCluster.recommended_action && (
+                    <div className="p-3 rounded-xl border border-cyan-500/30 bg-cyan-500/10 text-[11.5px] flex items-start gap-2">
+                      <Target className="w-4 h-4 text-cyan-300 shrink-0 mt-0.5" />
+                      <div>
+                        <div className="text-[10px] font-bold uppercase tracking-wider text-cyan-300 mb-0.5">
+                          Recommended 24-Hour Move
+                        </div>
+                        <span className="text-cyan-50">{selectedCluster.recommended_action}</span>
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* Copyable Content Hooks & Viral Angles */}
+                {selectedCluster.creative_angles.length > 0 && (
+                  <div className="space-y-2">
+                    <div className="text-[11px] font-bold uppercase tracking-wider text-emerald-300">
+                      Ready-to-Use Content Hooks &amp; Builder Angles
+                    </div>
+                    <div className="space-y-2">
+                      {selectedCluster.creative_angles.map((angle, idx) => (
+                        <div
+                          key={idx}
+                          className="p-3 rounded-xl border flex items-start justify-between gap-3"
+                          style={{ backgroundColor: "var(--bg-surface)", borderColor: "var(--border-subtle)" }}
+                        >
+                          <div className="flex items-start gap-2 text-[12px] leading-relaxed">
+                            <span className="font-mono font-bold text-emerald-400 shrink-0">{idx + 1}.</span>
+                            <span>{angle}</span>
+                          </div>
+                          <div className="flex items-center gap-1 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                void api.copyTextToClipboard(angle);
+                                pushToast("Copied hook to clipboard", "success");
+                              }}
+                              className="p-1.5 rounded-lg border hover:bg-white/10 cursor-pointer"
+                              style={{ borderColor: "var(--border-subtle)" }}
+                              title="Copy hook"
+                            >
+                              <Copy className="w-3 h-3" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void handoffToCaptionDraft({
+                                  title: `${selectedCluster.topic} · Angle #${idx + 1}`,
+                                  platform: "tiktok",
+                                  hook: angle,
+                                  caption: `${selectedCluster.ai_summary}\n\n${selectedCluster.why_trending}\n\nSource: ${selectedCluster.top_signal_url}`,
+                                  hashtags: selectedCluster.keywords.slice(0, 5).map((k) => `#${k.replace(/[^a-zA-Z0-9]/g, "")}`),
+                                })
+                              }
+                              className="px-2 py-1 rounded-lg border border-rose-500/30 bg-rose-500/10 text-rose-300 text-[10px] font-semibold hover:bg-rose-500/20 cursor-pointer"
+                            >
+                              Draft
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* Cross-Platform Convergence Breakdown */}
+                {selectedSourceBreakdown.length > 0 && (
+                  <div className="space-y-2">
+                    <div className="text-[11px] font-bold uppercase tracking-wider opacity-75">
+                      Cross-Source Convergence Matrix
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      {selectedSourceBreakdown.map((sb) => (
+                        <div
+                          key={sb.name}
+                          className="p-2.5 rounded-xl border flex items-center justify-between gap-2"
+                          style={{ backgroundColor: "var(--bg-surface)", borderColor: "var(--border-subtle)" }}
+                        >
+                          <div className="min-w-0">
+                            <div className="text-[12px] font-semibold truncate">{sb.name}</div>
+                            <div className="text-[10px] font-mono opacity-65">
+                              {sb.count} signal{sb.count === 1 ? "" : "s"} · peak eng {sb.topEng}
+                            </div>
+                          </div>
+                          <span className="px-2 py-0.5 rounded-md font-mono text-[10.5px] font-bold bg-cyan-500/15 text-cyan-300 shrink-0">
+                            Vel {sb.avgVel}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* Underlying Cross-Source Live Signals */}
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-bold uppercase tracking-wider opacity-75">
+                      Underlying Live Signals ({selectedClusterSignals.length})
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => void openBrowserUrl(selectedCluster.top_signal_url, selectedCluster.topic)}
+                      className="text-[11px] text-cyan-400 hover:underline flex items-center gap-1 cursor-pointer"
+                    >
+                      Open Lead Source <ArrowUpRight className="w-3 h-3" />
+                    </button>
+                  </div>
+
+                  {selectedClusterSignals.length === 0 ? (
+                    <div className="p-4 rounded-xl border text-xs opacity-65" style={{ backgroundColor: "var(--bg-surface)", borderColor: "var(--border-subtle)" }}>
+                      Lead source: {selectedCluster.top_signal_title}
+                    </div>
+                  ) : (
+                    <div className="space-y-2">
+                      {selectedClusterSignals.slice(0, 18).map((sig) => (
+                        <div
+                          key={sig.id}
+                          className="p-3 rounded-xl border space-y-1.5 hover:border-cyan-500/40 transition-colors"
+                          style={{ backgroundColor: "var(--bg-surface)", borderColor: "var(--border-subtle)" }}
+                        >
+                          <div className="flex items-center justify-between gap-2 flex-wrap">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span className="px-2 py-0.5 rounded-md text-[9.5px] font-semibold bg-cyan-500/15 text-cyan-300">
+                                {sig.source_name}
+                              </span>
+                              <span className="text-[10px] font-mono text-emerald-400">
+                                Vel {Math.round(sig.velocity_score)}
+                              </span>
+                              {sig.engagement_score > 0 && (
+                                <span className="text-[10px] font-mono opacity-70">
+                                  Eng {Math.round(sig.engagement_score)}
+                                </span>
+                              )}
+                              {sig.author && (
+                                <span className="text-[10px] opacity-60">by {sig.author}</span>
+                              )}
+                            </div>
+                            <span className="text-[9.5px] font-mono opacity-55">
+                              {sig.last_seen_at.slice(5, 16).replace("T", " ")}
+                            </span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => void openBrowserUrl(sig.url, sig.title)}
+                            className="text-[12.5px] font-semibold text-left hover:text-cyan-300 cursor-pointer flex items-center gap-1.5"
+                          >
+                            <span className="line-clamp-2">{sig.title}</span>
+                            <ExternalLink className="w-3 h-3 text-cyan-400 shrink-0" />
+                          </button>
+                          {sig.summary && (
+                            <p className="text-[11px] opacity-70 line-clamp-2 leading-relaxed">
+                              {sig.summary}
+                            </p>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* Dossier Sticky Action Footer */}
+              <div
+                className="px-5 py-3 border-t flex items-center gap-2 flex-wrap shrink-0"
+                style={{ backgroundColor: "var(--bg-surface)", borderColor: "var(--border-subtle)" }}
+              >
+                <button
+                  type="button"
+                  onClick={() => void handleAbsorbClusterIntoDarwin(selectedCluster)}
+                  className="px-3 py-1.5 rounded-xl text-[11px] font-semibold flex items-center gap-1.5 cursor-pointer bg-emerald-500/15 text-emerald-300 border border-emerald-500/35 hover:bg-emerald-500/25"
+                >
+                  <Brain className="w-3.5 h-3.5" />
+                  Absorb → DARWIN
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    void handoffToStoryboard({
+                      title: `Trend Brief · ${selectedCluster.topic}`,
+                      cardType: "script",
+                      body: `${selectedCluster.ai_summary || selectedCluster.top_signal_title}\n\nCatalyst: ${selectedCluster.why_trending}\n\nSource: ${selectedCluster.top_signal_url}`,
+                      dataJson: {
+                        hook: selectedCluster.creative_angles[0] || selectedCluster.top_signal_title,
+                      },
+                      openBoard: true,
+                    })
+                  }
+                  className="px-3 py-1.5 rounded-xl border text-[11px] font-medium flex items-center gap-1.5 cursor-pointer hover:bg-white/5"
+                  style={{ borderColor: "var(--border-subtle)" }}
+                >
+                  <Clapperboard className="w-3.5 h-3.5 text-purple-400" />
+                  Pin to Storyboard
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    void handoffToTask({
+                      title: `Execute trend: ${selectedCluster.topic}`,
+                      notesMd: `${selectedCluster.ai_summary}\n\nRecommended Action: ${selectedCluster.recommended_action}\n\nSource: ${selectedCluster.top_signal_url}`,
+                      horizon: "today",
+                    })
+                  }
+                  className="px-3 py-1.5 rounded-xl border text-[11px] font-medium flex items-center gap-1.5 cursor-pointer hover:bg-white/5"
+                  style={{ borderColor: "var(--border-subtle)" }}
+                >
+                  <ListTodo className="w-3.5 h-3.5 text-amber-400" />
+                  + Today Task
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedClusterId(null);
+                    launchAiPrompt(
+                      `Deep-dive this breakout trend from Pulse Trends Radar and build me an execution plan + 5-scene storyboard script:\nTopic: ${selectedCluster.topic} (${selectedCluster.stage}, ${selectedCluster.momentum_score}/100 across ${selectedCluster.sources.join(", ")})\nSummary: ${selectedCluster.ai_summary || selectedCluster.top_signal_title}\nCatalyst: ${selectedCluster.why_trending}\nSource: ${selectedCluster.top_signal_url}`
+                    );
+                  }}
+                  className="holo-cta px-3.5 py-1.5 rounded-xl text-[11px] font-bold flex items-center gap-1.5 cursor-pointer ml-auto"
+                >
+                  <Bot className="w-3.5 h-3.5" />
+                  Ask DARWIN Deep-Dive
+                </button>
+              </div>
+            </motion.aside>
+          </motion.div>
+        )}
+      </AnimatePresence>
     </div>
   );
 };

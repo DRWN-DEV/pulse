@@ -1287,8 +1287,50 @@ pub fn create_storyboard(
 }
 
 #[tauri::command]
-pub fn delete_storyboard(state: State<'_, AppState>, id: String) -> Result<(), String> {
-    state.db.delete_storyboard(&id)
+pub fn delete_storyboard(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<(), String> {
+    state.db.delete_storyboard(&id)?;
+    let _ = app.emit("pulse://storyboard-updated", ());
+    let _ = app.emit(
+        "pulse://external-data-mutated",
+        json!({ "domain": "studio", "action": "delete_storyboard", "id": id }),
+    );
+    emit_sync(&app, "studio", "ui");
+    Ok(())
+}
+
+#[tauri::command]
+pub fn delete_all_storyboards(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<usize, String> {
+    let removed = state.db.delete_all_storyboards()?;
+    let _ = app.emit("pulse://storyboard-updated", ());
+    let _ = app.emit(
+        "pulse://external-data-mutated",
+        json!({ "domain": "studio", "action": "delete_all_storyboards", "count": removed }),
+    );
+    emit_sync(&app, "studio", "ui");
+    Ok(removed)
+}
+
+#[tauri::command]
+pub fn clear_storyboard_cards(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    board_id: String,
+) -> Result<usize, String> {
+    let removed = state.db.clear_storyboard_cards(&board_id)?;
+    let _ = app.emit("pulse://storyboard-updated", ());
+    let _ = app.emit(
+        "pulse://external-data-mutated",
+        json!({ "domain": "studio", "action": "clear_storyboard_cards", "board_id": board_id, "count": removed }),
+    );
+    emit_sync(&app, "studio", "ui");
+    Ok(removed)
 }
 
 #[tauri::command]

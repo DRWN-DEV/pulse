@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import {
+  AlertTriangle,
   ArrowLeftRight,
   ChevronLeft,
   ChevronRight,
@@ -46,6 +47,7 @@ import type {
   VideoAnalysisProgressEvent,
   VideoAnalysisResult,
 } from "../../types";
+import { HoloSelect, type HoloSelectOption } from "../common/HoloSelect";
 import { SynapseMargin } from "../common/SynapseMargin";
 import { StoryboardCardContent, type SafeZonePreset } from "./StoryboardCardContent";
 import { DirectorShotSheet } from "./DirectorShotSheet";
@@ -142,6 +144,9 @@ export const StoryboardView: React.FC = () => {
   const [creatingBoard, setCreatingBoard] = useState(false);
   const [newBoardName, setNewBoardName] = useState("");
   const [newBoardRatio, setNewBoardRatio] = useState<"9:16" | "16:9" | "1:1">("9:16");
+  const [deleteModalOpen, setDeleteModalOpen] = useState(false);
+  const [confirmDeleteAll, setConfirmDeleteAll] = useState(false);
+  const [deletingBoards, setDeletingBoards] = useState(false);
 
   // Animatic Preview Player state
   const [animaticOpen, setAnimaticOpen] = useState(false);
@@ -151,6 +156,71 @@ export const StoryboardView: React.FC = () => {
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const activeBoard = storyboards.find((b) => b.id === activeBoardId) ?? storyboards[0] ?? null;
+
+  const boardSelectOptions: HoloSelectOption[] = useMemo(
+    () =>
+      storyboards.map((b) => ({
+        value: b.id,
+        label: b.name,
+        dotColor: b.aspect_ratio === "9:16" ? "#22D3EE" : b.aspect_ratio === "16:9" ? "#34D399" : "#A78BFA",
+        meta: `${b.aspect_ratio} · ${b.card_count}`,
+      })),
+    [storyboards]
+  );
+
+  const handleDeleteCurrentBoard = async () => {
+    if (!activeBoard || deletingBoards) return;
+    setDeletingBoards(true);
+    try {
+      const targetId = activeBoard.id;
+      const targetName = activeBoard.name;
+      const remaining = storyboards.filter((b) => b.id !== targetId);
+      await api.deleteStoryboard(targetId);
+      const nextId = remaining[0]?.id ?? null;
+      setActiveBoardId(nextId);
+      await refreshStudio(nextId ?? undefined);
+      setDeleteModalOpen(false);
+      setConfirmDeleteAll(false);
+      pushToast(`Deleted storyboard "${targetName}"`, "info");
+    } catch (err) {
+      pushToast(`Failed deleting storyboard: ${String(err)}`, "error");
+    } finally {
+      setDeletingBoards(false);
+    }
+  };
+
+  const handleClearCurrentBoardCards = async () => {
+    if (!activeBoard || deletingBoards) return;
+    setDeletingBoards(true);
+    try {
+      const removed = await api.clearStoryboardCards(activeBoard.id);
+      await refreshStudio(activeBoard.id);
+      setDeleteModalOpen(false);
+      setConfirmDeleteAll(false);
+      pushToast(`Cleared ${removed} card${removed === 1 ? "" : "s"} from "${activeBoard.name}"`, "info");
+    } catch (err) {
+      pushToast(`Failed clearing cards: ${String(err)}`, "error");
+    } finally {
+      setDeletingBoards(false);
+    }
+  };
+
+  const handleDeleteAllBoards = async () => {
+    if (deletingBoards) return;
+    setDeletingBoards(true);
+    try {
+      const removed = await api.deleteAllStoryboards();
+      setActiveBoardId(null);
+      await refreshStudio();
+      setDeleteModalOpen(false);
+      setConfirmDeleteAll(false);
+      pushToast(`Deleted all ${removed} storyboard${removed === 1 ? "" : "s"}`, "info");
+    } catch (err) {
+      pushToast(`Failed deleting all storyboards: ${String(err)}`, "error");
+    } finally {
+      setDeletingBoards(false);
+    }
+  };
 
   // Hydrate persisted AI Video Intelligence analyses
   const refreshVideoAnalyses = useCallback(async () => {
@@ -643,28 +713,50 @@ export const StoryboardView: React.FC = () => {
         className="px-4 py-2.5 border-b flex flex-wrap items-center justify-between gap-2 shrink-0"
         style={{ backgroundColor: "var(--bg-surface)", borderColor: "var(--border-subtle)" }}
       >
-        <div className="flex items-center gap-2">
-          <Layers className="w-4 h-4" style={{ color: "var(--accent)" }} />
-          <select
-            value={activeBoard?.id || ""}
-            onChange={(e) => setActiveBoardId(e.target.value)}
-            className="text-xs font-semibold rounded-lg border px-2.5 py-1.5 outline-none"
-            style={{ backgroundColor: "var(--bg-canvas)", borderColor: "var(--border-subtle)" }}
-          >
-            {storyboards.map((b) => (
-              <option key={b.id} value={b.id}>
-                {b.name} ({b.aspect_ratio})
-              </option>
-            ))}
-          </select>
+        <div className="flex items-center gap-2 flex-wrap">
+          <Layers className="w-4 h-4 shrink-0" style={{ color: "var(--accent)" }} />
+          {storyboards.length > 0 ? (
+            <HoloSelect
+              value={activeBoard?.id || ""}
+              options={boardSelectOptions}
+              onChange={(val) => setActiveBoardId(val)}
+              size="sm"
+              menuMinWidth={240}
+              accentBorder
+              className="max-w-[230px] rounded-lg"
+              title="Switch active Storyboard"
+              ariaLabel="Switch active Storyboard"
+            />
+          ) : (
+            <span className="text-xs font-medium px-2 py-1 rounded-lg border opacity-70" style={{ borderColor: "var(--border-subtle)" }}>
+              No Storyboards
+            </span>
+          )}
           <button
+            type="button"
             onClick={() => setCreatingBoard(!creatingBoard)}
-            className="p-1.5 rounded-lg border hover:bg-white/5 cursor-pointer"
+            className="h-7 px-2 rounded-lg border hover:bg-white/5 cursor-pointer flex items-center gap-1 text-[11px] font-medium"
             style={{ borderColor: "var(--border-subtle)" }}
             title="Create new Storyboard"
           >
-            <Plus className="w-3.5 h-3.5" />
+            <Plus className="w-3.5 h-3.5 text-cyan-400" />
+            <span className="hidden sm:inline">New</span>
           </button>
+          {storyboards.length > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                setConfirmDeleteAll(false);
+                setDeleteModalOpen(true);
+              }}
+              className="h-7 px-2 rounded-lg border hover:bg-rose-500/15 hover:border-rose-500/40 hover:text-rose-300 cursor-pointer flex items-center gap-1 text-[11px] font-medium transition-colors"
+              style={{ borderColor: "var(--border-subtle)", color: "var(--text-secondary)" }}
+              title="Delete current storyboard, clear cards, or delete all storyboards"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Delete</span>
+            </button>
+          )}
 
           {/* Big-Studio View Mode Switcher: Canvas | Shot Sheet | Beat Timeline */}
           <div
@@ -1003,7 +1095,27 @@ export const StoryboardView: React.FC = () => {
 
       {/* Studio Main Stage: Canvas | Director's Shot Sheet | NLE Beat Timeline + AI Video Lab Drawer */}
       <div className="flex-1 flex min-h-0 overflow-hidden">
-      {viewMode === "sheet" && activeBoard ? (
+      {!activeBoard ? (
+        <div className="flex-1 flex flex-col items-center justify-center p-8 text-center gap-4">
+          <div className="w-14 h-14 rounded-2xl flex items-center justify-center bg-cyan-500/12 border border-cyan-500/30 text-cyan-400">
+            <Layers className="w-7 h-7" />
+          </div>
+          <div className="space-y-1 max-w-md">
+            <h2 className="text-base font-bold">No Storyboards Yet</h2>
+            <p className="text-xs opacity-70">
+              Create a fresh 9:16, 16:9, or 1:1 studio canvas to drop media, plan shots, wire flow arrows, and analyze videos.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setCreatingBoard(true)}
+            className="holo-cta px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+          >
+            <Plus className="w-4 h-4" />
+            Create New Storyboard
+          </button>
+        </div>
+      ) : viewMode === "sheet" && activeBoard ? (
         <DirectorShotSheet
           board={activeBoard}
           cards={sortedSeq}
@@ -2120,6 +2232,158 @@ export const StoryboardView: React.FC = () => {
                 <span className="font-mono text-xs">
                   {fmtRuntime(animaticTime)} / {fmtRuntime(totalRuntime)}
                 </span>
+              </div>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* Delete / Clear Storyboards Confirmation Modal */}
+      <AnimatePresence>
+        {deleteModalOpen && (
+          <motion.div
+            key="delete-storyboard-backdrop"
+            variants={backdropVariants}
+            initial="initial"
+            animate="animate"
+            exit="exit"
+            className="fixed inset-0 z-50 flex items-center justify-center p-4"
+            style={{ backgroundColor: "rgba(0,0,0,0.68)", backdropFilter: "blur(8px)" }}
+            onClick={() => setDeleteModalOpen(false)}
+          >
+            <motion.div
+              key="delete-storyboard-dialog"
+              variants={modalVariants}
+              initial="initial"
+              animate="animate"
+              exit="exit"
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-md rounded-2xl border p-5 space-y-4 shadow-2xl"
+              style={{
+                backgroundColor: "var(--bg-elevated)",
+                borderColor: "rgba(244, 63, 94, 0.35)",
+              }}
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-9 h-9 rounded-xl bg-rose-500/15 border border-rose-500/35 text-rose-400 flex items-center justify-center shrink-0">
+                    <AlertTriangle className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <h3 className="text-sm font-bold">Manage &amp; Delete Storyboards</h3>
+                    <p className="text-[11px] opacity-65">
+                      {storyboards.length} storyboard{storyboards.length === 1 ? "" : "s"} in workspace
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setDeleteModalOpen(false)}
+                  className="p-1 rounded-lg hover:bg-white/10 opacity-70 hover:opacity-100 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="space-y-2.5">
+                {activeBoard && (
+                  <>
+                    <div
+                      className="p-3 rounded-xl border flex items-center justify-between gap-3"
+                      style={{ backgroundColor: "var(--bg-surface)", borderColor: "var(--border-subtle)" }}
+                    >
+                      <div className="min-w-0">
+                        <div className="text-xs font-semibold truncate">
+                          Clear cards on &ldquo;{activeBoard.name}&rdquo;
+                        </div>
+                        <div className="text-[10.5px] opacity-65">
+                          Removes {boardCards.length} card{boardCards.length === 1 ? "" : "s"} &amp; arrows, keeps empty board
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={deletingBoards || boardCards.length === 0}
+                        onClick={() => void handleClearCurrentBoardCards()}
+                        className="px-3 py-1.5 rounded-lg border text-[11px] font-semibold text-amber-300 border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/20 cursor-pointer disabled:opacity-40 shrink-0"
+                      >
+                        Clear Cards
+                      </button>
+                    </div>
+
+                    <div
+                      className="p-3 rounded-xl border flex items-center justify-between gap-3"
+                      style={{ backgroundColor: "var(--bg-surface)", borderColor: "rgba(244,63,94,0.28)" }}
+                    >
+                      <div className="min-w-0">
+                        <div className="text-xs font-semibold text-rose-200 truncate">
+                          Delete &ldquo;{activeBoard.name}&rdquo;
+                        </div>
+                        <div className="text-[10.5px] opacity-65">
+                          Permanently deletes this storyboard and its {boardCards.length} card{boardCards.length === 1 ? "" : "s"}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={deletingBoards}
+                        onClick={() => void handleDeleteCurrentBoard()}
+                        className="px-3 py-1.5 rounded-lg text-[11px] font-semibold text-white bg-rose-500 hover:brightness-110 cursor-pointer disabled:opacity-50 shrink-0"
+                      >
+                        Delete Board
+                      </button>
+                    </div>
+                  </>
+                )}
+
+                {storyboards.length > 1 && (
+                  <div
+                    className="p-3 rounded-xl border space-y-2"
+                    style={{
+                      backgroundColor: "rgba(244, 63, 94, 0.08)",
+                      borderColor: "rgba(244, 63, 94, 0.35)",
+                    }}
+                  >
+                    <div className="flex items-center justify-between gap-3">
+                      <div>
+                        <div className="text-xs font-bold text-rose-300">
+                          Delete All Storyboards ({storyboards.length})
+                        </div>
+                        <div className="text-[10.5px] opacity-75">
+                          Wipes every storyboard, card, and connector permanently
+                        </div>
+                      </div>
+                      {!confirmDeleteAll ? (
+                        <button
+                          type="button"
+                          disabled={deletingBoards}
+                          onClick={() => setConfirmDeleteAll(true)}
+                          className="px-3 py-1.5 rounded-lg border border-rose-500/50 text-rose-300 hover:bg-rose-500/20 text-[11px] font-semibold cursor-pointer shrink-0"
+                        >
+                          Delete All
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={deletingBoards}
+                          onClick={() => void handleDeleteAllBoards()}
+                          className="px-3 py-1.5 rounded-lg bg-rose-600 text-white hover:brightness-110 text-[11px] font-bold cursor-pointer shrink-0"
+                        >
+                          Confirm Delete All ({storyboards.length})
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              <div className="flex justify-end pt-1">
+                <button
+                  type="button"
+                  onClick={() => setDeleteModalOpen(false)}
+                  className="px-3.5 py-1.5 rounded-xl border text-xs font-medium hover:bg-white/5 cursor-pointer"
+                  style={{ borderColor: "var(--border-subtle)" }}
+                >
+                  Close
+                </button>
               </div>
             </motion.div>
           </motion.div>

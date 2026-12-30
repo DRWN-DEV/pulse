@@ -69,6 +69,7 @@ interface ConstellationCanvasProps {
   activatedEdgeIds: string[];
   flyToNodeId: string | null;
   inferenceActive?: boolean;
+  hideBottomLegend?: boolean;
   voiceVisualRef?: React.MutableRefObject<{ state: string; level: number }>;
   onSelectNode: (nodeId: string | null) => void;
   onPinNodePosition: (nodeId: string, x: number, y: number) => void;
@@ -108,6 +109,7 @@ const ConstellationCanvasInner: React.FC<ConstellationCanvasProps> = ({
   activatedEdgeIds,
   flyToNodeId,
   inferenceActive = false,
+  hideBottomLegend = false,
   voiceVisualRef,
   onSelectNode,
   onPinNodePosition,
@@ -1178,9 +1180,9 @@ const ConstellationCanvasInner: React.FC<ConstellationCanvasProps> = ({
     <div ref={containerRef} className="relative w-full h-full overflow-hidden select-none">
       <canvas ref={canvasRef} className="block w-full h-full" />
 
-      {/* Bottom-Left Archetype Legend + 3D Controls Hint (auto-hides cleanly while Star Inspector is open) */}
-      {!selectedNodeId && (
-      <div className="absolute bottom-3 left-3 flex flex-col gap-1.5 max-w-[68%] pointer-events-none">
+      {/* Bottom-Left Archetype Legend + 3D Controls Hint (auto-hides cleanly while Star Inspector or Voice HUD is open) */}
+      {!selectedNodeId && !hideBottomLegend && (
+      <div className="absolute bottom-3 left-3 flex flex-col gap-1.5 max-w-[calc(100%-255px)] pointer-events-none">
         <div
           className="px-3 py-1.5 rounded-xl border backdrop-blur-md flex items-center gap-3 flex-wrap"
           style={{

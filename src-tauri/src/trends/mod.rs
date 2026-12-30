@@ -78,8 +78,8 @@ impl TrendEngine {
 
     pub fn get_dashboard(&self) -> Result<TrendDashboardPayload, String> {
         let sources = self.db.list_trend_sources()?;
-        let clusters = self.db.list_trend_clusters(40)?;
-        let signals = self.db.list_recent_trend_signals(48, 120)?;
+        let clusters = self.db.list_trend_clusters(50)?;
+        let signals = self.db.list_recent_trend_signals(72, 240)?;
         let settings = self.db.get_trend_settings();
         let last_sweep_at = self.db.get_trend_last_sweep();
         let velocity_timeline = self.db.get_trend_velocity_timeline(14)?;
@@ -346,32 +346,88 @@ impl TrendEngine {
         clusters: &[TrendCluster],
         engine_pref: Option<&str>,
     ) -> Result<usize, String> {
-        let batch: Vec<&TrendCluster> = clusters.iter().take(6).collect();
+        let batch: Vec<&TrendCluster> = clusters.iter().take(10).collect();
         if batch.is_empty() {
             return Ok(0);
         }
 
+        let recent_signals = self
+            .db
+            .list_recent_trend_signals(72, 240)
+            .unwrap_or_default();
+
+        let match_signals_for = |c: &TrendCluster| -> Vec<&TrendSignal> {
+            let topic_lc = c.topic.to_ascii_lowercase();
+            let kws_lc: Vec<String> = c
+                .keywords
+                .iter()
+                .map(|k| k.to_ascii_lowercase())
+                .collect();
+            let mut hits: Vec<&TrendSignal> = recent_signals
+                .iter()
+                .filter(|s| {
+                    s.cluster_id.as_deref() == Some(c.id.as_str())
+                        || c.sample_urls.iter().any(|u| u == &s.url)
+                        || s.title.to_ascii_lowercase().contains(&topic_lc)
+                        || s.keywords
+                            .iter()
+                            .any(|sk| kws_lc.iter().any(|ck| ck == &sk.to_ascii_lowercase()))
+                })
+                .collect();
+            hits.sort_by(|a, b| {
+                b.velocity_score
+                    .partial_cmp(&a.velocity_score)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            });
+            hits.truncate(4);
+            hits
+        };
+
         let mut digest_lines = Vec::new();
         for c in &batch {
+            let matched = match_signals_for(c);
+            let evidence = if matched.is_empty() {
+                format!("Lead: \"{}\"", c.top_signal_title)
+            } else {
+                matched
+                    .iter()
+                    .map(|s| {
+                        let snip: String = s.summary.chars().take(110).collect();
+                        if snip.trim().is_empty() {
+                            format!("[{} | eng {:.0}] \"{}\"", s.source_name, s.engagement_score, s.title)
+                        } else {
+                            format!(
+                                "[{} | eng {:.0}] \"{}\" ({})",
+                                s.source_name,
+                                s.engagement_score,
+                                s.title,
+                                snip.trim()
+                            )
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" ; ")
+            };
             digest_lines.push(format!(
-                "- ID: {} | Topic: {} | Stage: {} | Momentum: {:.0}/100 | Sources ({}): {} | Top headline: \"{}\" | Keywords: {}",
+                "- ID: {} | Topic: {} | Stage: {} | Momentum: {:.0}/100 (+{:.0}% vel) | Convergence: {} sources ({}) | Keywords: {} | Evidence: {}",
                 c.id,
                 c.topic,
                 c.stage,
                 c.momentum_score,
+                c.velocity_delta_pct,
                 c.convergence_count,
                 c.sources.join(", "),
-                c.top_signal_title,
-                c.keywords.iter().take(6).cloned().collect::<Vec<_>>().join(", ")
+                c.keywords.iter().take(7).cloned().collect::<Vec<_>>().join(", "),
+                evidence
             ));
         }
 
         let system_prompt = "You are Pulse Trend Intelligence Chief Strategist. \
-            Analyze live multi-source trend clusters and return STRICT JSON ONLY (no prose outside JSON). \
-            Schema: {\"analyses\": [{\"id\": \"...\", \"summary\": \"1-2 sharp sentences\", \"why_trending\": \"root catalyst\", \"creative_angles\": [\"viral hook 1\", \"angle 2\", \"angle 3\"], \"opportunity_score\": 1-100, \"predicted_lifespan\": \"flash|week|macro\", \"recommended_action\": \"concrete creator or builder move\"}]}";
+            Analyze live multi-source trend clusters using the provided cross-platform evidence and return STRICT JSON ONLY (no prose outside JSON). \
+            Schema: {\"analyses\": [{\"id\": \"...\", \"summary\": \"2-3 sharp analytical sentences detailing what happened, key numbers/players, and why it matters right now\", \"why_trending\": \"concrete inflection catalyst + cross-platform proof\", \"creative_angles\": [\"scroll-stopping short-form video hook\", \"deep-dive teardown / comparison angle\", \"contrarian or hidden-detail angle\", \"practical builder/creator workflow angle\"], \"opportunity_score\": 1-100, \"predicted_lifespan\": \"flash|week|macro\", \"recommended_action\": \"specific concrete move for the next 24 hours (format + audience + timing)\"}]}";
 
         let user_prompt = format!(
-            "Synthesize these live trending clusters detected across Google Trends, Hacker News, GitHub, Reddit, Dev.to, and News feeds:\n\n{}\n\nReturn valid JSON matching the exact schema with concrete, non-generic insights.",
+            "Synthesize these live trending clusters detected across Google Trends, Hacker News, GitHub, Reddit, Dev.to, and News feeds:\n\n{}\n\nReturn valid JSON matching the exact schema with deeply specific, evidence-backed insights — never vague platitudes.",
             digest_lines.join("\n")
         );
 
@@ -471,27 +527,60 @@ impl TrendEngine {
 }
 
 fn apply_heuristic_synthesis(db: &Database, c: &TrendCluster, engine_label: &str) {
+    let kw_preview = c
+        .keywords
+        .iter()
+        .take(5)
+        .cloned()
+        .collect::<Vec<_>>()
+        .join(", ");
     let summary = format!(
-        "\"{}\" is {} at {:.0}/100 momentum across {} source(s) ({}) with {} active signals.",
+        "\"{}\" is {} at {:.0}/100 momentum (+{:.0}% velocity) across {} platform(s) ({}) with {} tracked signals. Lead headline: \"{}\"{}",
         c.topic,
         c.stage,
         c.momentum_score,
+        c.velocity_delta_pct,
         c.convergence_count,
         c.sources.join(", "),
-        c.signal_count
+        c.signal_count,
+        c.top_signal_title,
+        if kw_preview.is_empty() {
+            ".".to_string()
+        } else {
+            format!(" · Core themes: {kw_preview}.")
+        }
     );
     let why = if c.convergence_count >= 2 {
         format!(
-            "Cross-platform convergence detected simultaneously on {} — strong signal of organic breakout.",
-            c.sources.join(" + ")
+            "Verified cross-platform convergence across {} ({} distinct signals) — multi-community pickup indicates real breakout demand rather than single-feed noise.",
+            c.sources.join(" + "),
+            c.signal_count
         )
     } else {
-        format!("High velocity engagement spike led by \"{}\".", c.top_signal_title)
+        format!(
+            "Concentrated velocity spike (+{:.0}%) originating on {} led by \"{}\".",
+            c.velocity_delta_pct,
+            c.sources.first().map(String::as_str).unwrap_or("live feeds"),
+            c.top_signal_title
+        )
     };
     let angles = vec![
-        format!("Breakdown: Why {} is exploding right now (60s teardown)", c.topic),
-        format!("Contrarian take on {} — what everyone is missing", c.topic),
-        format!("Hands-on demo / workflow using {} before it saturates", c.topic),
+        format!(
+            "60s Explainer Hook: \"Everyone is talking about {} — here is what actually happened\"",
+            c.topic
+        ),
+        format!(
+            "Deep-Dive Breakdown: Dissecting \"{}\" with live proof & takeaways",
+            c.top_signal_title.chars().take(64).collect::<String>()
+        ),
+        format!(
+            "Contrarian / Edge Angle: What most creators & builders are missing about {}",
+            c.topic
+        ),
+        format!(
+            "Practical Playbook: How to use {} in your workflow right now before saturation",
+            c.topic
+        ),
     ];
     let opp = ((c.momentum_score * 0.72) + (c.convergence_count as f64 * 9.0)).round() as i64;
     let life = if c.convergence_count >= 3 {
@@ -502,8 +591,8 @@ fn apply_heuristic_synthesis(db: &Database, c: &TrendCluster, engine_label: &str
         "flash"
     };
     let rec = format!(
-        "Draft a rapid hook in Caption Vault or absorb \"{}\" into Darwin Brain to connect with your active goals.",
-        c.topic
+        "Publish a fast reaction or 5-scene breakdown on \"{}\" within 24h ({} window) — pin to Storyboard or draft hooks in Caption Vault.",
+        c.topic, life
     );
     let _ = db.update_cluster_ai_synthesis(
         &c.id,

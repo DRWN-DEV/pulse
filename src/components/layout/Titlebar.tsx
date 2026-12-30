@@ -19,8 +19,82 @@ import {
 import { chamberForSection, getChamberMeta, SECTION_LABELS } from "../../lib/chambers";
 import { springs } from "../../lib/motion";
 import { api } from "../../lib/tauri";
+import { useDarwinChat } from "../../store/DarwinChatContext";
 import { useFocusTimer, usePulse } from "../../store/PulseContext";
 import { RemindersRadar } from "../productivity/RemindersRadar";
+
+const TitlebarDarwinBeacon: React.FC<{ inDarwin: boolean; generation: number; onJump: () => void }> = ({
+  inDarwin,
+  generation,
+  onJump,
+}) => {
+  const { streaming, livePhase, liveTps, voiceStatus, unreadBackgroundReply, clearUnreadBackgroundReply } =
+    useDarwinChat();
+  const voiceActive = Boolean(voiceStatus && voiceStatus.mode !== "off");
+  const aiBusy = streaming || Boolean(livePhase);
+  const liveAway = !inDarwin && (aiBusy || voiceActive || Boolean(unreadBackgroundReply));
+
+  const badgeText = (() => {
+    if (!liveAway) return `G${generation}`;
+    if (voiceStatus?.state === "speaking") return "SPEAKING";
+    if (voiceStatus?.state === "listening" && !aiBusy) return "LISTENING";
+    if (aiBusy) return liveTps > 0 ? `${liveTps.toFixed(0)}t/s` : "ACTIVE";
+    if (voiceStatus?.state === "standby") return "VOICE";
+    if (unreadBackgroundReply) return "REPLIED";
+    return `G${generation}`;
+  })();
+
+  return (
+    <button
+      type="button"
+      onClick={() => {
+        clearUnreadBackgroundReply();
+        onJump();
+      }}
+      className="hidden sm:inline-flex items-center gap-1.5 h-7 px-2.5 rounded-full border text-[11px] font-semibold cursor-pointer transition-all shrink-0 hover:brightness-115"
+      style={{
+        background: liveAway
+          ? "linear-gradient(135deg, rgba(16,185,129,0.28), rgba(34,211,238,0.26))"
+          : inDarwin
+            ? "linear-gradient(135deg, rgba(34,211,238,0.22), rgba(16,185,129,0.22))"
+            : "rgba(7, 21, 33, 0.85)",
+        borderColor: liveAway
+          ? "rgba(52, 211, 153, 0.72)"
+          : inDarwin
+            ? "rgba(34, 211, 238, 0.6)"
+            : "rgba(34, 211, 238, 0.25)",
+        color: liveAway || inDarwin ? "#ECFEFF" : "#67E8F9",
+        boxShadow: liveAway
+          ? "0 0 22px rgba(16, 185, 129, 0.36)"
+          : inDarwin
+            ? "0 0 18px rgba(34, 211, 238, 0.28)"
+            : "none",
+      }}
+      title={
+        liveAway
+          ? "DARWIN is active — click to jump straight back to DARWIN (Press D)"
+          : "DARWIN — Beating Heart of Pulse (Press D)"
+      }
+    >
+      <span className="relative flex items-center justify-center w-3.5 h-3.5">
+        <span
+          className={`absolute inset-0 rounded-full border ${
+            liveAway ? "border-emerald-300 animate-ping" : "border-cyan-400/60 darwin-heart-ring"
+          }`}
+        />
+        <Dna className={`w-3 h-3 relative z-10 ${liveAway ? "text-emerald-200" : "text-cyan-300"}`} />
+      </span>
+      <span className="tracking-wider">DARWIN</span>
+      <span
+        className={`font-mono text-[9.5px] font-bold ${
+          liveAway ? "px-1.5 py-0.2 rounded-full bg-emerald-400/20 text-emerald-200" : "text-emerald-300 opacity-90"
+        }`}
+      >
+        {badgeText}
+      </span>
+    </button>
+  );
+};
 
 const fmtTime = (secs: number) => {
   const m = Math.floor(secs / 60);
@@ -156,30 +230,12 @@ export const Titlebar: React.FC = () => {
           <circle cx="24" cy="7" r="2" fill="#22D3EE" />
         </svg>
 
-        {/* DARWIN Beating Heart Pill (1-click jump from anywhere!) */}
-        <button
-          type="button"
-          onClick={() => setSection("darwin")}
-          className="hidden sm:inline-flex items-center gap-1.5 h-7 px-2.5 rounded-full border text-[11px] font-semibold cursor-pointer transition-all shrink-0 hover:brightness-115"
-          style={{
-            background: inDarwin
-              ? "linear-gradient(135deg, rgba(34,211,238,0.22), rgba(16,185,129,0.22))"
-              : "rgba(7, 21, 33, 0.85)",
-            borderColor: inDarwin ? "rgba(34, 211, 238, 0.6)" : "rgba(34, 211, 238, 0.25)",
-            color: inDarwin ? "#ECFEFF" : "#67E8F9",
-            boxShadow: inDarwin ? "0 0 18px rgba(34, 211, 238, 0.28)" : "none",
-          }}
-          title="DARWIN — Beating Heart of Pulse (Press D)"
-        >
-          <span className="relative flex items-center justify-center w-3.5 h-3.5">
-            <span className="absolute inset-0 rounded-full border border-cyan-400/60 darwin-heart-ring" />
-            <Dna className="w-3 h-3 text-cyan-300 relative z-10" />
-          </span>
-          <span className="tracking-wider">DARWIN</span>
-          <span className="font-mono text-[9.5px] text-emerald-300 opacity-90">
-            G{darwinGraph?.generation ?? 1}
-          </span>
-        </button>
+        {/* DARWIN Beating Heart Pill (lights up live when DARWIN is active on another tab; always above WebView2!) */}
+        <TitlebarDarwinBeacon
+          inDarwin={inDarwin}
+          generation={darwinGraph?.generation ?? 1}
+          onJump={() => setSection("darwin")}
+        />
 
         {/* Flowing SVG Fiber Branch -> Active Chamber & View */}
         {!inDarwin && (
@@ -228,11 +284,11 @@ export const Titlebar: React.FC = () => {
       </div>
 
       {/* Center: Spacious Command Spotlight + Active Ephemeral Pills */}
-      <div className="flex items-center gap-2 min-w-0" data-no-drag>
+      <div className="flex items-center justify-center gap-2 min-w-0 flex-1 max-w-[560px]" data-no-drag>
         <button
           type="button"
           onClick={() => setCommandPaletteOpen(true)}
-          className="flex items-center justify-between gap-3 h-8 w-52 sm:w-64 md:w-80 lg:w-96 px-3.5 rounded-xl border text-xs transition-all cursor-pointer hover:border-[var(--border-strong)]"
+          className="flex items-center justify-between gap-2.5 h-8 flex-1 min-w-[160px] max-w-[340px] px-3 rounded-xl border text-xs transition-all cursor-pointer hover:border-[var(--border-strong)]"
           style={{
             backgroundColor: "var(--bg-surface)",
             borderColor: "var(--border-subtle)",
