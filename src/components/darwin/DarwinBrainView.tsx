@@ -339,6 +339,7 @@ export const DarwinBrainView: React.FC = () => {
   const [showEvolutionPopover, setShowEvolutionPopover] = useState(false);
   const [showContextMenu, setShowContextMenu] = useState(false);
   const [showModelsModal, setShowModelsModal] = useState(false);
+  const [bootingLocalGpu, setBootingLocalGpu] = useState(false);
 
   useEffect(() => {
     if (!darwinGraph) void refreshDarwin();
@@ -376,6 +377,32 @@ export const DarwinBrainView: React.FC = () => {
     () => localLlmModels.filter((m) => m.downloaded).length,
     [localLlmModels]
   );
+
+  const bestLocalStandaloneModel = useMemo(() => {
+    const standalone = localLlmModels.filter((m) => {
+      const ln = m.file_name.toLowerCase();
+      return m.downloaded && !ln.includes("mmproj") && !ln.includes("dflash");
+    });
+    return (
+      standalone.find((m) => m.id === "ornith-1.5-9b-iq4xs") ??
+      standalone.find((m) => m.id === "ornith-1.5-9b-q4km") ??
+      standalone[0] ??
+      null
+    );
+  }, [localLlmModels]);
+
+  const isDflashInstalled = useMemo(
+    () =>
+      localLlmModels.some(
+        (m) => m.downloaded && m.file_name.toLowerCase().includes("dflash")
+      ),
+    [localLlmModels]
+  );
+
+  const isDeadLocalCustomBridge =
+    settings.ai_provider === "custom" &&
+    (settings.ai_endpoint?.includes("127.0.0.1:8000") ||
+      settings.ai_endpoint?.includes("localhost:8000"));
 
   const selectedNode: DarwinNode | null = useMemo(
     () => nodes.find((n) => n.id === selectedNodeId) ?? null,
@@ -579,6 +606,25 @@ export const DarwinBrainView: React.FC = () => {
       }, 20);
 
       try {
+        // Auto-wake Local GPU model seamlessly if Local GPU is selected and currently in Standby!
+        if (settings.ai_provider === "local" && !isLocalReady) {
+          if (bestLocalStandaloneModel) {
+            setLivePhase({
+              request_id: reqId,
+              phase: "assembling_context",
+              detail: `Booting ${bestLocalStandaloneModel.name}${isDflashInstalled ? " + DFlash" : ""} on GPU...`,
+              round: 1,
+              max_rounds: 6,
+            });
+            await api.startLocalLlmModel(bestLocalStandaloneModel.id);
+            await refreshLocalLlm();
+          } else {
+            throw new Error(
+              "No local GGUF model downloaded yet. Open Models to download Ornith-1.5 9B Turbo (IQ4_XS) or switch to a Cloud API."
+            );
+          }
+        }
+
         const resolvedMsg = await api.aiChatStream(nextHistory, enableMcp, {
           fastMode,
           requestId: reqId,
@@ -617,13 +663,17 @@ export const DarwinBrainView: React.FC = () => {
       }
     },
     [
+      bestLocalStandaloneModel,
       clearStreamBuffers,
       enableMcp,
       fastMode,
       input,
+      isDflashInstalled,
+      isLocalReady,
       persistSession,
       pinnedContextTokens,
       refreshDarwin,
+      refreshLocalLlm,
       refreshProductivity,
       refreshStudio,
       settings.ai_model,
@@ -640,12 +690,58 @@ export const DarwinBrainView: React.FC = () => {
     void handleSendPrompt(text);
   }, [pendingAiPrompt, streaming, clearPendingAiPrompt, handleSendPrompt]);
 
+  const switchToLocalGpuAndBoot = useCallback(async () => {
+    setBootingLocalGpu(true);
+    try {
+      const targetModel = bestLocalStandaloneModel;
+      await updateSettings({
+        ai_provider: "local",
+        ai_model: targetModel?.name ?? PROVIDER_DEFAULTS.local,
+      });
+      await api
+        .darwinUpdateSettings({ ...darwinSettings, ai_engine: "auto" })
+        .catch(() => {});
+
+      if (!isLocalReady && targetModel) {
+        pushToast(
+          `Booting ${targetModel.name}${isDflashInstalled ? " + DFlash" : ""} onto GPU...`,
+          "info"
+        );
+        const st = await api.startLocalLlmModel(targetModel.id);
+        await refreshLocalLlm();
+        pushToast(
+          `Local GPU ready: ${st.active_model_name ?? targetModel.name}${st.spec_accelerator ? ` (${st.spec_accelerator})` : ""}!`,
+          "success"
+        );
+      } else if (!targetModel) {
+        setShowModelsModal(true);
+      }
+      await refreshDarwin();
+    } catch (err) {
+      pushToast(`Could not boot Local GPU: ${String(err)}`, "error");
+    } finally {
+      setBootingLocalGpu(false);
+    }
+  }, [
+    bestLocalStandaloneModel,
+    darwinSettings,
+    isDflashInstalled,
+    isLocalReady,
+    pushToast,
+    refreshDarwin,
+    refreshLocalLlm,
+    updateSettings,
+  ]);
+
   const handleProviderChange = async (provider: typeof settings.ai_provider) => {
+    if (provider === "local") {
+      await switchToLocalGpuAndBoot();
+      return;
+    }
     const nextModel = PROVIDER_DEFAULTS[provider] ?? settings.ai_model;
     await updateSettings({ ai_provider: provider, ai_model: nextModel });
     // Keep DARWIN Evolution AI engine synced automatically with the active chat brain
-    const darwinEngine = provider === "local" ? "auto" : provider;
-    await api.darwinUpdateSettings({ ...darwinSettings, ai_engine: darwinEngine }).catch(() => {});
+    await api.darwinUpdateSettings({ ...darwinSettings, ai_engine: provider }).catch(() => {});
     await refreshDarwin();
   };
 
@@ -1862,6 +1958,38 @@ export const DarwinBrainView: React.FC = () => {
           className="p-3 border-t shrink-0 relative"
           style={{ borderColor: "rgba(148, 163, 184, 0.14)", backgroundColor: "rgba(5, 8, 16, 0.96)" }}
         >
+          {/* 1-Click Self-Healing Banner whenever DARWIN is pointed at an external :8000 bridge */}
+          {isDeadLocalCustomBridge && bestLocalStandaloneModel && (
+            <div
+              className="mb-2.5 px-3 py-2 rounded-xl border flex items-center justify-between gap-2"
+              style={{
+                background:
+                  "linear-gradient(135deg, rgba(8, 36, 48, 0.92), rgba(5, 20, 32, 0.95))",
+                borderColor: "rgba(34, 211, 238, 0.42)",
+              }}
+            >
+              <div className="min-w-0">
+                <div className="text-[11px] font-semibold text-cyan-200 truncate">
+                  External `:8000` vLLM bridge selected
+                </div>
+                <div className="text-[10px] text-slate-400 truncate">
+                  No external server needed — run {bestLocalStandaloneModel.name}
+                  {isDflashInstalled ? " + DFlash" : ""} natively on GPU.
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={bootingLocalGpu}
+                onClick={() => void switchToLocalGpuAndBoot()}
+                className="holo-cta px-2.5 py-1.5 rounded-lg text-[10.5px] font-bold shrink-0 cursor-pointer disabled:opacity-50"
+              >
+                {bootingLocalGpu
+                  ? "Booting GPU..."
+                  : `Use Local GPU${isDflashInstalled ? " + DFlash" : ""}`}
+              </button>
+            </div>
+          )}
+
           {/* Floating @Context Picker Popover */}
           <AnimatePresence>
             {showContextMenu && (

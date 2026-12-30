@@ -1648,14 +1648,28 @@ export const LocalLlmView: React.FC<LocalLlmViewProps> = ({
                           <button
                             type="button"
                             onClick={async () => {
+                              try {
+                                const probe = await fetch("http://127.0.0.1:8000/v1/models", {
+                                  signal: AbortSignal.timeout(1500),
+                                });
+                                if (!probe.ok) {
+                                  throw new Error(`HTTP ${probe.status}`);
+                                }
+                              } catch {
+                                pushToast(
+                                  "No vLLM server detected on 127.0.0.1:8000 — start `vllm serve` first, or use Native DFlash above!",
+                                  "warning"
+                                );
+                                return;
+                              }
                               await updateSettings({
                                 ai_provider: "custom",
                                 ai_model: "ornith-ai/Ornith-1.5-9B-NVFP4",
                                 ai_endpoint: "http://127.0.0.1:8000/v1/chat/completions",
                               });
                               pushToast(
-                                "Pointed DARWIN to http://127.0.0.1:8000 — start `vllm serve` on port 8000 before chatting!",
-                                "info"
+                                "Connected DARWIN to live vLLM NVFP4 server on 127.0.0.1:8000!",
+                                "success"
                               );
                               onModelLoaded?.();
                             }}
