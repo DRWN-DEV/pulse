@@ -75,37 +75,43 @@ const AI_PROVIDER_CATALOG: {
     label: "Google Gemini",
     tagline: "Fast frontier tool calling & huge context",
     needsKey: true,
-    models: ["gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.0-flash"],
+    models: ["gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-2.5-flash", "gemini-2.5-pro"],
   },
   {
     id: "anthropic",
     label: "Anthropic Claude",
     tagline: "Top-tier agentic reasoning & writing",
     needsKey: true,
-    models: ["claude-sonnet-4-20250514", "claude-3-7-sonnet-latest", "claude-3-5-haiku-latest"],
+    models: ["claude-sonnet-5-6", "claude-opus-5-6", "claude-haiku-5-5", "claude-sonnet-4-20250514"],
   },
   {
     id: "openai",
     label: "OpenAI ChatGPT",
-    tagline: "GPT-4.1, GPT-4o & o4-mini models",
+    tagline: "GPT-5, GPT-4.1 & o4-mini models",
     needsKey: true,
-    models: ["gpt-4.1-mini", "gpt-4.1", "gpt-4o", "o4-mini"],
+    models: ["gpt-5-mini", "gpt-5", "gpt-4.1-mini", "gpt-4.1", "o4-mini"],
   },
   {
     id: "openrouter",
     label: "OpenRouter",
-    tagline: "100+ frontier models with one key",
+    tagline: "100+ frontier & free models with one key",
     needsKey: true,
     defaultEndpoint: "https://openrouter.ai/api/v1/chat/completions",
-    models: ["anthropic/claude-sonnet-4", "google/gemini-2.5-pro", "openai/gpt-4.1", "deepseek/deepseek-chat-v3-0324"],
+    models: [
+      "openrouter/free",
+      "anthropic/claude-sonnet-5-6",
+      "google/gemini-3.5-flash-lite",
+      "openai/gpt-5-mini",
+      "deepseek/deepseek-flash",
+    ],
   },
   {
     id: "deepseek",
     label: "DeepSeek API",
-    tagline: "Ultra-low-cost reasoning & chat",
+    tagline: "Ultra-low-cost V4 reasoning & chat",
     needsKey: true,
     defaultEndpoint: "https://api.deepseek.com/v1/chat/completions",
-    models: ["deepseek-chat", "deepseek-reasoner"],
+    models: ["deepseek-chat", "deepseek-reasoner", "deepseek-flash", "deepseek-v4-pro"],
   },
   {
     id: "groq",
@@ -113,7 +119,7 @@ const AI_PROVIDER_CATALOG: {
     tagline: "Blazing-fast LPU inference",
     needsKey: true,
     defaultEndpoint: "https://api.groq.com/openai/v1/chat/completions",
-    models: ["llama-3.3-70b-versatile", "qwen-qwq-32b"],
+    models: ["openai/gpt-oss-20b", "openai/gpt-oss-120b", "qwen/qwen3.8-27b"],
   },
   {
     id: "ollama",
@@ -122,7 +128,7 @@ const AI_PROVIDER_CATALOG: {
     needsKey: false,
     needsEndpoint: true,
     defaultEndpoint: "http://127.0.0.1:11434/v1/chat/completions",
-    models: ["llama3.2", "qwen2.5:14b", "hermes3:8b"],
+    models: ["llama3.2", "qwen3:8b", "qwen2.5:14b"],
   },
   {
     id: "custom",
@@ -131,7 +137,7 @@ const AI_PROVIDER_CATALOG: {
     needsKey: false,
     needsEndpoint: true,
     defaultEndpoint: "http://127.0.0.1:1234/v1/chat/completions",
-    models: ["gpt-4.1-mini"],
+    models: ["gpt-5-mini"],
   },
 ];
 
@@ -161,6 +167,8 @@ export const SettingsModal: React.FC = () => {
   const [testingConn, setTestingConn] = useState(false);
   const [connResult, setConnResult] = useState<{ ok: boolean; msg: string } | null>(null);
   const [configuredProviders, setConfiguredProviders] = useState<string[]>([]);
+  const [liveModels, setLiveModels] = useState<string[]>([]);
+  const [loadingLiveModels, setLoadingLiveModels] = useState(false);
   const [secretNames, setSecretNames] = useState<string[]>([]);
   const [newSecretName, setNewSecretName] = useState("");
   const [newSecretVal, setNewSecretVal] = useState("");
@@ -340,18 +348,84 @@ export const SettingsModal: React.FC = () => {
     };
   }, [settingsOpen]);
 
+  const fetchLiveModels = async (
+    providerId: string,
+    endpoint?: string,
+    opts?: { silent?: boolean; autoSelectIfStale?: boolean }
+  ) => {
+    if (providerId === "local") {
+      setLiveModels([]);
+      return;
+    }
+    setLoadingLiveModels(true);
+    try {
+      const models = await api.listAiProviderModels(providerId, endpoint);
+      setLiveModels(models);
+      if (
+        opts?.autoSelectIfStale &&
+        models.length > 0 &&
+        !models.includes(settings.ai_model)
+      ) {
+        void updateSettings({ ai_model: models[0] });
+      }
+      if (!opts?.silent) {
+        pushToast(
+          models.length > 0
+            ? `Loaded ${models.length} live model${models.length === 1 ? "" : "s"} from ${providerId.toUpperCase()}`
+            : `No chat models returned by ${providerId.toUpperCase()}`,
+          models.length > 0 ? "success" : "info"
+        );
+      }
+    } catch (e) {
+      setLiveModels([]);
+      if (!opts?.silent) {
+        pushToast(`Could not load live models: ${String(e)}`, "error");
+      }
+    } finally {
+      setLoadingLiveModels(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!settingsOpen || activeTab !== "ai") return;
+    const p = settings.ai_provider;
+    if (p === "local") {
+      setLiveModels([]);
+      return;
+    }
+    const canFetch =
+      p === "ollama" || p === "openrouter" || p === "custom" || configuredProviders.includes(p);
+    if (!canFetch) {
+      setLiveModels([]);
+      return;
+    }
+    void fetchLiveModels(p, settings.ai_endpoint, { silent: true });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [settingsOpen, activeTab, settings.ai_provider, configuredProviders.join(",")]);
+
   const handleSaveKey = async () => {
     setSavingKey(true);
     try {
+      const hadKeyText = apiKeyInput.trim().length > 0;
       await api.saveApiKey(apiKeyInput, settings.ai_provider);
       setApiKeyInput("");
       const updatedList = await api.getConfiguredAiProviders().catch(() => []);
       setConfiguredProviders(updatedList);
       await refreshAll();
       pushToast(
-        `Saved ${selectedProviderMeta.label} API key securely in Windows Credential Manager`,
+        hadKeyText
+          ? `Saved ${selectedProviderMeta.label} API key securely in Windows Credential Manager`
+          : `Cleared ${selectedProviderMeta.label} API key`,
         "success"
       );
+      if (hadKeyText) {
+        void fetchLiveModels(settings.ai_provider, settings.ai_endpoint, {
+          silent: true,
+          autoSelectIfStale: true,
+        });
+      } else {
+        setLiveModels([]);
+      }
     } catch (e) {
       pushToast(`Keychain error: ${String(e)}`, "error");
     } finally {
@@ -369,6 +443,8 @@ export const SettingsModal: React.FC = () => {
         settings.ai_endpoint
       );
       setConnResult({ ok: true, msg });
+      await refreshAll();
+      void fetchLiveModels(settings.ai_provider, settings.ai_endpoint, { silent: true });
       pushToast(msg, "success");
     } catch (e) {
       const msg = String(e);
@@ -379,8 +455,9 @@ export const SettingsModal: React.FC = () => {
     }
   };
 
-  const hasSelectedKey =
-    configuredProviders.includes(settings.ai_provider) || settings.has_api_key;
+  const hasSelectedKey = configuredProviders.includes(settings.ai_provider);
+  const displayedModelPresets =
+    liveModels.length > 0 ? liveModels.slice(0, 12) : selectedProviderMeta.models;
 
   return (
     <AnimatePresence>
@@ -724,7 +801,7 @@ export const SettingsModal: React.FC = () => {
                         Unrestricted Full-App AI Authority
                       </div>
                       <p className="text-[11px]" style={{ color: "var(--text-muted)" }}>
-                        Every provider below gets full access to all 48 Pulse workflow tools (Tasks, Bulk Ops, Calendar, Storyboards, Multi-Account Socials, Captions, Automations, UI Navigation) + connected MCP servers. Each provider keeps its own key in Windows Credential Manager.
+                        Every provider below gets full access to all 60 Pulse workflow tools (Tasks, Bulk Ops, Calendar, Storyboards, Multi-Account Socials, Captions, Automations, Pulse-NOCA UI Control) + connected MCP servers. Each provider keeps its own key in Windows Credential Manager.
                       </p>
                     </div>
                   </div>
@@ -803,11 +880,41 @@ export const SettingsModal: React.FC = () => {
                       )}
                     </div>
 
-                    {/* Curated Model Presets */}
+                    {/* Live / Curated Model Presets */}
                     <div className="space-y-1.5">
-                      <span style={{ color: "var(--text-muted)" }}>Model ID (click a preset or type any model)</span>
-                      <div className="flex flex-wrap gap-1.5">
-                        {selectedProviderMeta.models.map((m) => (
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <span style={{ color: "var(--text-muted)" }}>
+                            Model ID (click a model or type any ID)
+                          </span>
+                          {liveModels.length > 0 && (
+                            <span className="px-1.5 py-0.5 rounded-md font-mono text-[9.5px] bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                              LIVE FROM API · {liveModels.length}
+                            </span>
+                          )}
+                        </div>
+                        {settings.ai_provider !== "local" && (
+                          <button
+                            type="button"
+                            disabled={loadingLiveModels}
+                            onClick={() =>
+                              void fetchLiveModels(settings.ai_provider, settings.ai_endpoint, {
+                                silent: false,
+                              })
+                            }
+                            className="flex items-center gap-1 px-2 py-1 rounded-lg border text-[10.5px] font-medium cursor-pointer hover:bg-white/10 disabled:opacity-50"
+                            style={{ borderColor: "var(--border-subtle)", color: "#67E8F9" }}
+                            title="Query this provider's live /models endpoint with your saved API key"
+                          >
+                            <RefreshCw
+                              className={`w-3 h-3 ${loadingLiveModels ? "animate-spin" : ""}`}
+                            />
+                            {loadingLiveModels ? "Fetching..." : "Fetch Live Models"}
+                          </button>
+                        )}
+                      </div>
+                      <div className="flex flex-wrap gap-1.5 max-h-[96px] overflow-y-auto pr-1">
+                        {displayedModelPresets.map((m) => (
                           <button
                             key={m}
                             type="button"

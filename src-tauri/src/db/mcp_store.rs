@@ -237,7 +237,7 @@ impl Database {
             mcp_server_port: get("mcp_server_port", "41937").parse().unwrap_or(41937),
             mcp_server_enabled: get("mcp_server_enabled", "true") == "true",
             ai_provider: get("ai_provider", "gemini"),
-            ai_model: get("ai_model", "gemini-2.5-flash"),
+            ai_model: get("ai_model", "gemini-3.5-flash-lite"),
             ai_endpoint: get("ai_endpoint", ""),
             has_api_key,
         })

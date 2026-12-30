@@ -850,6 +850,11 @@ export const api = {
       model: model ?? null,
       endpoint: endpoint ?? null,
     }),
+  listAiProviderModels: (provider: string, endpoint?: string) =>
+    invoke<string[]>("list_ai_provider_models", {
+      provider,
+      endpoint: endpoint ?? null,
+    }),
   getSystemMetrics: () => invoke<SystemMetrics>("get_system_metrics"),
   getAppVersion: () => invoke<string>("get_app_version"),
   checkForUpdates: (notify?: boolean) =>

@@ -332,7 +332,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   mcp_server_port: 41937,
   mcp_server_enabled: true,
   ai_provider: "gemini",
-  ai_model: "gemini-2.5-flash",
+  ai_model: "gemini-3.5-flash-lite",
   ai_endpoint: "",
   has_api_key: false,
 };

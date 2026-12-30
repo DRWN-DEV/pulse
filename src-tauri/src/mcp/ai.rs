@@ -120,22 +120,12 @@ pub async fn run_ai_command(
     );
 
     let key = api_key.unwrap_or_default();
-    let model = req
-        .model_override
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
-        .unwrap_or_else(|| {
-            if settings.ai_model.trim().is_empty()
-                || (req.provider_override.is_some()
-                    && req.provider_override.as_deref() != Some(settings.ai_provider.as_str()))
-            {
-                default_model_for(provider).to_string()
-            } else {
-                settings.ai_model.clone()
-            }
-        });
+    let model = resolve_provider_model(
+        provider,
+        req.model_override.as_deref(),
+        &settings.ai_provider,
+        &settings.ai_model,
+    );
 
     dispatch_provider_turn(
         None,
@@ -378,29 +368,19 @@ pub async fn run_ai_command_streaming(
                 .map(|h| format!("\n- {h}"))
                 .unwrap_or_default()
         );
-        let model = req
-            .model_override
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string)
-            .unwrap_or_else(|| {
-                if settings.ai_model.trim().is_empty()
-                    || (req.provider_override.is_some()
-                        && req.provider_override.as_deref() != Some(settings.ai_provider.as_str()))
-                {
-                    default_model_for(effective_provider).to_string()
-                } else {
-                    settings.ai_model.clone()
-                }
-            });
+        let model = resolve_provider_model(
+            effective_provider,
+            req.model_override.as_deref(),
+            &settings.ai_provider,
+            &settings.ai_model,
+        );
         let started = Instant::now();
         let _ = app.emit(
             "pulse://llm-engine-phase",
             json!({
                 "request_id": request_id,
                 "phase": "prefilling_kv",
-                "detail": format!("Running {} ({}) with full 48-tool Pulse authority...", effective_provider.to_uppercase(), model),
+                "detail": format!("Running {} ({}) with full 60-tool Pulse authority...", effective_provider.to_uppercase(), model),
                 "round": 1,
                 "max_rounds": 10
             }),
@@ -2028,17 +2008,107 @@ fn contains_any(haystack: &str, needles: &[&str]) -> bool {
     needles.iter().any(|n| haystack.contains(n))
 }
 
-fn default_model_for(provider: &str) -> &'static str {
+pub(crate) fn default_model_for(provider: &str) -> &'static str {
     match provider {
         "local" => "Ornith-1.5 9B",
-        "gemini" => "gemini-2.5-flash",
-        "anthropic" => "claude-sonnet-4-20250514",
-        "openrouter" => "anthropic/claude-sonnet-4",
+        "gemini" => "gemini-3.5-flash-lite",
+        "anthropic" => "claude-sonnet-5-6",
+        "openai" => "gpt-5-mini",
+        "openrouter" => "openrouter/free",
         "deepseek" => "deepseek-chat",
-        "groq" => "llama-3.3-70b-versatile",
+        "groq" => "openai/gpt-oss-20b",
         "ollama" => "llama3.2",
-        "custom" => "gpt-4.1-mini",
-        _ => "gpt-4.1-mini",
+        "custom" => "gpt-5-mini",
+        _ => "gpt-5-mini",
+    }
+}
+
+fn normalize_gemini_model(model: &str) -> &str {
+    let trimmed = model.trim();
+    trimmed.strip_prefix("models/").unwrap_or(trimmed)
+}
+
+fn model_matches_provider(provider: &str, model: &str) -> bool {
+    let m = model.trim().to_ascii_lowercase();
+    if m.is_empty() {
+        return false;
+    }
+    // Never send local GGUF display names to hosted cloud APIs
+    if provider != "local"
+        && provider != "ollama"
+        && provider != "custom"
+        && (m.contains("ornith") || m.contains("bonsai") || m.ends_with(".gguf"))
+    {
+        return false;
+    }
+    match provider {
+        "gemini" => {
+            let clean = m.strip_prefix("models/").unwrap_or(&m);
+            clean.starts_with("gemini") || clean.starts_with("gemma") || clean.starts_with("learnlm")
+        }
+        "anthropic" => m.starts_with("claude"),
+        "openai" => {
+            !m.starts_with("gemini")
+                && !m.starts_with("claude")
+                && !m.starts_with("deepseek")
+                && !m.contains('/')
+        }
+        "deepseek" => m.starts_with("deepseek"),
+        "groq" => !m.starts_with("gemini") && !m.starts_with("claude") && !m.starts_with("gpt-"),
+        _ => true,
+    }
+}
+
+fn resolve_provider_model(
+    provider: &str,
+    override_opt: Option<&str>,
+    saved_provider: &str,
+    saved_model: &str,
+) -> String {
+    if let Some(m) = override_opt.map(str::trim).filter(|s| !s.is_empty()) {
+        if model_matches_provider(provider, m) {
+            return if provider == "gemini" {
+                normalize_gemini_model(m).to_string()
+            } else {
+                m.to_string()
+            };
+        }
+    }
+    let trimmed_saved = saved_model.trim();
+    if !trimmed_saved.is_empty()
+        && saved_provider.eq_ignore_ascii_case(provider)
+        && model_matches_provider(provider, trimmed_saved)
+    {
+        return if provider == "gemini" {
+            normalize_gemini_model(trimmed_saved).to_string()
+        } else {
+            trimmed_saved.to_string()
+        };
+    }
+    default_model_for(provider).to_string()
+}
+
+fn uses_max_completion_tokens(provider: &str, model: &str) -> bool {
+    if provider == "openai" {
+        return true;
+    }
+    let m = model.trim().to_ascii_lowercase();
+    m.starts_with("gpt-5")
+        || m.starts_with("o1")
+        || m.starts_with("o3")
+        || m.starts_with("o4")
+        || m.starts_with("openai/gpt-5")
+        || m.starts_with("openai/o")
+}
+
+fn normalize_chat_completions_url(raw: &str) -> String {
+    let trimmed = raw.trim().trim_end_matches('/');
+    if trimmed.ends_with("/chat/completions") {
+        trimmed.to_string()
+    } else if trimmed.ends_with("/v1") {
+        format!("{trimmed}/chat/completions")
+    } else {
+        format!("{trimmed}/v1/chat/completions")
     }
 }
 
@@ -2049,21 +2119,475 @@ fn default_endpoint_for(provider: &str, custom_endpoint: &str) -> String {
         "deepseek" => "https://api.deepseek.com/v1/chat/completions".to_string(),
         "groq" => "https://api.groq.com/openai/v1/chat/completions".to_string(),
         "ollama" => {
-            if !custom.is_empty() && custom.contains("11434") {
-                custom.to_string()
+            if !custom.is_empty()
+                && (custom.contains("11434") || custom.to_ascii_lowercase().contains("ollama"))
+            {
+                normalize_chat_completions_url(custom)
             } else {
                 "http://127.0.0.1:11434/v1/chat/completions".to_string()
             }
         }
         "custom" => {
             if !custom.is_empty() {
-                custom.to_string()
+                normalize_chat_completions_url(custom)
             } else {
                 "https://api.openai.com/v1/chat/completions".to_string()
             }
         }
         _ => "https://api.openai.com/v1/chat/completions".to_string(),
     }
+}
+
+fn parse_error_message(raw_body: &str) -> String {
+    if let Ok(val) = serde_json::from_str::<Value>(raw_body) {
+        if let Some(msg) = val
+            .pointer("/error/message")
+            .and_then(|v| v.as_str())
+            .or_else(|| val.get("message").and_then(|v| v.as_str()))
+            .or_else(|| val.get("error").and_then(|v| v.as_str()))
+        {
+            if !msg.trim().is_empty() {
+                return msg.trim().to_string();
+            }
+        }
+    }
+    let snippet: String = raw_body.trim().chars().take(260).collect();
+    if snippet.is_empty() {
+        "request failed".to_string()
+    } else {
+        snippet
+    }
+}
+
+fn is_model_unavailable_error(status: reqwest::StatusCode, msg: &str) -> bool {
+    let lower = msg.to_ascii_lowercase();
+    status.as_u16() == 404
+        || contains_any(
+            &lower,
+            &[
+                "no longer available",
+                "model_not_found",
+                "model not found",
+                "does not exist",
+                "not found for api version",
+                "is not supported for generatecontent",
+                "has been decommissioned",
+                "has been deprecated",
+                "model_decommissioned",
+                "invalid model",
+                "unknown model",
+            ],
+        )
+}
+
+/// Extract a replacement model ID when a provider error explicitly recommends one
+/// (e.g. Google's `"Please update your code to use models/gemini-3.5-flash-lite"`).
+fn extract_recommended_model_from_error(provider: &str, err_msg: &str) -> Option<String> {
+    let lower = err_msg.to_ascii_lowercase();
+    for marker in [
+        "to use models/",
+        "use models/",
+        "use `models/",
+        "instead use ",
+        "try `",
+        "use `",
+    ] {
+        if let Some(pos) = lower.find(marker) {
+            let tail = &err_msg[pos + marker.len()..];
+            let cand: String = tail
+                .chars()
+                .take_while(|c| {
+                    c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/' | ':')
+                })
+                .collect();
+            let clean = cand.trim_end_matches('.').trim();
+            let normalized = if provider == "gemini" {
+                normalize_gemini_model(clean)
+            } else {
+                clean
+            };
+            if normalized.len() >= 4 && model_matches_provider(provider, normalized) {
+                return Some(normalized.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn gemini_model_rank(id: &str) -> i32 {
+    let m = id.to_ascii_lowercase();
+    let mut score = 0i32;
+    if m.starts_with("gemini-4") {
+        score += 500;
+    } else if m.starts_with("gemini-3.8") {
+        score += 460;
+    } else if m.starts_with("gemini-3.5") {
+        score += 440;
+    } else if m.starts_with("gemini-3") {
+        score += 400;
+    } else if m.starts_with("gemini-2.5") {
+        score += 300;
+    } else if m.starts_with("gemini-2.0") {
+        score += 200;
+    } else if m.starts_with("gemini-") {
+        score += 100;
+    }
+    if m.contains("flash-lite") {
+        score += 45;
+    } else if m.contains("flash") {
+        score += 40;
+    } else if m.contains("pro") {
+        score += 30;
+    }
+    if m.contains("preview") || m.contains("exp") {
+        score -= 15;
+    }
+    if m.contains("latest") {
+        score -= 5;
+    }
+    if m.ends_with("-001") || m.ends_with("-002") {
+        score -= 20;
+    }
+    score
+}
+
+fn openai_model_rank(id: &str) -> i32 {
+    let m = id.to_ascii_lowercase();
+    let mut score = 0i32;
+    if m.starts_with("gpt-6") {
+        score += 500;
+    } else if m.starts_with("gpt-5") {
+        score += 420;
+    } else if m.starts_with("o4") {
+        score += 360;
+    } else if m.starts_with("o3") {
+        score += 340;
+    } else if m.starts_with("gpt-4.1") {
+        score += 310;
+    } else if m.starts_with("gpt-4o") {
+        score += 260;
+    }
+    if m.contains("mini") {
+        score += 20;
+    }
+    if m.contains("nano") {
+        score += 10;
+    }
+    // Prefer un-dated aliases over dated snapshots (e.g. gpt-5-mini > gpt-5-mini-2026-03-01)
+    if m.contains("-202") {
+        score -= 30;
+    }
+    score
+}
+
+fn maybe_persist_upgraded_model(db: &Database, provider: &str, old_model: &str, new_model: &str) {
+    if old_model.eq_ignore_ascii_case(new_model) {
+        return;
+    }
+    if let Ok(settings) = db.get_app_settings(false) {
+        if settings.ai_provider.eq_ignore_ascii_case(provider)
+            && (settings.ai_model.trim().is_empty()
+                || normalize_gemini_model(&settings.ai_model)
+                    .eq_ignore_ascii_case(normalize_gemini_model(old_model)))
+        {
+            let _ = db.set_setting("ai_model", new_model);
+        }
+    }
+}
+
+/// Live dynamic model discovery across all 8 Cloud/API providers using the user's saved credentials.
+/// Prevents outdated/retired model IDs permanently by reading the real models active on the user's key!
+pub async fn list_provider_models(
+    db: &Database,
+    provider: &str,
+    endpoint_opt: Option<&str>,
+) -> Result<Vec<String>, String> {
+    let p = provider.trim().to_ascii_lowercase();
+    if p == "local" {
+        return Ok(vec![
+            "Ornith-1.5 9B".to_string(),
+            "Qwen 3.5 9B".to_string(),
+            "Ternary-Bonsai-2.5 27B".to_string(),
+            "Qwen 3.5 14B".to_string(),
+            "Qwen 3.5 27B".to_string(),
+        ]);
+    }
+    let settings = db.get_app_settings(false)?;
+    let key = load_provider_api_key(&p).unwrap_or_default();
+    if !matches!(p.as_str(), "ollama" | "custom" | "openrouter") && key.is_empty() {
+        return Err(format!(
+            "No API key saved for `{p}` yet. Save your key first to fetch live models."
+        ));
+    }
+
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(15))
+        .build()
+        .map_err(|e| e.to_string())?;
+
+    match p.as_str() {
+        "gemini" => {
+            let resp = client
+                .get("https://generativelanguage.googleapis.com/v1beta/models?pageSize=100")
+                .header("x-goog-api-key", &key)
+                .send()
+                .await
+                .map_err(|e| format!("Gemini models list unreachable: {e}"))?;
+            let status = resp.status();
+            let raw = resp.text().await.unwrap_or_default();
+            if !status.is_success() {
+                return Err(format!(
+                    "Gemini models error ({status}): {}",
+                    parse_error_message(&raw)
+                ));
+            }
+            let val: Value = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+            let mut models: Vec<String> = val
+                .get("models")
+                .and_then(|v| v.as_array())
+                .into_iter()
+                .flatten()
+                .filter_map(|m| {
+                    let methods = m
+                        .get("supportedGenerationMethods")
+                        .and_then(|a| a.as_array())?;
+                    let supports_gen = methods
+                        .iter()
+                        .any(|x| x.as_str() == Some("generateContent"));
+                    if !supports_gen {
+                        return None;
+                    }
+                    let name = m.get("name").and_then(|s| s.as_str())?;
+                    let id = normalize_gemini_model(name);
+                    let lower = id.to_ascii_lowercase();
+                    if contains_any(
+                        &lower,
+                        &[
+                            "embedding",
+                            "imagen",
+                            "veo",
+                            "aqa",
+                            "tts",
+                            "audio",
+                            "robotics",
+                            "computer-use",
+                            "lyria",
+                            "bisheng",
+                            "image-generation",
+                            "-image",
+                        ],
+                    ) {
+                        return None;
+                    }
+                    if !lower.starts_with("gemini") {
+                        return None;
+                    }
+                    Some(id.to_string())
+                })
+                .collect();
+            models.sort_by_key(|m| std::cmp::Reverse(gemini_model_rank(m)));
+            models.dedup();
+            models.truncate(24);
+            Ok(models)
+        }
+        "anthropic" => {
+            let resp = client
+                .get("https://api.anthropic.com/v1/models?limit=40")
+                .header("x-api-key", &key)
+                .header("anthropic-version", "2023-06-01")
+                .send()
+                .await
+                .map_err(|e| format!("Anthropic models list unreachable: {e}"))?;
+            let status = resp.status();
+            let raw = resp.text().await.unwrap_or_default();
+            if !status.is_success() {
+                return Err(format!(
+                    "Anthropic models error ({status}): {}",
+                    parse_error_message(&raw)
+                ));
+            }
+            let val: Value = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+            let mut models: Vec<String> = val
+                .get("data")
+                .and_then(|v| v.as_array())
+                .into_iter()
+                .flatten()
+                .filter_map(|m| m.get("id").and_then(|s| s.as_str()).map(str::to_string))
+                .collect();
+            models.dedup();
+            models.truncate(24);
+            Ok(models)
+        }
+        "ollama" => {
+            let ep = default_endpoint_for("ollama", endpoint_opt.unwrap_or(&settings.ai_endpoint));
+            let base = ep
+                .trim_end_matches("/v1/chat/completions")
+                .trim_end_matches("/chat/completions")
+                .trim_end_matches('/');
+            let url = format!("{base}/api/tags");
+            let resp = client
+                .get(&url)
+                .send()
+                .await
+                .map_err(|e| format!("Ollama unreachable at {url}: {e}"))?;
+            let status = resp.status();
+            let raw = resp.text().await.unwrap_or_default();
+            if !status.is_success() {
+                return Err(format!(
+                    "Ollama error ({status}): {}",
+                    parse_error_message(&raw)
+                ));
+            }
+            let val: Value = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+            let mut models: Vec<String> = val
+                .get("models")
+                .and_then(|v| v.as_array())
+                .into_iter()
+                .flatten()
+                .filter_map(|m| m.get("name").and_then(|s| s.as_str()).map(str::to_string))
+                .collect();
+            models.dedup();
+            Ok(models)
+        }
+        _ => {
+            let models_url = match p.as_str() {
+                "openai" => "https://api.openai.com/v1/models".to_string(),
+                "openrouter" => "https://openrouter.ai/api/v1/models".to_string(),
+                "deepseek" => "https://api.deepseek.com/models".to_string(),
+                "groq" => "https://api.groq.com/openai/v1/models".to_string(),
+                _ => {
+                    let ep =
+                        default_endpoint_for(&p, endpoint_opt.unwrap_or(&settings.ai_endpoint));
+                    if let Some(stripped) = ep.strip_suffix("/chat/completions") {
+                        format!("{stripped}/models")
+                    } else {
+                        format!("{}/models", ep.trim_end_matches('/'))
+                    }
+                }
+            };
+            let mut req_builder = client.get(&models_url);
+            if !key.is_empty() {
+                req_builder = req_builder.bearer_auth(&key);
+            }
+            if p == "openrouter" {
+                req_builder = req_builder
+                    .header("HTTP-Referer", "https://pulse-command.local")
+                    .header("X-Title", "Pulse Command OS");
+            }
+            let resp = req_builder
+                .send()
+                .await
+                .map_err(|e| format!("{p} models unreachable at {models_url}: {e}"))?;
+            let status = resp.status();
+            let raw = resp.text().await.unwrap_or_default();
+            if !status.is_success() {
+                return Err(format!(
+                    "{p} models error ({status}): {}",
+                    parse_error_message(&raw)
+                ));
+            }
+            let val: Value = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+            let mut models: Vec<String> = val
+                .get("data")
+                .and_then(|v| v.as_array())
+                .into_iter()
+                .flatten()
+                .filter_map(|m| m.get("id").and_then(|s| s.as_str()).map(str::to_string))
+                .collect();
+
+            if p == "openai" {
+                models.retain(|id| {
+                    let l = id.to_ascii_lowercase();
+                    (l.starts_with("gpt-")
+                        || l.starts_with("o1")
+                        || l.starts_with("o3")
+                        || l.starts_with("o4")
+                        || l.starts_with("chatgpt-"))
+                        && !contains_any(
+                            &l,
+                            &[
+                                "audio",
+                                "realtime",
+                                "transcribe",
+                                "tts",
+                                "whisper",
+                                "dall-e",
+                                "embedding",
+                                "moderation",
+                                "sora",
+                                "image",
+                                "search",
+                                "instruct",
+                            ],
+                        )
+                });
+                models.sort_by_key(|m| std::cmp::Reverse(openai_model_rank(m)));
+                models.truncate(24);
+            } else if p == "groq" {
+                models.retain(|id| {
+                    let l = id.to_ascii_lowercase();
+                    !contains_any(
+                        &l,
+                        &["whisper", "tts", "playai", "guard", "orpheus", "safeguard"],
+                    )
+                });
+                models.truncate(24);
+            } else if p == "openrouter" {
+                // Prioritize frontier chat models & free routers at the top of OpenRouter's huge catalog
+                let mut priority: Vec<String> = Vec::new();
+                let mut rest: Vec<String> = Vec::new();
+                for m in models {
+                    let l = m.to_ascii_lowercase();
+                    if m == "openrouter/free"
+                        || m == "openrouter/auto"
+                        || l.ends_with(":free")
+                        || l.starts_with("anthropic/claude-")
+                        || l.starts_with("google/gemini-")
+                        || l.starts_with("openai/gpt-5")
+                        || l.starts_with("openai/gpt-4.1")
+                        || l.starts_with("deepseek/deepseek-")
+                    {
+                        priority.push(m);
+                    } else {
+                        rest.push(m);
+                    }
+                }
+                priority.extend(rest);
+                priority.truncate(32);
+                models = priority;
+            } else {
+                models.truncate(32);
+            }
+            models.dedup();
+            Ok(models)
+        }
+    }
+}
+
+async fn resolve_fallback_model(
+    db: &Database,
+    provider: &str,
+    failed_model: &str,
+    err_msg: &str,
+    endpoint_opt: Option<&str>,
+) -> Option<String> {
+    if let Some(rec) = extract_recommended_model_from_error(provider, err_msg) {
+        if !rec.eq_ignore_ascii_case(failed_model) {
+            return Some(rec);
+        }
+    }
+    if let Ok(live) = list_provider_models(db, provider, endpoint_opt).await {
+        for cand in live {
+            if !cand.eq_ignore_ascii_case(failed_model) {
+                return Some(cand);
+            }
+        }
+    }
+    let def = default_model_for(provider);
+    if !def.eq_ignore_ascii_case(failed_model) {
+        return Some(def.to_string());
+    }
+    None
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2160,6 +2684,7 @@ async fn dispatch_provider_turn(
 }
 
 /// Live connection verifier for Settings → AI & Cloud APIs ("Test Connection" button).
+/// Automatically discovers & upgrades retired/404 model IDs against the user's real API key!
 pub async fn test_provider_connection(
     db: &Database,
     provider: &str,
@@ -2172,91 +2697,180 @@ pub async fn test_provider_connection(
     if !matches!(p.as_str(), "ollama" | "custom" | "local") && key.is_empty() {
         return Err(format!("No API key saved for `{p}` yet. Paste & save your key first."));
     }
-    let model = model_opt
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| default_model_for(&p));
+    let initial_model = resolve_provider_model(&p, model_opt, &settings.ai_provider, &settings.ai_model);
     let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(20))
+        .timeout(std::time::Duration::from_secs(25))
         .build()
         .map_err(|e| e.to_string())?;
     let t0 = Instant::now();
 
-    match p.as_str() {
-        "gemini" => {
-            let url = format!(
-                "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={key}"
-            );
-            let resp = client
-                .post(&url)
-                .json(&json!({
-                    "contents": [{ "role": "user", "parts": [{ "text": "Reply with OK" }] }],
-                    "generationConfig": { "maxOutputTokens": 8 }
-                }))
-                .send()
-                .await
-                .map_err(|e| format!("Gemini unreachable: {e}"))?;
-            let status = resp.status();
-            let val: Value = resp.json().await.map_err(|e| e.to_string())?;
-            if !status.is_success() {
-                return Err(format!("Gemini error ({status}): {}", val.pointer("/error/message").and_then(|v| v.as_str()).unwrap_or("request failed")));
+    let mut current_model = initial_model.clone();
+    let mut upgraded_from: Option<String> = None;
+
+    for attempt in 0..2 {
+        match p.as_str() {
+            "gemini" => {
+                let clean_model = normalize_gemini_model(&current_model);
+                let url = format!(
+                    "https://generativelanguage.googleapis.com/v1beta/models/{clean_model}:generateContent"
+                );
+                let resp = client
+                    .post(&url)
+                    .header("x-goog-api-key", &key)
+                    .json(&json!({
+                        "contents": [{ "role": "user", "parts": [{ "text": "Reply with OK" }] }],
+                        "generationConfig": { "maxOutputTokens": 128 }
+                    }))
+                    .send()
+                    .await
+                    .map_err(|e| format!("Gemini unreachable: {e}"))?;
+                let status = resp.status();
+                let raw = resp.text().await.unwrap_or_default();
+                if status.is_success() {
+                    if let Some(old) = upgraded_from {
+                        maybe_persist_upgraded_model(db, "gemini", &old, clean_model);
+                        return Ok(format!(
+                            "Connected to Google Gemini `{clean_model}` (auto-upgraded from retired `{old}` · {}ms)",
+                            t0.elapsed().as_millis()
+                        ));
+                    }
+                    return Ok(format!(
+                        "Connected to Google Gemini `{clean_model}` ({}ms)",
+                        t0.elapsed().as_millis()
+                    ));
+                }
+                let err_msg = parse_error_message(&raw);
+                if attempt == 0 && is_model_unavailable_error(status, &err_msg) {
+                    if let Some(fallback) =
+                        resolve_fallback_model(db, "gemini", clean_model, &err_msg, endpoint_opt)
+                            .await
+                    {
+                        upgraded_from = Some(clean_model.to_string());
+                        current_model = fallback;
+                        continue;
+                    }
+                }
+                return Err(format!("Gemini error ({status}): {err_msg}"));
             }
-            Ok(format!("Connected to Google Gemini `{model}` ({}ms)", t0.elapsed().as_millis()))
-        }
-        "anthropic" => {
-            let resp = client
-                .post("https://api.anthropic.com/v1/messages")
-                .header("x-api-key", &key)
-                .header("anthropic-version", "2023-06-01")
-                .json(&json!({
-                    "model": model,
-                    "max_tokens": 12,
-                    "messages": [{ "role": "user", "content": "Reply OK" }]
-                }))
-                .send()
-                .await
-                .map_err(|e| format!("Anthropic unreachable: {e}"))?;
-            let status = resp.status();
-            let val: Value = resp.json().await.map_err(|e| e.to_string())?;
-            if !status.is_success() {
-                return Err(format!("Anthropic error ({status}): {}", val.pointer("/error/message").and_then(|v| v.as_str()).unwrap_or("request failed")));
+            "anthropic" => {
+                let resp = client
+                    .post("https://api.anthropic.com/v1/messages")
+                    .header("x-api-key", &key)
+                    .header("anthropic-version", "2023-06-01")
+                    .json(&json!({
+                        "model": current_model,
+                        "max_tokens": 32,
+                        "messages": [{ "role": "user", "content": "Reply OK" }]
+                    }))
+                    .send()
+                    .await
+                    .map_err(|e| format!("Anthropic unreachable: {e}"))?;
+                let status = resp.status();
+                let raw = resp.text().await.unwrap_or_default();
+                if status.is_success() {
+                    if let Some(old) = upgraded_from {
+                        maybe_persist_upgraded_model(db, "anthropic", &old, &current_model);
+                        return Ok(format!(
+                            "Connected to Anthropic Claude `{current_model}` (auto-upgraded from `{old}` · {}ms)",
+                            t0.elapsed().as_millis()
+                        ));
+                    }
+                    return Ok(format!(
+                        "Connected to Anthropic Claude `{current_model}` ({}ms)",
+                        t0.elapsed().as_millis()
+                    ));
+                }
+                let err_msg = parse_error_message(&raw);
+                if attempt == 0 && is_model_unavailable_error(status, &err_msg) {
+                    if let Some(fallback) = resolve_fallback_model(
+                        db,
+                        "anthropic",
+                        &current_model,
+                        &err_msg,
+                        endpoint_opt,
+                    )
+                    .await
+                    {
+                        upgraded_from = Some(current_model);
+                        current_model = fallback;
+                        continue;
+                    }
+                }
+                return Err(format!("Anthropic error ({status}): {err_msg}"));
             }
-            Ok(format!("Connected to Anthropic Claude `{model}` ({}ms)", t0.elapsed().as_millis()))
-        }
-        _ => {
-            let ep = default_endpoint_for(&p, endpoint_opt.unwrap_or(&settings.ai_endpoint));
-            let mut req_builder = client.post(&ep).json(&json!({
-                "model": model,
-                "max_tokens": 12,
-                "messages": [{ "role": "user", "content": "Reply OK" }]
-            }));
-            if !key.is_empty() {
-                req_builder = req_builder.bearer_auth(&key);
-            } else if p == "ollama" {
-                req_builder = req_builder.bearer_auth("ollama");
+            _ => {
+                let ep = default_endpoint_for(&p, endpoint_opt.unwrap_or(&settings.ai_endpoint));
+                let mut use_completion_tokens = uses_max_completion_tokens(&p, &current_model);
+                for tok_try in 0..2 {
+                    let mut payload = json!({
+                        "model": current_model,
+                        "messages": [{ "role": "user", "content": "Reply OK" }]
+                    });
+                    if use_completion_tokens {
+                        payload["max_completion_tokens"] = json!(128);
+                    } else {
+                        payload["max_tokens"] = json!(64);
+                    }
+                    let mut req_builder = client.post(&ep).json(&payload);
+                    if !key.is_empty() {
+                        req_builder = req_builder.bearer_auth(&key);
+                    } else if p == "ollama" {
+                        req_builder = req_builder.bearer_auth("ollama");
+                    }
+                    if p == "openrouter" {
+                        req_builder = req_builder
+                            .header("HTTP-Referer", "https://pulse-command.local")
+                            .header("X-Title", "Pulse Command OS");
+                    }
+                    let resp = req_builder
+                        .send()
+                        .await
+                        .map_err(|e| format!("{p} unreachable at {ep}: {e}"))?;
+                    let status = resp.status();
+                    let raw = resp.text().await.unwrap_or_default();
+                    if status.is_success() {
+                        if let Some(old) = upgraded_from {
+                            maybe_persist_upgraded_model(db, &p, &old, &current_model);
+                            return Ok(format!(
+                                "Connected to {} `{current_model}` (auto-upgraded from `{old}` · {}ms)",
+                                p.to_uppercase(),
+                                t0.elapsed().as_millis()
+                            ));
+                        }
+                        return Ok(format!(
+                            "Connected to {} `{current_model}` ({}ms)",
+                            p.to_uppercase(),
+                            t0.elapsed().as_millis()
+                        ));
+                    }
+                    let err_msg = parse_error_message(&raw);
+                    let err_lower = err_msg.to_ascii_lowercase();
+                    if tok_try == 0
+                        && !use_completion_tokens
+                        && err_lower.contains("max_completion_tokens")
+                    {
+                        use_completion_tokens = true;
+                        continue;
+                    }
+                    if attempt == 0 && is_model_unavailable_error(status, &err_msg) {
+                        if let Some(fallback) =
+                            resolve_fallback_model(db, &p, &current_model, &err_msg, endpoint_opt)
+                                .await
+                        {
+                            upgraded_from = Some(current_model);
+                            current_model = fallback;
+                            break;
+                        }
+                    }
+                    return Err(format!("{p} error ({status}): {err_msg}"));
+                }
             }
-            if p == "openrouter" {
-                req_builder = req_builder
-                    .header("HTTP-Referer", "https://pulse-command.local")
-                    .header("X-Title", "Pulse Command OS");
-            }
-            let resp = req_builder
-                .send()
-                .await
-                .map_err(|e| format!("{p} unreachable at {ep}: {e}"))?;
-            let status = resp.status();
-            let val: Value = resp.json().await.map_err(|e| e.to_string())?;
-            if !status.is_success() {
-                return Err(format!(
-                    "{p} error ({status}): {}",
-                    val.pointer("/error/message")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("request failed")
-                ));
-            }
-            Ok(format!("Connected to {} `{model}` ({}ms)", p.to_uppercase(), t0.elapsed().as_millis()))
         }
     }
+
+    Err(format!(
+        "Could not verify connection for `{p}` with model `{current_model}`."
+    ))
 }
 
 async fn invoke_dispatched_tool(
@@ -2368,10 +2982,12 @@ async fn run_openai_compat_loop(
 
     let mut traces: Vec<AiToolCallTrace> = Vec::new();
     let req_id_str = request_id.unwrap_or("cloud");
+    let mut active_model = model.trim().to_string();
+    let mut retried_fallback = false;
 
     for round in 0..10 {
         let mut body = json!({
-            "model": model,
+            "model": active_model,
             "messages": messages
         });
         if !tool_specs.is_empty() {
@@ -2401,13 +3017,32 @@ async fn run_openai_compat_loop(
         })?;
 
         let status = resp.status();
-        let val: Value = resp
-            .json()
-            .await
-            .map_err(|e| format!("Invalid LLM JSON response: {e}"))?;
+        let raw_body = resp.text().await.unwrap_or_default();
         if !status.is_success() {
-            return Err(format!("LLM API error ({status}): {val}"));
+            let err_msg = parse_error_message(&raw_body);
+            if !retried_fallback && is_model_unavailable_error(status, &err_msg) {
+                if let Some(fallback) = resolve_fallback_model(
+                    db,
+                    provider_name,
+                    &active_model,
+                    &err_msg,
+                    Some(endpoint),
+                )
+                .await
+                {
+                    maybe_persist_upgraded_model(db, provider_name, &active_model, &fallback);
+                    active_model = fallback;
+                    retried_fallback = true;
+                    continue;
+                }
+            }
+            return Err(format!(
+                "{} API error ({status}): {err_msg}",
+                provider_name.to_uppercase()
+            ));
         }
+        let val: Value = serde_json::from_str(&raw_body)
+            .map_err(|e| format!("Invalid LLM JSON response: {e}"))?;
 
         let msg = val
             .pointer("/choices/0/message")
@@ -2458,11 +3093,27 @@ async fn run_openai_compat_loop(
             }
         }
 
-        let text = msg
-            .get("content")
-            .and_then(|c| c.as_str())
-            .unwrap_or("Done.")
-            .to_string();
+        let visible_text = match msg.get("content") {
+            Some(Value::String(s)) => s.clone(),
+            Some(Value::Array(arr)) => arr
+                .iter()
+                .filter_map(|part| part.get("text").and_then(|t| t.as_str()))
+                .collect::<Vec<_>>()
+                .join("\n"),
+            _ => String::new(),
+        };
+        let reasoning = msg
+            .get("reasoning_content")
+            .and_then(|r| r.as_str())
+            .unwrap_or("")
+            .trim();
+        let text = if !visible_text.trim().is_empty() && !reasoning.is_empty() {
+            format!("<think>\n{reasoning}\n</think>\n\n{}", visible_text.trim())
+        } else if !visible_text.trim().is_empty() {
+            visible_text
+        } else {
+            "Done.".to_string()
+        };
         return Ok(AiChatMessage {
             role: "assistant".to_string(),
             content: text,
@@ -2518,36 +3169,68 @@ async fn run_gemini_loop(
         .timeout(std::time::Duration::from_secs(120))
         .build()
         .map_err(|e| e.to_string())?;
-    let url = format!(
-        "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
-    );
 
-    let mut contents: Vec<Value> = history
-        .iter()
-        .filter(|m| m.role == "user" || m.role == "assistant")
-        .map(|m| {
-            json!({
-                "role": if m.role == "assistant" { "model" } else { "user" },
-                "parts": [{ "text": m.content }]
-            })
-        })
-        .collect();
+    // Normalize turns so Gemini 3+ strict role-alternation never triggers HTTP 400
+    let mut contents: Vec<Value> = Vec::new();
+    for m in history {
+        if m.role != "user" && m.role != "assistant" {
+            continue;
+        }
+        let cleaned = strip_think_blocks_completely(&m.content);
+        let text = cleaned.trim();
+        if text.is_empty() {
+            continue;
+        }
+        let role = if m.role == "assistant" { "model" } else { "user" };
+        if contents.is_empty() && role != "user" {
+            continue;
+        }
+        if let Some(last) = contents.last_mut() {
+            if last.get("role").and_then(|r| r.as_str()) == Some(role) {
+                if let Some(parts) = last.get_mut("parts").and_then(|p| p.as_array_mut()) {
+                    parts.push(json!({ "text": text }));
+                }
+                continue;
+            }
+        }
+        contents.push(json!({
+            "role": role,
+            "parts": [{ "text": text }]
+        }));
+    }
+    if contents.is_empty() {
+        contents.push(json!({ "role": "user", "parts": [{ "text": "Hello" }] }));
+    }
 
     let fn_decls: Vec<Value> = tools
         .iter()
         .map(|t| {
-            json!({
+            let mut decl = json!({
                 "name": t.exposed_name,
                 "description": t.description,
-                "parameters": sanitize_gemini_schema(&t.schema)
-            })
+            });
+            let params = sanitize_gemini_schema(&t.schema);
+            if params
+                .get("properties")
+                .and_then(|p| p.as_object())
+                .map(|o| !o.is_empty())
+                .unwrap_or(false)
+            {
+                decl["parameters"] = params;
+            }
+            decl
         })
         .collect();
 
     let mut traces: Vec<AiToolCallTrace> = Vec::new();
     let req_id_str = request_id.unwrap_or("gemini");
+    let mut active_model = normalize_gemini_model(model).to_string();
+    let mut retried_fallback = false;
 
     for round in 0..10 {
+        let url = format!(
+            "https://generativelanguage.googleapis.com/v1beta/models/{active_model}:generateContent"
+        );
         let mut body = json!({
             "systemInstruction": { "parts": [{ "text": system_prompt }] },
             "contents": contents
@@ -2558,15 +3241,29 @@ async fn run_gemini_loop(
 
         let resp = client
             .post(&url)
+            .header("x-goog-api-key", api_key)
             .json(&body)
             .send()
             .await
             .map_err(|e| format!("Gemini request failed: {e}"))?;
         let status = resp.status();
-        let val: Value = resp.json().await.map_err(|e| e.to_string())?;
+        let raw_body = resp.text().await.unwrap_or_default();
         if !status.is_success() {
-            return Err(format!("Gemini API error ({status}): {val}"));
+            let err_msg = parse_error_message(&raw_body);
+            if !retried_fallback && is_model_unavailable_error(status, &err_msg) {
+                if let Some(fallback) =
+                    resolve_fallback_model(db, "gemini", &active_model, &err_msg, None).await
+                {
+                    maybe_persist_upgraded_model(db, "gemini", &active_model, &fallback);
+                    active_model = fallback;
+                    retried_fallback = true;
+                    continue;
+                }
+            }
+            return Err(format!("Gemini API error ({status}): {err_msg}"));
         }
+        let val: Value =
+            serde_json::from_str(&raw_body).map_err(|e| format!("Invalid Gemini JSON: {e}"))?;
 
         let candidate_content = val
             .pointer("/candidates/0/content")
@@ -2584,6 +3281,7 @@ async fn run_gemini_loop(
             .collect();
 
         if !fn_calls.is_empty() {
+            // Preserve full `candidate_content` verbatim (including Gemini 3+ `thoughtSignature`!)
             contents.push(candidate_content.clone());
             let mut response_parts = Vec::new();
             for p in fn_calls {
@@ -2620,14 +3318,37 @@ async fn run_gemini_loop(
             continue;
         }
 
-        let text = parts
-            .iter()
-            .filter_map(|p| p.get("text").and_then(|t| t.as_str()))
-            .collect::<Vec<_>>()
-            .join("\n");
+        // Separate Gemini 3+ internal thought parts (`"thought": true`) from visible spoken/chat text
+        let mut thought_parts: Vec<&str> = Vec::new();
+        let mut visible_parts: Vec<&str> = Vec::new();
+        for p in &parts {
+            if let Some(t) = p.get("text").and_then(|v| v.as_str()) {
+                if p.get("thought").and_then(|b| b.as_bool()) == Some(true) {
+                    if !t.trim().is_empty() {
+                        thought_parts.push(t.trim());
+                    }
+                } else if !t.trim().is_empty() {
+                    visible_parts.push(t);
+                }
+            }
+        }
+        let visible_text = visible_parts.join("\n");
+        let content = if !visible_text.trim().is_empty() && !thought_parts.is_empty() {
+            format!(
+                "<think>\n{}\n</think>\n\n{}",
+                thought_parts.join("\n"),
+                visible_text.trim()
+            )
+        } else if !visible_text.trim().is_empty() {
+            visible_text
+        } else if !thought_parts.is_empty() {
+            thought_parts.join("\n")
+        } else {
+            "Done.".to_string()
+        };
         return Ok(AiChatMessage {
             role: "assistant".to_string(),
-            content: if text.is_empty() { "Done.".to_string() } else { text },
+            content,
             tool_calls: if traces.is_empty() { None } else { Some(traces) },
             timestamp: Utc::now().to_rfc3339(),
         });
@@ -2658,11 +3379,34 @@ async fn run_anthropic_loop(
         .build()
         .map_err(|e| e.to_string())?;
 
-    let mut messages: Vec<Value> = history
-        .iter()
-        .filter(|m| m.role == "user" || m.role == "assistant")
-        .map(|m| json!({ "role": m.role, "content": m.content }))
-        .collect();
+    // Normalize turns so Anthropic always starts with "user" and strictly alternates roles
+    let mut messages: Vec<Value> = Vec::new();
+    for m in history {
+        if m.role != "user" && m.role != "assistant" {
+            continue;
+        }
+        let cleaned = strip_think_blocks_completely(&m.content);
+        let text = cleaned.trim();
+        if text.is_empty() {
+            continue;
+        }
+        if messages.is_empty() && m.role != "user" {
+            continue;
+        }
+        if let Some(last) = messages.last_mut() {
+            if last.get("role").and_then(|r| r.as_str()) == Some(m.role.as_str()) {
+                if let Some(prev) = last.get("content").and_then(|c| c.as_str()).map(str::to_string)
+                {
+                    last["content"] = json!(format!("{prev}\n\n{text}"));
+                }
+                continue;
+            }
+        }
+        messages.push(json!({ "role": m.role, "content": text }));
+    }
+    if messages.is_empty() {
+        messages.push(json!({ "role": "user", "content": "Hello" }));
+    }
 
     let tool_specs: Vec<Value> = tools
         .iter()
@@ -2677,10 +3421,12 @@ async fn run_anthropic_loop(
 
     let mut traces: Vec<AiToolCallTrace> = Vec::new();
     let req_id_str = request_id.unwrap_or("anthropic");
+    let mut active_model = model.trim().to_string();
+    let mut retried_fallback = false;
 
     for round in 0..10 {
         let mut body = json!({
-            "model": model,
+            "model": active_model,
             "max_tokens": 4096,
             "system": system_prompt,
             "messages": messages
@@ -2698,10 +3444,23 @@ async fn run_anthropic_loop(
             .await
             .map_err(|e| format!("Anthropic request failed: {e}"))?;
         let status = resp.status();
-        let val: Value = resp.json().await.map_err(|e| e.to_string())?;
+        let raw_body = resp.text().await.unwrap_or_default();
         if !status.is_success() {
-            return Err(format!("Anthropic API error ({status}): {val}"));
+            let err_msg = parse_error_message(&raw_body);
+            if !retried_fallback && is_model_unavailable_error(status, &err_msg) {
+                if let Some(fallback) =
+                    resolve_fallback_model(db, "anthropic", &active_model, &err_msg, None).await
+                {
+                    maybe_persist_upgraded_model(db, "anthropic", &active_model, &fallback);
+                    active_model = fallback;
+                    retried_fallback = true;
+                    continue;
+                }
+            }
+            return Err(format!("Anthropic API error ({status}): {err_msg}"));
         }
+        let val: Value =
+            serde_json::from_str(&raw_body).map_err(|e| format!("Invalid Anthropic JSON: {e}"))?;
 
         let blocks = val
             .get("content")
@@ -2777,25 +3536,103 @@ async fn run_anthropic_loop(
     })
 }
 
+/// Sanitize JSON Schema for Gemini `functionDeclarations.parameters`.
+/// Properly recurses into `properties` as a field->schema map WITHOUT inserting a bogus `"type"`
+/// key into `properties`, flattens nullable array types, and drops unsupported JSON Schema keywords.
 fn sanitize_gemini_schema(schema: &Value) -> Value {
-    // Strip JSON schema keywords Gemini rejects (like $schema, additionalProperties)
-    match schema {
-        Value::Object(map) => {
-            let mut clean = serde_json::Map::new();
-            for (k, v) in map {
-                if matches!(k.as_str(), "$schema" | "additionalProperties" | "title" | "default") {
-                    continue;
+    let Value::Object(map) = schema else {
+        return json!({ "type": "object" });
+    };
+    let mut clean = serde_json::Map::new();
+
+    // Handle `type` (including JSON Schema array types like `["string", "null"]`)
+    if let Some(t) = map.get("type") {
+        match t {
+            Value::String(s) => {
+                clean.insert("type".to_string(), json!(s));
+            }
+            Value::Array(arr) => {
+                if let Some(primary) = arr
+                    .iter()
+                    .filter_map(|v| v.as_str())
+                    .find(|s| *s != "null")
+                {
+                    clean.insert("type".to_string(), json!(primary));
                 }
-                clean.insert(k.clone(), sanitize_gemini_schema(v));
             }
-            if !clean.contains_key("type") {
-                clean.insert("type".to_string(), json!("object"));
-            }
-            Value::Object(clean)
+            _ => {}
         }
-        Value::Array(arr) => Value::Array(arr.iter().map(sanitize_gemini_schema).collect()),
-        other => other.clone(),
     }
+
+    if let Some(desc) = map.get("description").and_then(|v| v.as_str()) {
+        clean.insert("description".to_string(), json!(desc));
+    }
+
+    if let Some(en) = map.get("enum").and_then(|v| v.as_array()) {
+        let str_vals: Vec<Value> = en
+            .iter()
+            .filter_map(|v| v.as_str().map(|s| json!(s)))
+            .collect();
+        if !str_vals.is_empty() {
+            clean.insert("enum".to_string(), Value::Array(str_vals));
+            clean
+                .entry("type".to_string())
+                .or_insert_with(|| json!("string"));
+        }
+    }
+
+    if let Some(props) = map.get("properties").and_then(|v| v.as_object()) {
+        let mut clean_props = serde_json::Map::new();
+        for (prop_name, prop_schema) in props {
+            clean_props.insert(prop_name.clone(), sanitize_gemini_schema(prop_schema));
+        }
+        if !clean_props.is_empty() {
+            clean.insert("properties".to_string(), Value::Object(clean_props));
+        }
+    }
+
+    if let Some(req) = map.get("required").and_then(|v| v.as_array()) {
+        let prop_keys = clean.get("properties").and_then(|p| p.as_object());
+        let valid_req: Vec<Value> = req
+            .iter()
+            .filter_map(|v| v.as_str())
+            .filter(|k| prop_keys.map(|pk| pk.contains_key(*k)).unwrap_or(false))
+            .map(|k| json!(k))
+            .collect();
+        if !valid_req.is_empty() {
+            clean.insert("required".to_string(), Value::Array(valid_req));
+        }
+    }
+
+    if let Some(items) = map.get("items") {
+        clean.insert("items".to_string(), sanitize_gemini_schema(items));
+        clean
+            .entry("type".to_string())
+            .or_insert_with(|| json!("array"));
+    }
+
+    if !clean.contains_key("type") {
+        // Infer type cleanly from anyOf/oneOf nullable wrappers if present
+        let inferred = map
+            .get("anyOf")
+            .or_else(|| map.get("oneOf"))
+            .and_then(|v| v.as_array())
+            .and_then(|arr| {
+                arr.iter().find_map(|opt| {
+                    opt.get("type")
+                        .and_then(|t| t.as_str())
+                        .filter(|s| *s != "null")
+                })
+            })
+            .unwrap_or(if clean.contains_key("properties") {
+                "object"
+            } else {
+                "string"
+            });
+        clean.insert("type".to_string(), json!(inferred));
+    }
+
+    Value::Object(clean)
 }
 
 fn try_offline_command(db: &Database, prompt: &str) -> Option<AiChatMessage> {
@@ -3186,16 +4023,12 @@ pub async fn run_cloud_automation_prompt(
             "No Cloud API key stored for `{provider}`. Configure Gemini / Claude / OpenAI / OpenRouter / DeepSeek / Groq in Settings → AI & Cloud APIs."
         )
     })?;
-    let model = model_override
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| {
-            if !settings.ai_model.trim().is_empty() && provider == settings.ai_provider {
-                settings.ai_model.clone()
-            } else {
-                default_model_for(provider).to_string()
-            }
-        });
+    let model = resolve_provider_model(
+        provider,
+        model_override,
+        &settings.ai_provider,
+        &settings.ai_model,
+    );
 
     let dispatch_tools = collect_dispatch_tools(mcp, enable_mcp_tools).await;
     let system_prompt = format!(
@@ -3347,16 +4180,12 @@ pub async fn run_intelligence_prompt(
         })?
     };
 
-    let model = model_override
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| {
-            if !settings.ai_model.trim().is_empty() && resolved_engine == settings.ai_provider {
-                settings.ai_model.clone()
-            } else {
-                default_model_for(&resolved_engine).to_string()
-            }
-        });
+    let model = resolve_provider_model(
+        &resolved_engine,
+        model_override,
+        &settings.ai_provider,
+        &settings.ai_model,
+    );
 
     let history = vec![AiChatMessage {
         role: "user".to_string(),
@@ -4590,5 +5419,51 @@ mod tests {
         assert_eq!(tools[0]["function"]["name"], "inspect_pulse");
         assert_eq!(tools[1]["function"]["name"], "execute_pulse_tool");
         assert_eq!(tools[2]["function"]["name"], "drive_ui");
+    }
+
+    #[test]
+    fn sanitizes_all_60_builtin_tool_schemas_cleanly_for_gemini() {
+        let defs = builtin_tool_definitions();
+        assert!(defs.len() >= 58);
+        for tool in defs {
+            let schema = tool.get("inputSchema").unwrap_or(&Value::Null);
+            let sanitized = sanitize_gemini_schema(schema);
+            if let Some(props) = sanitized.get("properties").and_then(|p| p.as_object()) {
+                // Regression guard: NEVER inject a bogus `"type": "object"` entry into `properties`!
+                for (prop_key, prop_val) in props {
+                    assert!(
+                        prop_val.is_object(),
+                        "Tool `{}` property `{}` must remain a schema object, got {prop_val}",
+                        tool["name"],
+                        prop_key
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn extracts_recommended_model_and_normalizes_endpoints_cleanly() {
+        let google_err = "This model models/gemini-2.5-flash is no longer available to new users. Please update your code to use models/gemini-3.5-flash-lite for the latest features.";
+        assert_eq!(
+            extract_recommended_model_from_error("gemini", google_err).as_deref(),
+            Some("gemini-3.5-flash-lite")
+        );
+        assert_eq!(
+            normalize_gemini_model("models/gemini-3.5-flash-lite"),
+            "gemini-3.5-flash-lite"
+        );
+        assert!(!model_matches_provider("gemini", "Ornith-1.5 9B"));
+        assert!(model_matches_provider("gemini", "gemini-3.5-flash-lite"));
+        assert_eq!(
+            default_endpoint_for("ollama", "http://127.0.0.1:11434"),
+            "http://127.0.0.1:11434/v1/chat/completions"
+        );
+        assert_eq!(
+            default_endpoint_for("custom", "http://127.0.0.1:1234/v1"),
+            "http://127.0.0.1:1234/v1/chat/completions"
+        );
+        assert!(uses_max_completion_tokens("openai", "gpt-5-mini"));
+        assert!(uses_max_completion_tokens("custom", "o4-mini"));
     }
 }

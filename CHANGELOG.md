@@ -3,6 +3,22 @@
 All notable changes to **Pulse** will be documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.9.4] - 2026-12-30
+
+### Fixed & Upgraded — All 8 Cloud AI Providers Repaired, Live Dynamic Model Discovery & Gemini 3+ Tool Schema Fix
+- **Root-Cause Google Gemini Fixes (`src-tauri/src/mcp/ai.rs`, `video/mod.rs`):**
+  - **Updated Retired 2025 Model Catalog + Live Auto-Upgrade:** Upgraded Gemini default from retired `gemini-2.5-flash` (`404 Not Found` for new API keys) to `gemini-3.5-flash-lite` / `gemini-3.8-flash`, stripped accidental `models/` prefixes, switched Gemini auth to the cleaner `x-goog-api-key` header, and bumped Test Connection `maxOutputTokens` to `128` for thinking models.
+  - **Fixed Critical `sanitize_gemini_schema` Tool-Calling Corruption:** Stopped blindly inserting a bogus `"type": "object"` property inside every tool's `"properties"` map (which caused Gemini HTTP `400 INVALID_ARGUMENT` on all 60 Pulse MCP tools), flattened nullable array types, and verified all 60 tools via unit test.
+  - **Gemini 3+ Thinking & Multi-Turn Safety:** Separated `"thought": true` internal reasoning parts cleanly into `<think>` blocks (preserving `thoughtSignature` verbatim during tool loops) and normalized alternating `user`/`model` turns.
+- **Fixed ALL Remaining Cloud & Local API Providers (`src-tauri/src/mcp/ai.rs`, `video/mod.rs`, `system/mod.rs`):**
+  - **OpenAI (`gpt-5-mini`, `gpt-5`, `o4-mini`, `gpt-4.1`):** Fixed HTTP 400 on GPT-5 / o-series reasoning models by using `max_completion_tokens` (with automatic retry fallback on custom servers).
+  - **Anthropic Claude (`claude-sonnet-5-6`, `claude-opus-5-6`, `claude-haiku-5-5`):** Normalized strict `user`/`assistant` turn alternation, added Anthropic Claude Vision support in Video Intelligence, and added clean JSON/non-JSON error parsing.
+  - **OpenRouter, DeepSeek, Groq, Ollama & Custom OpenAI:** Updated retired Groq/OpenRouter defaults (`openai/gpt-oss-20b`, `openai/gpt-oss-120b`, `qwen/qwen3.8-27b`, `openrouter/free`, `deepseek-flash`, `deepseek-v4-pro`), auto-normalized Ollama/Custom base URLs to `/v1/chat/completions`, preserved `reasoning_content`, and prevented per-provider API keys from bleeding across providers.
+  - **Video Intelligence Per-Provider Key Fix:** `video/mod.rs` now reads per-provider saved keys via `load_provider_api_key(&provider)` instead of the legacy single key.
+- **Live Dynamic Model Discovery + Self-Healing Auto-Fallback (`list_ai_provider_models`, `SettingsModal.tsx`):**
+  - Added live `/models` discovery across all 8 Cloud/API providers directly in **Settings → AI & Cloud APIs** (`LIVE FROM API` badge + 1-click **Fetch Live Models** + automatic fetch on Save Key).
+  - If any saved model ever gets retired (`404` / deprecated / decommissioned), `Test Connection` and live DARWIN chat automatically discover the newest working model on your actual API key, retry seamlessly, and persist the upgraded model ID.
+
 ## [1.9.3] - 2026-12-30
 
 ### Fixed & Added — Zero Mid-Sentence Voice Cutoffs, App-Wide Stability Hardening & Instant Microphone Selector

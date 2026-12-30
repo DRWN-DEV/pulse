@@ -260,8 +260,11 @@ pub fn load_provider_api_key(provider: &str) -> Option<String> {
             }
         }
     }
-    // Backwards-compatible fallback to single legacy AI key
-    load_ai_api_key()
+    // Backwards-compatible fallback to single legacy AI key ONLY when no per-provider keys exist yet
+    if list_configured_ai_providers().is_empty() {
+        return load_ai_api_key();
+    }
+    None
 }
 
 pub fn list_configured_ai_providers() -> Vec<String> {

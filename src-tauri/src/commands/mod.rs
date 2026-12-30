@@ -1116,6 +1116,15 @@ pub async fn test_ai_provider_connection(
 }
 
 #[tauri::command]
+pub async fn list_ai_provider_models(
+    state: State<'_, AppState>,
+    provider: String,
+    endpoint: Option<String>,
+) -> Result<Vec<String>, String> {
+    crate::mcp::ai::list_provider_models(&state.db, &provider, endpoint.as_deref()).await
+}
+
+#[tauri::command]
 pub async fn get_system_metrics(state: State<'_, AppState>) -> Result<SystemMetrics, String> {
     let total_social = state.db.count_social_accounts();
     let (social_active, social_sleeping) = state.social.counts(total_social);

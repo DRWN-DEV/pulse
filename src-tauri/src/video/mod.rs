@@ -761,7 +761,8 @@ async fn synthesize_video_intelligence(
             .ok()
             .flatten()
             .unwrap_or_default();
-        let api_key = crate::system::load_ai_api_key().filter(|k| !k.trim().is_empty());
+        let api_key = crate::system::load_provider_api_key(&provider)
+            .filter(|k| !k.trim().is_empty());
         if let Some(key) = api_key {
             let mut vision_imgs: Vec<Vec<u8>> = Vec::new();
             if let Some(first) = extract.keyframe_jpegs.first() {
@@ -776,6 +777,18 @@ async fn synthesize_video_intelligence(
                         .await
                 {
                     return (Some(parsed), "cloud_vision_gemini".to_string());
+                }
+            } else if provider == "anthropic" {
+                if let Some(parsed) = call_anthropic_vision(
+                    &key,
+                    &ai_model,
+                    system_prompt,
+                    &studio_prompt,
+                    &vision_imgs,
+                )
+                .await
+                {
+                    return (Some(parsed), "cloud_vision_anthropic".to_string());
                 }
             } else if provider == "openai" {
                 if let Some(parsed) =
@@ -799,10 +812,11 @@ async fn call_gemini_vision(
     user_prompt: &str,
     jpegs: &[Vec<u8>],
 ) -> Option<Value> {
-    let model_id = if model.trim().is_empty() || !model.contains("gemini") {
-        "gemini-2.0-flash"
+    let clean_in = model.trim().trim_start_matches("models/");
+    let model_id = if clean_in.is_empty() || !clean_in.to_ascii_lowercase().contains("gemini") {
+        "gemini-3.5-flash-lite"
     } else {
-        model.trim()
+        clean_in
     };
     let mut parts = vec![json!({ "text": format!("{system_prompt}\n\n{user_prompt}") })];
     for jpg in jpegs.iter().take(4) {
@@ -814,7 +828,7 @@ async fn call_gemini_vision(
         }));
     }
     let url = format!(
-        "https://generativelanguage.googleapis.com/v1beta/models/{model_id}:generateContent?key={api_key}"
+        "https://generativelanguage.googleapis.com/v1beta/models/{model_id}:generateContent"
     );
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(45))
@@ -822,6 +836,7 @@ async fn call_gemini_vision(
         .ok()?;
     let resp = client
         .post(&url)
+        .header("x-goog-api-key", api_key)
         .json(&json!({
             "contents": [{ "role": "user", "parts": parts }],
             "generationConfig": { "temperature": 0.45, "responseMimeType": "application/json" }
@@ -834,8 +849,69 @@ async fn call_gemini_vision(
     }
     let val: Value = resp.json().await.ok()?;
     let raw = val
-        .pointer("/candidates/0/content/parts/0/text")
-        .and_then(|v| v.as_str())?;
+        .pointer("/candidates/0/content/parts")
+        .and_then(|v| v.as_array())
+        .and_then(|arr| {
+            arr.iter()
+                .filter(|p| p.get("thought").and_then(|b| b.as_bool()) != Some(true))
+                .find_map(|p| p.get("text").and_then(|t| t.as_str()))
+        })?;
+    extract_json_object(raw)
+}
+
+async fn call_anthropic_vision(
+    api_key: &str,
+    model: &str,
+    system_prompt: &str,
+    user_prompt: &str,
+    jpegs: &[Vec<u8>],
+) -> Option<Value> {
+    let model_id = if model.trim().is_empty() || !model.to_ascii_lowercase().starts_with("claude") {
+        "claude-sonnet-5-6"
+    } else {
+        model.trim()
+    };
+    let mut content: Vec<Value> = Vec::new();
+    for jpg in jpegs.iter().take(4) {
+        content.push(json!({
+            "type": "image",
+            "source": {
+                "type": "base64",
+                "media_type": "image/jpeg",
+                "data": base64_encode(jpg)
+            }
+        }));
+    }
+    content.push(json!({ "type": "text", "text": user_prompt }));
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(45))
+        .build()
+        .ok()?;
+    let resp = client
+        .post("https://api.anthropic.com/v1/messages")
+        .header("x-api-key", api_key)
+        .header("anthropic-version", "2023-06-01")
+        .json(&json!({
+            "model": model_id,
+            "max_tokens": 2000,
+            "system": system_prompt,
+            "messages": [{ "role": "user", "content": content }]
+        }))
+        .send()
+        .await
+        .ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let val: Value = resp.json().await.ok()?;
+    let raw = val
+        .get("content")
+        .and_then(|c| c.as_array())
+        .and_then(|arr| {
+            arr.iter()
+                .filter(|b| b.get("type").and_then(|t| t.as_str()) == Some("text"))
+                .find_map(|b| b.get("text").and_then(|t| t.as_str()))
+        })?;
     extract_json_object(raw)
 }
 
@@ -847,7 +923,7 @@ async fn call_openai_vision(
     jpegs: &[Vec<u8>],
 ) -> Option<Value> {
     let model_id = if model.trim().is_empty() || model.contains("Ornith") || model.contains("Qwen") {
-        "gpt-4o-mini"
+        "gpt-5-mini"
     } else {
         model.trim()
     };
@@ -871,8 +947,7 @@ async fn call_openai_vision(
                 { "role": "system", "content": system_prompt },
                 { "role": "user", "content": content }
             ],
-            "temperature": 0.45,
-            "max_tokens": 2000
+            "max_completion_tokens": 2000
         }))
         .send()
         .await

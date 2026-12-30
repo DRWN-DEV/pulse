@@ -109,14 +109,14 @@ const QUICK_STARTERS = [
 
 const PROVIDER_DEFAULTS: Record<string, string> = {
   local: "Ornith-1.5 9B",
-  gemini: "gemini-2.5-flash",
-  anthropic: "claude-sonnet-4-20250514",
-  openai: "gpt-4.1-mini",
-  openrouter: "anthropic/claude-sonnet-4",
+  gemini: "gemini-3.5-flash-lite",
+  anthropic: "claude-sonnet-5-6",
+  openai: "gpt-5-mini",
+  openrouter: "openrouter/free",
   deepseek: "deepseek-chat",
-  groq: "llama-3.3-70b-versatile",
+  groq: "openai/gpt-oss-20b",
   ollama: "llama3.2",
-  custom: "gpt-4.1-mini",
+  custom: "gpt-5-mini",
 };
 
 function extractResultDate(result: unknown): string | null {

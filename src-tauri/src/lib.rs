@@ -521,6 +521,7 @@ pub fn run() {
             commands::save_api_key,
             commands::get_configured_ai_providers,
             commands::test_ai_provider_connection,
+            commands::list_ai_provider_models,
             commands::get_system_metrics,
             commands::get_app_version,
             commands::check_for_updates,
