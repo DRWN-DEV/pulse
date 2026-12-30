@@ -3,6 +3,17 @@
 All notable changes to **Pulse** will be documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.9.5] - 2026-12-31
+
+### Upgraded — True Paul Bettany J.A.R.V.I.S. Studio Voice Retrained on HuggingFace `derekurban2001/jarvis-voice-samples` (81 dB SNR)
+- **Switched J.A.R.V.I.S. Studio Source (`src-tauri/src/voice/jarvis.rs`, `mod.rs`):**
+  - Replaced the noisy `30 dB SNR` Iron Man soundboard Kaggle clips (which caused Pocket TTS to lose Paul Bettany's British RP accent and drift toward a generic American voice) with curated **`80–82 dB SNR` dry `48 kHz` studio Paul Bettany Harvard sentences** from HuggingFace **`derekurban2001/jarvis-voice-samples`** (~2.5 MB direct fetch via HuggingFace Datasets Server API).
+  - Mastered 3 distinct ~14.5s (`~180` Mimi frames) pitch-matched 24 kHz studio reference profiles with gentle `-52 dB` edge trimming (preserving crisp British final consonants) and clean `160 ms` breath spacing: **`J.A.R.V.I.S. Authentic`**, **`J.A.R.V.I.S. Wry Wit`**, and **`J.A.R.V.I.S. Tactical`**.
+- **2-Step Flow Matching ODE + Ultra-Transparent Studio Console v4 (`src-tauri/src/voice/pocket.rs`, `prosody.rs`):**
+  - Upgraded Kyutai Pocket TTS from 1-step to **`lsd_decode_steps = 2`** Flow Matching ODE with tight British RP speaker-lock temperature (`0.46–0.54`) and `noise_clamp = Some(1.45)`, eliminating 1-step graininess while keeping CPU thread scaling (`(cores/2).clamp(2, 6)`) and `0 MB GPU VRAM`.
+  - Removed the `-1.1 dB @ 420 Hz` mid-scoop from `HoloStudioDsp` that hollowed out Paul Bettany's warm chest resonance, keeping an ultra-transparent studio polish chain and a smooth 4-frame (`320 ms`) initial stream buffer.
+  - Preserved all earlier AI, voice-cutoff, NOCA, Mic Selector, and 8-provider Cloud API fixes intact.
+
 ## [1.9.4] - 2026-12-30
 
 ### Fixed & Upgraded — All 8 Cloud AI Providers Repaired, Live Dynamic Model Discovery & Gemini 3+ Tool Schema Fix

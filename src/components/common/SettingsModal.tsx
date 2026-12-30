@@ -193,21 +193,21 @@ export const SettingsModal: React.FC = () => {
       ? [
           {
             value: "jarvis_authentic",
-            label: "J.A.R.V.I.S. Authentic — Studio Master (Kaggle Dataset)",
+            label: "J.A.R.V.I.S. Authentic — Paul Bettany Studio Master (HF 81dB SNR)",
             dotColor: "#22D3EE",
             meta: "Default",
           },
           {
             value: "jarvis_wry",
-            label: "J.A.R.V.I.S. Wry Wit — Dry British Banter (Kaggle)",
+            label: "J.A.R.V.I.S. Wry Wit — Warm Velvet British RP (HF Studio)",
             dotColor: "#38BDF8",
             meta: "Studio",
           },
           {
             value: "jarvis_tactical",
-            label: "J.A.R.V.I.S. Tactical — Crisp Command Briefing (Kaggle)",
+            label: "J.A.R.V.I.S. Tactical — Crisp Command Briefing (HF Studio)",
             dotColor: "#34D399",
-            meta: "50dB SNR",
+            meta: "81dB SNR",
           },
         ]
       : []),
@@ -1609,7 +1609,7 @@ export const SettingsModal: React.FC = () => {
                         </div>
                       </div>
 
-                      {/* Authentic J.A.R.V.I.S. Studio Dataset Distiller (Kaggle fotiemconstant/jarvis-dataset) */}
+                      {/* Authentic J.A.R.V.I.S. Studio Dataset Distiller (HuggingFace derekurban2001/jarvis-voice-samples) */}
                       {isPocketEngine && (
                         <div
                           className="rounded-xl border p-2.5 flex flex-wrap items-center justify-between gap-2"
@@ -1622,7 +1622,7 @@ export const SettingsModal: React.FC = () => {
                         >
                           <div className="space-y-0.5 min-w-0">
                             <div className="text-[11px] font-semibold flex items-center gap-1.5">
-                              <span>Authentic J.A.R.V.I.S. Studio Voice (Kaggle Dataset)</span>
+                              <span>Authentic J.A.R.V.I.S. Studio Voice (HuggingFace 81 dB SNR)</span>
                               {voiceStatus.jarvis_installed && (
                                 <span className="px-1.5 py-0.5 rounded text-[9px] font-mono bg-emerald-500/20 text-emerald-300">
                                   3 Studio Profiles Ready
@@ -1630,9 +1630,9 @@ export const SettingsModal: React.FC = () => {
                               )}
                             </div>
                             <div className="text-[10px] opacity-70">
-                              Distills pure 50 dB SNR Paul Bettany studio lines from{" "}
-                              <span className="font-mono text-cyan-300">fotiemconstant/jarvis-dataset</span>{" "}
-                              into 24 kHz Pocket TTS Mimi speaker-conditioning prompts.
+                              Distills dry 81 dB SNR 48 kHz Paul Bettany studio samples from{" "}
+                              <span className="font-mono text-cyan-300">derekurban2001/jarvis-voice-samples</span>{" "}
+                              into 15s Pocket TTS Mimi speaker-conditioning masters (~2.5 MB).
                             </div>
                           </div>
                           <button
@@ -1644,7 +1644,7 @@ export const SettingsModal: React.FC = () => {
                                 const st = await api.voiceInstallJarvisDataset();
                                 setVoiceStatus(st);
                                 pushToast(
-                                  "Authentic J.A.R.V.I.S. studio voice distilled & activated! Click Test Voice to audition.",
+                                  "Authentic J.A.R.V.I.S. HF studio voice distilled & activated! Click Test Voice to audition.",
                                   "success"
                                 );
                               } catch (e) {
@@ -1665,7 +1665,7 @@ export const SettingsModal: React.FC = () => {
                               ? "Distilling..."
                               : voiceStatus.jarvis_installed
                                 ? "Rebuild J.A.R.V.I.S. Voice"
-                                : "Install J.A.R.V.I.S. Voice (80 MB)"}
+                                : "Install J.A.R.V.I.S. Voice (2.5 MB)"}
                           </button>
                         </div>
                       )}

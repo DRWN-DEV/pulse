@@ -12,7 +12,7 @@ use crate::models::{
 use crate::voice::ffi::{
     KokoroTtsEngine, ParakeetAsrEngine, SherpaRuntime, SileroVadEngine, WakeWordEngine,
 };
-use crate::voice::jarvis::{distill_jarvis_profiles_from_dir, KAGGLE_JARVIS_DATASET_URL};
+use crate::voice::jarvis::{distill_jarvis_profiles_from_dir, download_hf_jarvis_clips};
 use crate::voice::pocket::{
     HoloStudioDsp, PocketTtsEngine, BUILTIN_EMBEDDING_FILES, BUILTIN_WAV_VOICE_FILES,
     JARVIS_LOCAL_WAV_VOICES, KYUTAI_VOICES_BASE_URL, POCKET_EMBEDDINGS_BASE_URL,
@@ -941,43 +941,49 @@ impl VoiceManager {
         pct_end: f32,
     ) -> Result<(), String> {
         let tmp_dir = self.voice_dir.join("tmp");
-        let extract_dir = tmp_dir.join("jarvis_kaggle_extract");
-        let _ = std::fs::remove_dir_all(&extract_dir);
-        std::fs::create_dir_all(&extract_dir).map_err(|e| e.to_string())?;
-        let zip_path = tmp_dir.join("jarvis-dataset.zip");
+        let clips_dir = tmp_dir.join("jarvis_hf_clips");
+        let _ = std::fs::remove_dir_all(&clips_dir);
+        std::fs::create_dir_all(&clips_dir).map_err(|e| e.to_string())?;
 
         let mid_pct = pct_start + (pct_end - pct_start) * 0.72;
-        self.download_file_with_progress(
-            client,
-            KAGGLE_JARVIS_DATASET_URL,
-            &zip_path,
-            app,
-            db,
-            "Downloading Kaggle J.A.R.V.I.S. Studio Dataset (80 MB · Apache 2.0)...",
-            pct_start,
-            mid_pct,
-        )
+        if let Ok(mut rt) = self.runtime.lock() {
+            rt.download_stage = Some(
+                "Fetching 81 dB SNR Paul Bettany studio samples (HuggingFace derekurban2001/jarvis-voice-samples)..."
+                    .to_string(),
+            );
+            rt.download_percent = pct_start;
+        }
+        self.emit_state(app, db);
+
+        download_hf_jarvis_clips(client, &clips_dir, |done, total| {
+            let frac = (done as f32) / (total.max(1) as f32);
+            if let Ok(mut rt) = self.runtime.lock() {
+                rt.download_stage = Some(format!(
+                    "Downloading J.A.R.V.I.S. studio voice samples ({done}/{total})..."
+                ));
+                rt.download_percent = pct_start + (mid_pct - pct_start) * frac;
+            }
+            self.emit_state(app, db);
+        })
         .await?;
 
         if let Ok(mut rt) = self.runtime.lock() {
             rt.download_stage =
-                Some("Distilling studio Paul Bettany J.A.R.V.I.S. voice profiles...".to_string());
+                Some("Mastering 3 studio Paul Bettany J.A.R.V.I.S. voice profiles...".to_string());
             rt.download_percent = mid_pct + (pct_end - mid_pct) * 0.35;
         }
         self.emit_state(app, db);
 
-        extract_zip_into(&zip_path, &extract_dir)?;
         let voices_dir = self.pocket_dir().join("voices");
         let tmp_clone = tmp_dir.clone();
-        let ex_clone = extract_dir.clone();
+        let clips_clone = clips_dir.clone();
         tokio::task::spawn_blocking(move || {
-            distill_jarvis_profiles_from_dir(&ex_clone, &voices_dir, &tmp_clone)
+            distill_jarvis_profiles_from_dir(&clips_clone, &voices_dir, &tmp_clone)
         })
         .await
         .map_err(|e| format!("J.A.R.V.I.S. distillation task error: {e}"))??;
 
-        let _ = std::fs::remove_file(&zip_path);
-        let _ = std::fs::remove_dir_all(&extract_dir);
+        let _ = std::fs::remove_dir_all(&clips_dir);
 
         if let Ok(rt) = self.runtime.lock() {
             if let Some(ref tx) = rt.tts_tx {
@@ -1004,7 +1010,7 @@ impl VoiceManager {
                 return Err("A voice download is already in progress.".to_string());
             }
             rt.downloading = true;
-            rt.download_stage = Some("Connecting to Kaggle J.A.R.V.I.S. Dataset...".to_string());
+            rt.download_stage = Some("Connecting to HuggingFace J.A.R.V.I.S. Studio Dataset...".to_string());
             rt.download_percent = 5.0;
             rt.last_error = None;
         }
@@ -1438,9 +1444,9 @@ impl VoiceManager {
         std::thread::Builder::new()
             .name("pulse-voice-tts".to_string())
             .spawn(move || {
-                // Pin strictly to P-core threads (peak SIMD speed, zero E-core barrier stalls, leaves CPU free for UI + Whisper)
+                // Pin strictly to P-core threads (peak SIMD speed, zero E-core barrier stalls, leaves CPU free for UI + ASR)
                 let p_threads = std::thread::available_parallelism()
-                    .map(|n| (n.get() / 2).clamp(2, 4))
+                    .map(|n| (n.get() / 2).clamp(2, 6))
                     .unwrap_or(4);
 
                 let mut pocket_engine: Option<PocketTtsEngine> = None;

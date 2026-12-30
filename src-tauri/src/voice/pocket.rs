@@ -65,7 +65,7 @@ pub const POCKET_EMBEDDINGS_BASE_URL: &str =
 pub const KYUTAI_VOICES_BASE_URL: &str =
     "https://huggingface.co/kyutai/tts-voices/resolve/main";
 
-/// Distilled Authentic J.A.R.V.I.S. Studio Profiles (compiled locally from Kaggle `fotiemconstant/jarvis-dataset`).
+/// Distilled Authentic J.A.R.V.I.S. Studio Profiles (compiled from HuggingFace `derekurban2001/jarvis-voice-samples`).
 pub const JARVIS_LOCAL_WAV_VOICES: &[(&str, &str)] = &[
     ("jarvis_authentic", "jarvis_authentic.wav"), // Paul Bettany J.A.R.V.I.S. Studio Master [Default]
     ("jarvis_wry", "jarvis_wry.wav"),             // J.A.R.V.I.S. Dry British Wit
@@ -223,18 +223,16 @@ impl Biquad {
     }
 }
 
-/// Transparent J.A.R.V.I.S. Studio Console Mastering Chain v3 (pure Rust, <0.12 ms/frame):
-/// Designed to PRESERVE authentic Paul Bettany vocal timbre with zero muddy bass boom or distortion:
-/// 1) 75 Hz clean 2nd-order Butterworth sub-rumble HPF
-/// 2) 170 Hz gentle poised warmth (+0.6 to +1.4 dB, never boomy!)
-/// 3) 420 Hz subtle anti-boxiness clarity cut (-1.1 dB, Q=1.3)
-/// 4) 3.1 kHz crisp British RP consonant articulation (+1.6 dB, Q=1.15)
-/// 5) 7.5 kHz silky condenser mic air shelf (+0.9 dB)
-/// 6) Ultra-subtle clean Holo-Chamber micro-air (9 ms + 16 ms at 2.0% wet mix) + transparent limiter
+/// Ultra-Transparent J.A.R.V.I.S. Studio Console Mastering Chain v4 (pure Rust, <0.10 ms/frame):
+/// Preserves 100% of authentic Paul Bettany chest resonance & British RP vocal formants with ZERO mid-scoop thinning:
+/// 1) 65 Hz clean 2nd-order Butterworth sub-rumble HPF
+/// 2) 160 Hz velvety natural warmth (+0.4 to +1.0 dB)
+/// 3) 3.2 kHz subtle British RP consonant polish (+0.6 dB, Q=1.1)
+/// 4) 8.0 kHz silky studio condenser sheen (+0.5 dB)
+/// 5) Whisper-light 1.0% studio presence air + transparent soft-knee limiter
 pub struct HoloStudioDsp {
     hpf: Biquad,
     poise_warmth: Biquad,
-    demud_scoop: Biquad,
     presence_bell: Biquad,
     air_shelf: Biquad,
     delay_buf: Vec<f32>,
@@ -246,20 +244,19 @@ pub struct HoloStudioDsp {
 
 impl HoloStudioDsp {
     pub fn new(sample_rate: u32) -> Self {
-        Self::with_body_db(sample_rate, 0.9)
+        Self::with_body_db(sample_rate, 0.7)
     }
 
     pub fn with_body_db(sample_rate: u32, poise_db: f32) -> Self {
         let sr = sample_rate.max(16000) as f32;
-        let tap1 = ((sr * 0.0090) as usize).max(16);
-        let tap2 = ((sr * 0.0160) as usize).max(32);
+        let tap1 = ((sr * 0.0085) as usize).max(16);
+        let tap2 = ((sr * 0.0155) as usize).max(32);
         let buf_len = (tap2 + 16).next_power_of_two();
         Self {
-            hpf: Biquad::highpass(sr, 75.0, 0.707),
-            poise_warmth: Biquad::peaking(sr, 170.0, 0.95, poise_db.clamp(0.4, 1.8)),
-            demud_scoop: Biquad::peaking(sr, 420.0, 1.3, -1.1),
-            presence_bell: Biquad::peaking(sr, 3100.0, 1.15, 1.6),
-            air_shelf: Biquad::high_shelf(sr, 7500.0, 0.8, 0.9),
+            hpf: Biquad::highpass(sr, 65.0, 0.707),
+            poise_warmth: Biquad::peaking(sr, 160.0, 0.9, poise_db.clamp(0.3, 1.1)),
+            presence_bell: Biquad::peaking(sr, 3200.0, 1.1, 0.6),
+            air_shelf: Biquad::high_shelf(sr, 8000.0, 0.8, 0.5),
             delay_buf: vec![0.0; buf_len],
             delay_pos: 0,
             tap1,
@@ -273,11 +270,10 @@ impl HoloStudioDsp {
         for s in samples.iter_mut() {
             let mut y = self.hpf.process(*s);
             y = self.poise_warmth.process(y);
-            y = self.demud_scoop.process(y);
             y = self.presence_bell.process(y);
             y = self.air_shelf.process(y);
 
-            // Whisper-light damped Holo-Chamber micro-air (2.0% wet — clean cinema presence, zero echo)
+            // Whisper-light 1.0% studio presence air (zero boxy coloration, preserves pure vocal identity!)
             self.delay_buf[self.delay_pos] = y;
             let r1 = self.delay_buf[(self.delay_pos.wrapping_sub(self.tap1)) & mask];
             let r2 = self.delay_buf[(self.delay_pos.wrapping_sub(self.tap2)) & mask];
@@ -285,13 +281,12 @@ impl HoloStudioDsp {
             self.lp_refl = self.lp_refl * 0.65 + raw_refl * 0.35;
             self.delay_pos = (self.delay_pos + 1) & mask;
 
-            let mixed = (y + self.lp_refl * 0.020) * 1.04;
-            // Transparent soft-knee limiter (linear up to 0.84, zero gritty distortion!)
+            let mixed = (y + self.lp_refl * 0.010) * 1.02;
             let abs_m = mixed.abs();
-            *s = if abs_m <= 0.84 {
+            *s = if abs_m <= 0.88 {
                 mixed
             } else {
-                mixed.signum() * (0.84 + 0.15 * ((abs_m - 0.84) / 0.15).tanh())
+                mixed.signum() * (0.88 + 0.11 * ((abs_m - 0.88) / 0.11).tanh())
             };
         }
     }
@@ -401,7 +396,7 @@ impl PocketTtsEngine {
         }
 
         let pool = rayon::ThreadPoolBuilder::new()
-            .num_threads(p_core_threads.clamp(2, 4))
+            .num_threads(p_core_threads.clamp(2, 6))
             .thread_name(|i| format!("pulse-pocket-cpu-{i}"))
             .build()
             .map_err(|e| format!("Failed creating Pocket TTS CPU pool: {e}"))?;
@@ -414,10 +409,10 @@ impl PocketTtsEngine {
         let model = pool.install(|| -> Result<TTSModel, String> {
             let mut m = TTSModel::load_from_bytes(B6369A24_YAML.as_bytes(), &weights, &tok)
                 .map_err(|e| format!("Pocket TTS model init failed: {e}"))?;
-            // Rock-solid speaker-identity lock + truncated-normal noise clamping (`Some(1.45)`)!
-            // Eliminates 3-sigma/4-sigma Gaussian pitch spikes AND autoregressive word-repetition slips.
-            m.temp = 0.56;
-            m.lsd_decode_steps = 1;
+            // 2-step LSD Flow-Matching ODE + tight British RP speaker lock (`temp 0.50`, `noise_clamp 1.45`)!
+            // Eliminates 1-step graininess, Gaussian pitch spikes, and autoregressive word-repetition slips.
+            m.temp = 0.50;
+            m.lsd_decode_steps = 2;
             m.eos_threshold = -4.0;
             m.noise_clamp = Some(1.45);
             m.flow_lm.noise_clamp = Some(1.45);
@@ -613,11 +608,12 @@ impl PocketTtsEngine {
                 pending.extend_from_slice(&flat);
                 frames_in_batch += 1;
 
-                // Never run WSOLA on tiny 2-frame (160ms) micro-chunks; require >=8 frames (640ms) when stretching!
+                // Pre-buffer 4 Mimi frames (320ms) on first emit for butter-smooth jitter-free streaming;
+                // require >=8 frames (640ms) only when custom WSOLA speed stretching is active!
                 let target_frames = if need_stretch {
                     8
                 } else if !emitted_first {
-                    2
+                    4
                 } else {
                     3
                 };

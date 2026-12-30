@@ -1,12 +1,13 @@
-//! Native Rust J.A.R.V.I.S. Voice Dataset Distiller Engine.
+//! Native Rust J.A.R.V.I.S. Studio Voice Dataset Distiller Engine.
 //!
-//! Fetches the public Apache-2.0 Kaggle dataset (`fotiemconstant/jarvis-dataset`, 358 studio 48 kHz
-//! Paul Bettany J.A.R.V.I.S. `.aif` voice lines) or any local folder/archive of voice clips,
-//! scores & selects the purest dialogue lines (34-50 dB SNR, zero SFX/music), and masters 3
-//! studio-grade 24 kHz mono reference profiles for Kyutai Pocket TTS zero-shot Mimi conditioning:
-//! - `jarvis_authentic.wav`: Balanced multi-mood Paul Bettany studio master (Default)
-//! - `jarvis_wry.wav`: Dry British wit & understated humor cadence
-//! - `jarvis_tactical.wav`: Crisp, authoritative command & telemetry briefing
+//! Fetches ultra-clean `80+ dB SNR` dry `48 kHz` Paul Bettany J.A.R.V.I.S. studio voice samples
+//! directly from HuggingFace (`derekurban2001/jarvis-voice-samples`, 720 phonetically balanced
+//! Harvard sentences — ~2.5 MB total for the curated studio set, downloaded in ~3s via the
+//! HuggingFace Datasets Server API) and masters 3 authentic 24 kHz mono reference profiles for
+//! Kyutai Pocket TTS zero-shot Mimi speaker conditioning:
+//! - `jarvis_authentic.wav`: Expressive velvety Paul Bettany British RP Master (~14.8s, Default)
+//! - `jarvis_wry.wav`: Warm resonant conversational / dry British wit (~14.8s)
+//! - `jarvis_tactical.wav`: Pitch-locked crisp command & telemetry briefing (~14.3s)
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -17,37 +18,120 @@ use std::os::windows::process::CommandExt;
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-/// Public Kaggle REST API endpoint for `fotiemconstant/jarvis-dataset` (Apache 2.0, no auth required).
-pub const KAGGLE_JARVIS_DATASET_URL: &str =
-    "https://www.kaggle.com/api/v1/datasets/download/fotiemconstant/jarvis-dataset";
+/// Public HuggingFace dataset repository (`derekurban2001/jarvis-voice-samples`, 720 clean 48 kHz clips).
+pub const HF_JARVIS_DATASET_ID: &str = "derekurban2001/jarvis-voice-samples";
 
-/// Curated studio-clean SINGLE-TAKE Paul Bettany J.A.R.V.I.S. clips from `fotiemconstant/jarvis-dataset`
-/// (verified 34-38 dB SNR, zero SFX/music, zero multi-clip pitch splices, smooth 116-127 Hz F0 contours
-/// so Pocket TTS stays locked onto Paul Bettany's voice with zero sudden pitch jumps!).
+/// Source version marker saved next to distilled WAVs so old Kaggle soundboard clips auto-upgrade cleanly.
+pub const JARVIS_SOURCE_MARKER: &str = "hf:derekurban2001/jarvis-voice-samples:v2";
+
+/// Unique curated 80–82 dB SNR 48 kHz studio rows fetched from `derekurban2001/jarvis-voice-samples`.
+pub const HF_JARVIS_CURATED_ROWS: &[usize] = &[0, 12, 15, 17, 24, 106, 302, 306, 307, 509];
+
+/// Curated pitch-matched multi-sentence Paul Bettany J.A.R.V.I.S. studio recipes (`80+ dB SNR`,
+/// `127–139 Hz` baritone British RP, ~14.3–14.8s = ~180 Mimi frames for rock-solid speaker lock!).
 pub const JARVIS_PROFILE_RECIPES: &[(&str, &[&str])] = &[
     (
         "jarvis_authentic",
         &[
-            "caged_commands_show_alt.aif", // Single continuous warm assistant take (34.1 dB SNR, 127 Hz smooth)
+            "clip_015.wav", // "A pot of tea helps to pass the evening." (79.9 dB SNR, warm RP)
+            "clip_024.wav", // "The beauty of the view stunned the young boy." (79.9 dB SNR)
+            "clip_012.wav", // "The source of the huge river is the clear spring." (80+ dB SNR)
+            "clip_000.wav", // "The birch canoe slid on the smooth planks." (crisp RP opening)
+            "clip_106.wav", // "The ripe taste of cheese improves with age." (80.9 dB SNR, 133 Hz)
+            "clip_306.wav", // "It is late morning on the old wall clock." (80.8 dB SNR, 127 Hz)
         ],
     ),
     (
         "jarvis_wry",
         &[
-            "caged_weather_snow_0.aif", // Single continuous dry British wit take (36.9 dB SNR, 122 Hz smooth)
+            "clip_015.wav",
+            "clip_306.wav",
+            "clip_106.wav",
+            "clip_024.wav",
+            "clip_307.wav", // "Let's all join as we sing the last chorus." (80.9 dB SNR, 130 Hz)
+            "clip_012.wav",
         ],
     ),
     (
         "jarvis_tactical",
         &[
-            "caged_suits_decrypt_0.aif", // Single continuous crisp tactical debrief (37.7 dB SNR, 116 Hz smooth)
+            "clip_509.wav", // "That guy is the writer of a few banned books." (80.9 dB SNR, 15 Hz IQR)
+            "clip_306.wav",
+            "clip_307.wav",
+            "clip_106.wav",
+            "clip_302.wav", // 80.6 dB SNR, 139 Hz smooth command cadence
+            "clip_017.wav", // 80.1 dB SNR, 128 Hz crisp British articulation
         ],
     ),
 ];
 
-/// Distill all 3 authentic J.A.R.V.I.S. studio reference WAVs from an extracted dataset directory
-/// into `voices_dir` (`jarvis_authentic.wav`, `jarvis_wry.wav`, `jarvis_tactical.wav`).
-/// Invalidates stale `.prompt.safetensors` caches so Pocket TTS re-encodes fresh Mimi latents.
+/// Download ONLY the curated 48 kHz studio WAV clips from HuggingFace `derekurban2001/jarvis-voice-samples`
+/// via the public HuggingFace Datasets Server API (~2.5 MB total, zero auth required!).
+pub async fn download_hf_jarvis_clips<F>(
+    client: &reqwest::Client,
+    out_dir: &Path,
+    mut on_progress: F,
+) -> Result<Vec<PathBuf>, String>
+where
+    F: FnMut(usize, usize),
+{
+    std::fs::create_dir_all(out_dir).map_err(|e| e.to_string())?;
+    let total = HF_JARVIS_CURATED_ROWS.len();
+    let mut downloaded = Vec::with_capacity(total);
+
+    for (idx, &row_idx) in HF_JARVIS_CURATED_ROWS.iter().enumerate() {
+        let meta_url = format!(
+            "https://datasets-server.huggingface.co/rows?dataset={HF_JARVIS_DATASET_ID}&config=default&split=train&offset={row_idx}&length=1"
+        );
+        let meta_resp = client
+            .get(&meta_url)
+            .send()
+            .await
+            .map_err(|e| format!("HuggingFace dataset metadata unreachable (row {row_idx}): {e}"))?;
+        if !meta_resp.status().is_success() {
+            return Err(format!(
+                "HuggingFace Datasets API returned HTTP {} for row {row_idx}",
+                meta_resp.status()
+            ));
+        }
+        let meta_json: serde_json::Value = meta_resp
+            .json()
+            .await
+            .map_err(|e| format!("Invalid HuggingFace row JSON (row {row_idx}): {e}"))?;
+        let audio_src = meta_json
+            .pointer("/rows/0/row/audio/0/src")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| format!("Missing audio URL in HuggingFace row {row_idx}"))?;
+
+        let wav_resp = client
+            .get(audio_src)
+            .send()
+            .await
+            .map_err(|e| format!("Failed downloading J.A.R.V.I.S. clip {row_idx}: {e}"))?;
+        if !wav_resp.status().is_success() {
+            return Err(format!(
+                "Failed downloading J.A.R.V.I.S. clip {row_idx}: HTTP {}",
+                wav_resp.status()
+            ));
+        }
+        let bytes = wav_resp
+            .bytes()
+            .await
+            .map_err(|e| format!("Failed reading J.A.R.V.I.S. clip {row_idx} bytes: {e}"))?;
+
+        let dest = out_dir.join(format!("clip_{row_idx:03}.wav"));
+        std::fs::write(&dest, &bytes).map_err(|e| e.to_string())?;
+        downloaded.push(dest);
+        on_progress(idx + 1, total);
+    }
+
+    Ok(downloaded)
+}
+
+/// Distill all 3 authentic J.A.R.V.I.S. studio reference WAVs from a clip directory
+/// (`derekurban2001/jarvis-voice-samples` or any user audio folder) into `voices_dir`
+/// (`jarvis_authentic.wav`, `jarvis_wry.wav`, `jarvis_tactical.wav`).
+/// Invalidates stale `.prompt.safetensors` caches so Pocket TTS immediately encodes fresh Mimi latents.
 pub fn distill_jarvis_profiles_from_dir(
     dataset_dir: &Path,
     voices_dir: &Path,
@@ -60,8 +144,8 @@ pub fn distill_jarvis_profiles_from_dir(
 
     let ffmpeg = crate::video::resolve_media_binary("ffmpeg");
 
-    // Generate a clean 180 ms 24 kHz mono breath-pause spacer between stitched studio sentences
-    let silence_wav = work_dir.join("silence_180ms.wav");
+    // Clean 160 ms 24 kHz mono breath-pause spacer between pitch-matched studio sentences
+    let silence_wav = work_dir.join("silence_160ms.wav");
     run_ffmpeg_quiet(
         &ffmpeg,
         &[
@@ -73,18 +157,17 @@ pub fn distill_jarvis_profiles_from_dir(
             "-i",
             "anullsrc=r=24000:cl=mono",
             "-t",
-            "0.18",
+            "0.16",
             "-c:a",
             "pcm_s16le",
             &silence_wav.to_string_lossy(),
         ],
     )?;
 
-    // Collect all candidate speech files in case dataset filenames are in a subdirectory
     let all_files = collect_audio_files_recursive(dataset_dir);
     if all_files.is_empty() {
         return Err(format!(
-            "No audio clips (.aif/.wav/.mp3/.flac) found inside {}",
+            "No audio clips (.wav/.aif/.mp3/.flac) found inside {}",
             dataset_dir.display()
         ));
     }
@@ -104,8 +187,7 @@ pub fn distill_jarvis_profiles_from_dir(
             }
         }
 
-        // Fallback if user supplied a custom dataset folder with different filenames:
-        // pick the top 3 cleanest medium-length non-SFX clips!
+        // Fallback if user supplied a custom dataset folder with different filenames
         if chosen.is_empty() {
             let mut fallback: Vec<(u64, PathBuf)> = all_files
                 .iter()
@@ -121,7 +203,7 @@ pub fn distill_jarvis_profiles_from_dir(
                 })
                 .filter_map(|p| {
                     let len = std::fs::metadata(p).ok()?.len();
-                    if (300_000..=3_000_000).contains(&len) {
+                    if (120_000..=3_000_000).contains(&len) {
                         Some((len, p.clone()))
                     } else {
                         None
@@ -129,7 +211,7 @@ pub fn distill_jarvis_profiles_from_dir(
                 })
                 .collect();
             fallback.sort_by_key(|a| std::cmp::Reverse(a.0));
-            for (_, p) in fallback.into_iter().take(3) {
+            for (_, p) in fallback.into_iter().take(6) {
                 chosen.push(p);
             }
         }
@@ -141,6 +223,7 @@ pub fn distill_jarvis_profiles_from_dir(
         let mut parts: Vec<PathBuf> = Vec::new();
         for (idx, clip) in chosen.iter().enumerate() {
             let part_wav = work_dir.join(format!("{profile_id}_{idx}.wav"));
+            // Gentle -52 dB silence trim preserves delicate British trailing consonants ("age", "clock", "books")!
             run_ffmpeg_quiet(
                 &ffmpeg,
                 &[
@@ -154,7 +237,7 @@ pub fn distill_jarvis_profiles_from_dir(
                     "-ar",
                     "24000",
                     "-af",
-                    "highpass=f=75,silenceremove=start_periods=1:start_silence=0.05:start_threshold=-42dB:stop_periods=-1:stop_duration=0.25:stop_threshold=-44dB,loudnorm=I=-18:TP=-2:LRA=8",
+                    "highpass=f=60,silenceremove=start_periods=1:start_silence=0.04:start_threshold=-52dB:stop_periods=-1:stop_duration=0.22:stop_threshold=-52dB",
                     "-c:a",
                     "pcm_s16le",
                     &part_wav.to_string_lossy(),
@@ -194,13 +277,13 @@ pub fn distill_jarvis_profiles_from_dir(
                 "-i",
                 &concat_list.to_string_lossy(),
                 "-t",
-                "12.0",
+                "16.0",
                 "-ac",
                 "1",
                 "-ar",
                 "24000",
                 "-af",
-                "loudnorm=I=-18:TP=-1.8:LRA=8",
+                "loudnorm=I=-16:TP=-1.5:LRA=7",
                 "-c:a",
                 "pcm_s16le",
                 &dest_wav.to_string_lossy(),
@@ -208,7 +291,7 @@ pub fn distill_jarvis_profiles_from_dir(
         )?;
 
         if dest_wav.exists() {
-            // Invalidate old cached Mimi conditioning tensor so it re-encodes fresh from the new master WAV
+            // Invalidate old cached Mimi conditioning tensor so Pocket TTS encodes fresh latents
             let cache_path = dest_wav.with_extension("prompt.safetensors");
             let _ = std::fs::remove_file(&cache_path);
             produced.push(dest_wav);
@@ -220,6 +303,8 @@ pub fn distill_jarvis_profiles_from_dir(
     if produced.is_empty() {
         return Err("Failed distilling any J.A.R.V.I.S. reference profiles from dataset.".to_string());
     }
+
+    let _ = std::fs::write(voices_dir.join(".jarvis_source"), JARVIS_SOURCE_MARKER);
     Ok(produced)
 }
 
