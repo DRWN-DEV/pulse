@@ -316,7 +316,7 @@ export const DarwinChatProvider: React.FC<{ children: React.ReactNode }> = ({ ch
   const sendPrompt = useCallback(
     async (overrideText?: string, sendOpts?: { voiceMode?: boolean }) => {
       const raw = (overrideText ?? input).trim();
-      if (!raw || streaming) return;
+      if (!raw || streamingRef.current) return;
 
       const isVoiceTurn = Boolean(sendOpts?.voiceMode || voiceStatusRef.current?.mode === "live");
       const missingPins = pinnedContextTokens.filter(
@@ -342,6 +342,7 @@ export const DarwinChatProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       activeReqIdRef.current = reqId;
       setMessages(nextHistory);
       if (!overrideText) setInput("");
+      streamingRef.current = true;
       setStreaming(true);
       clearUnreadBackgroundReply();
       clearStreamBuffers();
@@ -382,6 +383,7 @@ export const DarwinChatProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         });
         if (activeReqIdRef.current === reqId) {
           activeReqIdRef.current = null;
+          streamingRef.current = false;
           setStreaming(false);
           clearStreamBuffers();
           setStreamTools([]);
@@ -397,6 +399,7 @@ export const DarwinChatProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       } catch (err) {
         if (activeReqIdRef.current === reqId) {
           activeReqIdRef.current = null;
+          streamingRef.current = false;
           setStreaming(false);
           clearStreamBuffers();
           setStreamTools([]);
@@ -430,7 +433,6 @@ export const DarwinChatProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       refreshStudio,
       settings.ai_model,
       settings.ai_provider,
-      streaming,
     ]
   );
 
@@ -516,6 +518,7 @@ export const DarwinChatProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       api.onEvent<LlmStreamDoneEvent>("pulse://llm-stream-done", (ev) => {
         if (ev.request_id !== activeReqIdRef.current) return;
         activeReqIdRef.current = null;
+        streamingRef.current = false;
         setStreaming(false);
         clearStreamBuffers();
         setStreamTools([]);
@@ -557,6 +560,7 @@ export const DarwinChatProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         if (streamingRef.current || activeReqIdRef.current) {
           const partial = streamTextBufRef.current.trim();
           activeReqIdRef.current = null;
+          streamingRef.current = false;
           setStreaming(false);
           clearStreamBuffers();
           setStreamTools([]);

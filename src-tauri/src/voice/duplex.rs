@@ -22,7 +22,7 @@ use std::time::Duration;
 
 const REF_SAMPLE_RATE: u32 = 16_000;
 const REF_RING_CAPACITY: usize = 6_400; // 400 ms @ 16 kHz
-const AEC_TAPS: usize = 128; // 8 ms dense filter centered around auto-locked acoustic lag
+const AEC_TAPS: usize = 192; // 12 ms dense filter centered around auto-locked acoustic lag
 const MAX_LAG_SAMPLES: usize = 2_880; // 180 ms max desktop WASAPI + air acoustic delay
 const LAG_SEARCH_STEP: usize = 16; // 1 ms coarse search stride
 
@@ -63,7 +63,7 @@ impl FarEndPlaybackRef {
         let next_peak = if rms >= prev_peak {
             rms
         } else {
-            prev_peak * 0.90 + rms * 0.10
+            prev_peak * 0.80 + rms * 0.20
         };
         self.far_recent_peak_bits
             .store(next_peak.to_bits(), Ordering::Relaxed);
@@ -367,7 +367,7 @@ impl DuplexEchoCanceller {
     /// Process a 16 kHz mono mic chunk against the live `FarEndPlaybackRef`.
     pub fn process_chunk(&mut self, mic: &[f32], far_ref: &FarEndPlaybackRef) -> AecFrameResult {
         let raw_rms = compute_rms_slice(mic);
-        let far_rms = far_ref.recent_peak_rms().max(far_ref.current_rms());
+        let far_rms = far_ref.current_rms().max(far_ref.recent_peak_rms() * 0.72);
         let tail = far_ref.snapshot_tail(REF_RING_CAPACITY);
         self.process_with_far_history(mic, &tail, far_rms, raw_rms)
     }
@@ -447,12 +447,14 @@ impl DuplexEchoCanceller {
         // 4. Sample-by-sample Normalized LMS subtraction: y[i] = w^T x[i], e[i] = d[i] - y[i]
         let mut cleaned = Vec::with_capacity(n);
         let hist_len = far_history.len();
-        let mu = if pre_double_talk {
-            0.0 // Freeze weights during clear double-talk so user speech NEVER corrupts echo model!
+        let mu = if pre_double_talk
+            || (!self.speaker_coupling_detected() && frame_xcorr < 0.22)
+        {
+            0.0 // Freeze weights during double-talk or zero-bleed headphones so NLMS NEVER cancels quiet speech!
         } else if self.single_talk_frames < 12 {
-            0.35 // Fast initial convergence in first ~250 ms
+            0.42 // Fast initial convergence in first ~250 ms
         } else {
-            0.14 // Smooth steady-state tracking
+            0.18 // Smooth steady-state tracking
         };
 
         for (i, &d) in mic.iter().enumerate() {
@@ -496,9 +498,9 @@ impl DuplexEchoCanceller {
         };
 
         let double_talk_likely = if self.speaker_coupling_detected() {
-            residual_rms > expected_echo_residual * 1.48 && residual_rms > 0.016
+            residual_rms > expected_echo_residual * 1.32 && residual_rms > 0.005
         } else {
-            residual_rms > 0.010
+            residual_rms > 0.004
         };
 
         // Only update single-talk echo gain trackers when NOT in double-talk!
@@ -629,6 +631,61 @@ impl PreRollRingBuffer {
     }
 }
 
+/// Leaky-bucket sustain integrator with natural consonant/syllable gap hangover so
+/// brief 20–60 ms dips during "Stop", "Wait", or "Hey Darwin" never reset detection to zero.
+#[derive(Debug, Clone, Default)]
+pub struct BargeInIntegrator {
+    speech_ms: f32,
+    fast_ms: f32,
+    speech_gap_ms: f32,
+    fast_gap_ms: f32,
+}
+
+impl BargeInIntegrator {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn reset(&mut self) {
+        self.speech_ms = 0.0;
+        self.fast_ms = 0.0;
+        self.speech_gap_ms = 0.0;
+        self.fast_gap_ms = 0.0;
+    }
+
+    pub fn update(
+        &mut self,
+        dt_ms: f32,
+        normal_ok: bool,
+        fast_ok: bool,
+        sustain_ms: u64,
+        fast_override_ms: u64,
+    ) -> bool {
+        let dt = dt_ms.max(0.0);
+        if normal_ok {
+            self.speech_ms += dt;
+            self.speech_gap_ms = 0.0;
+        } else {
+            self.speech_gap_ms += dt;
+            if self.speech_gap_ms > 65.0 {
+                self.speech_ms = (self.speech_ms - dt * 0.65).max(0.0);
+            }
+        }
+
+        if fast_ok {
+            self.fast_ms += dt;
+            self.fast_gap_ms = 0.0;
+        } else {
+            self.fast_gap_ms += dt;
+            if self.fast_gap_ms > 45.0 {
+                self.fast_ms = (self.fast_ms - dt * 0.8).max(0.0);
+            }
+        }
+
+        self.speech_ms >= sustain_ms as f32 || self.fast_ms >= fast_override_ms as f32
+    }
+}
+
 /// Resolved per-frame barge-in thresholds tuned for both Headphones and Speakers.
 #[derive(Debug, Clone, Copy)]
 pub struct BargeInDecisionParams {
@@ -664,31 +721,31 @@ pub fn compute_barge_in_params(
     };
 
     if using_headphone_profile {
-        // Headphones / Headset: zero speaker bleed -> hair-trigger ~85–125 ms mid-syllable stop!
-        let energy_thresh = ((noise_floor * 2.4).max(0.011)) * sens_scale;
-        let fast_override_thresh = ((noise_floor * 4.2).max(0.045)) * sens_scale;
+        // Headphones / Headset: zero speaker bleed -> hair-trigger mid-syllable stop!
+        let energy_thresh = ((noise_floor * 2.2).max(0.010)) * sens_scale;
+        let fast_override_thresh = ((noise_floor * 3.8).max(0.036)) * sens_scale;
         BargeInDecisionParams {
-            onset_settle_ms: 110,
-            sustain_ms: ((85.0 * sustain_scale).round() as u64).clamp(50, 180),
-            fast_override_ms: ((55.0 * sustain_scale).round() as u64).clamp(35, 110),
+            onset_settle_ms: 80,
+            sustain_ms: ((70.0 * sustain_scale).round() as u64).clamp(45, 140),
+            fast_override_ms: ((50.0 * sustain_scale).round() as u64).clamp(35, 95),
             energy_thresh,
             fast_override_thresh,
             using_headphone_profile: true,
         }
     } else {
         // Open Speakers: NLMS echo-subtracted double-talk threshold tracks DARWIN's live syllable envelope!
-        let energy_thresh = (noise_floor * 3.2)
-            .max(aec.expected_echo_residual * 1.55)
-            .max(0.022)
+        let energy_thresh = (noise_floor * 2.8)
+            .max(aec.expected_echo_residual * 1.32)
+            .max(0.016)
             * sens_scale;
-        let fast_override_thresh = (noise_floor * 5.2)
-            .max(aec.expected_echo_residual * 2.35)
-            .max(0.075)
+        let fast_override_thresh = (noise_floor * 4.5)
+            .max(aec.expected_echo_residual * 1.85)
+            .max(0.052)
             * sens_scale;
         BargeInDecisionParams {
-            onset_settle_ms: 220,
-            sustain_ms: ((135.0 * sustain_scale).round() as u64).clamp(85, 260),
-            fast_override_ms: ((80.0 * sustain_scale).round() as u64).clamp(55, 150),
+            onset_settle_ms: 150,
+            sustain_ms: ((105.0 * sustain_scale).round() as u64).clamp(65, 200),
+            fast_override_ms: ((75.0 * sustain_scale).round() as u64).clamp(50, 130),
             energy_thresh,
             fast_override_thresh,
             using_headphone_profile: false,
@@ -866,5 +923,56 @@ mod tests {
         let drained = pre.drain_recent(800);
         assert_eq!(drained.len(), 800);
         assert!((drained[0] - 0.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn barge_in_integrator_survives_consonant_dips_and_quiet_mic_double_talk() {
+        let mut integ = BargeInIntegrator::new();
+        // 50 ms speech burst -> 30 ms consonant dip -> 50 ms speech burst must trigger sustain_ms=90
+        for _ in 0..5 {
+            assert!(!integ.update(10.0, true, false, 90, 60));
+        }
+        for _ in 0..3 {
+            assert!(!integ.update(10.0, false, false, 90, 60));
+        }
+        let mut triggered = false;
+        for _ in 0..5 {
+            if integ.update(10.0, true, false, 90, 60) {
+                triggered = true;
+                break;
+            }
+        }
+        assert!(triggered, "Integrator must survive 30 ms consonant dips");
+
+        // Isolated 30 ms pop followed by silence must decay cleanly without false triggering
+        integ.reset();
+        for _ in 0..3 {
+            assert!(!integ.update(10.0, true, false, 90, 60));
+        }
+        for _ in 0..25 {
+            assert!(!integ.update(10.0, false, false, 90, 60));
+        }
+        assert!(integ.speech_ms < 1.0, "Isolated click should decay back to zero");
+
+        // Quiet headset mic (raw_rms ~ 0.009) must still flag double_talk_likely!
+        let mut aec = DuplexEchoCanceller::new();
+        let far: Vec<f32> = (0..8_000)
+            .map(|i| 0.25 * (i as f32 * 0.13).sin())
+            .collect();
+        for step in 0..10 {
+            let end = 4000 + step * 320;
+            let _ = aec.process_with_far_history(&vec![0.0007f32; 320], &far[..end], 0.18, 0.0007);
+        }
+        let quiet_voice: Vec<f32> = (0..320)
+            .map(|i| 0.0127 * (2.0 * std::f32::consts::PI * 220.0 * i as f32 / 16_000.0).sin())
+            .collect();
+        let q_rms = compute_rms_slice(&quiet_voice);
+        assert!(q_rms > 0.008 && q_rms < 0.010);
+        let res = aec.process_with_far_history(&quiet_voice, &far[..7520], 0.18, q_rms);
+        assert!(!aec.speaker_coupling_detected());
+        assert!(
+            res.double_talk_likely,
+            "Quiet mic double-talk (rms={q_rms:.4}) must be detected on headphones"
+        );
     }
 }

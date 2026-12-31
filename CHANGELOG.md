@@ -3,6 +3,17 @@
 All notable changes to **Pulse** will be documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.3] - 2026-12-31
+
+### Fixed — Reliable Mid-Sentence Full-Duplex Voice Barge-In & Instant Command Handoff
+- **Leaky-Bucket Sustain Integrator (`src-tauri/src/voice/duplex.rs`, `mod.rs`):**
+  - Added `BargeInIntegrator` with natural consonant/syllable gap hangover (`65 ms` normal / `45 ms` fast override) so brief 20–60 ms dips during words like *"Stop"*, *"Wait"*, or *"Hey Darwin"* no longer hard-reset the interrupt timer to zero.
+- **Mic-Normalized Barge-In & Deeper NLMS Echo Cancellation (`src-tauri/src/voice/duplex.rs`, `mod.rs`):**
+  - Expanded NLMS echo canceller from `128` taps (`8 ms`) to `192` taps (`12 ms`) with faster convergence (`mu = 0.42 / 0.18`), tighter `far_rms` envelope tracking (`recent_peak_rms * 0.72` / `0.80` decay), and lower raw-space double-talk floors (`0.005` speakers / `0.004` headphones).
+  - Normalized `residual_rms`, `expected_echo_residual`, and `noise_floor` by the active `AdaptiveMicPreamp` gain (up to `4.5×` during barge-in VAD and pre-roll replay), tuned `barge_vad` to `(0.36, 0.20, 0.04)`, and decoupled loud `fast_override_ok` from strict Silero VAD while keeping echo-clearance gating active.
+- **Instant Post-Barge-In Command Handoff (`src/store/DarwinChatContext.tsx`):**
+  - Kept `streamingRef.current` synchronized immediately on `sendPrompt`, stream completion, error, and `pulse://voice-barge-in` so newly spoken commands dispatch right away instead of colliding with stale React closure state.
+
 ## [2.0.2] - 2026-12-31
 
 ### Fixed — Clean DARWIN Greeting Context & No False "Tool Calling Disabled" Note

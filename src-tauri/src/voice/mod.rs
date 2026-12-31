@@ -11,8 +11,8 @@ use crate::models::{
     CustomVoiceProfile, VoiceConfig, VoiceInputDeviceInfo, VoiceMicTestResult, VoiceStatus,
 };
 use crate::voice::duplex::{
-    compute_barge_in_params, DuplexEchoCanceller, DuplexGatedSource, FarEndPlaybackRef,
-    PreRollRingBuffer,
+    compute_barge_in_params, BargeInIntegrator, DuplexEchoCanceller, DuplexGatedSource,
+    FarEndPlaybackRef, PreRollRingBuffer,
 };
 use crate::voice::ffi::{
     KokoroTtsEngine, ParakeetAsrEngine, SherpaRuntime, SileroVadEngine, WakeWordEngine,
@@ -1810,9 +1810,9 @@ impl VoiceManager {
                         return;
                     }
                 };
-                // Dedicated ultra-low-latency 60ms Silero VAD exclusively for mid-sentence double-talk barge-in!
+                // Dedicated ultra-low-latency 40ms Silero VAD exclusively for mid-sentence double-talk barge-in!
                 let barge_vad =
-                    SileroVadEngine::new_with_params(sherpa.clone(), &vad_path, 0.45, 0.25, 0.06, 8.0)
+                    SileroVadEngine::new_with_params(sherpa.clone(), &vad_path, 0.36, 0.20, 0.04, 8.0)
                         .ok();
                 let kws = WakeWordEngine::new(sherpa.clone(), &kws_dir, &kw_spec).ok();
                 let parakeet = if want_parakeet {
@@ -1931,9 +1931,8 @@ impl VoiceManager {
                 let mut aec = DuplexEchoCanceller::new();
                 let mut pre_roll = PreRollRingBuffer::new(12_800); // 800 ms @ 16 kHz zero-lost-word buffer
                 let mut last_amp_emit = Instant::now();
-                let mut barge_loud_since: Option<Instant> = None;
-                let mut barge_fast_since: Option<Instant> = None;
-                let mut thinking_barge_since: Option<Instant> = None;
+                let mut speaking_integrator = BargeInIntegrator::new();
+                let mut thinking_integrator = BargeInIntegrator::new();
 
                 while !stop_worker.load(Ordering::Relaxed) {
                     let mut chunk = match pcm_rx.recv_timeout(Duration::from_millis(40)) {
@@ -2011,9 +2010,8 @@ impl VoiceManager {
                         if let Some(ref bv) = barge_vad {
                             bv.reset();
                         }
-                        barge_loud_since = None;
-                        barge_fast_since = None;
-                        thinking_barge_since = None;
+                        speaking_integrator.reset();
+                        thinking_integrator.reset();
                         continue;
                     }
 
@@ -2023,18 +2021,19 @@ impl VoiceManager {
                     // aborts both Local & Cloud AI, and replays the last 560ms from PreRollRingBuffer so
                     // NOT ONE SYLLABLE of your interruption is lost!
                     if state == "speaking" {
-                        thinking_barge_since = None;
+                        thinking_integrator.reset();
                         let cfg_now = self_mgr.get_config(&db);
                         self_mgr.far_end_ref.decay_when_idle();
                         let aec_res = aec.process_chunk(&chunk, &self_mgr.far_end_ref);
                         pre_roll.push_slice(&aec_res.cleaned);
 
-                        // Feed echo-subtracted audio (with frozen listening gain, capped safely at 2.4x)
-                        // into the dedicated 60ms Silero VAD for real speech confirmation!
+                        // Apply frozen listening gain (capped safely at 4.5x) so quiet laptop/headset mics
+                        // work identically during interruption as they do during normal listening!
+                        let mic_gain = mic_preamp.current_gain().clamp(1.0, 4.5);
                         let mut vad_speech = true;
                         if let Some(ref bv) = barge_vad {
                             let mut scaled = aec_res.cleaned.clone();
-                            mic_preamp.apply_frozen_gain(&mut scaled, 2.4);
+                            mic_preamp.apply_frozen_gain(&mut scaled, 4.5);
                             barge_vad_buf.extend_from_slice(&scaled);
                             while barge_vad_buf.len() >= 512 {
                                 let win: Vec<f32> = barge_vad_buf.drain(..512).collect();
@@ -2045,63 +2044,48 @@ impl VoiceManager {
                             let _ = bv.pop_segments();
                         }
 
+                        let mut norm_aec = aec_res.clone();
+                        norm_aec.residual_rms = aec_res.residual_rms * mic_gain;
+                        norm_aec.expected_echo_residual = aec_res.expected_echo_residual * mic_gain;
+                        let norm_noise_floor = (mic_preamp.noise_floor() * mic_gain).min(0.014);
+
                         let params = compute_barge_in_params(
                             &cfg_now.audio_output_profile,
                             &cfg_now.barge_in_sensitivity,
-                            mic_preamp.noise_floor(),
-                            &aec_res,
+                            norm_noise_floor,
+                            &norm_aec,
                         );
                         let onset_settled = speaking_started
                             .map(|t| t.elapsed() >= Duration::from_millis(params.onset_settle_ms))
                             .unwrap_or(false);
 
+                        let echo_cleared = params.using_headphone_profile
+                            || aec_res.double_talk_likely
+                            || aec_res.far_rms < 0.015;
                         let normal_speech_ok = vad_speech
-                            && aec_res.residual_rms > params.energy_thresh
-                            && (params.using_headphone_profile
-                                || aec_res.double_talk_likely
-                                || aec_res.far_rms < 0.015);
+                            && norm_aec.residual_rms > params.energy_thresh
+                            && echo_cleared;
+                        // Decouple loud fast-override from strict Silero VAD so speaking firmly over
+                        // partially distorted speaker echo still cuts DARWIN cleanly!
                         let fast_override_ok =
-                            vad_speech && aec_res.residual_rms > params.fast_override_thresh;
+                            norm_aec.residual_rms > params.fast_override_thresh && echo_cleared;
 
-                        let mut trigger_barge = false;
-                        if cfg_now.barge_in_enabled && onset_settled {
-                            if normal_speech_ok {
-                                match barge_loud_since {
-                                    None => barge_loud_since = Some(Instant::now()),
-                                    Some(since)
-                                        if since.elapsed()
-                                            >= Duration::from_millis(params.sustain_ms) =>
-                                    {
-                                        trigger_barge = true;
-                                    }
-                                    _ => {}
-                                }
-                            } else {
-                                barge_loud_since = None;
-                            }
-
-                            if fast_override_ok {
-                                match barge_fast_since {
-                                    None => barge_fast_since = Some(Instant::now()),
-                                    Some(since)
-                                        if since.elapsed()
-                                            >= Duration::from_millis(params.fast_override_ms) =>
-                                    {
-                                        trigger_barge = true;
-                                    }
-                                    _ => {}
-                                }
-                            } else {
-                                barge_fast_since = None;
-                            }
+                        let dt_ms = chunk.len() as f32 / 16.0;
+                        let trigger_barge = if cfg_now.barge_in_enabled && onset_settled {
+                            speaking_integrator.update(
+                                dt_ms,
+                                normal_speech_ok,
+                                fast_override_ok,
+                                params.sustain_ms,
+                                params.fast_override_ms,
+                            )
                         } else {
-                            barge_loud_since = None;
-                            barge_fast_since = None;
-                        }
+                            speaking_integrator.reset();
+                            false
+                        };
 
                         if trigger_barge {
-                            barge_loud_since = None;
-                            barge_fast_since = None;
+                            speaking_integrator.reset();
                             barge_vad_buf.clear();
                             if let Some(ref bv) = barge_vad {
                                 bv.reset();
@@ -2121,7 +2105,7 @@ impl VoiceManager {
                             vad.reset();
                             vad_buf.clear();
                             let mut replay = pre_roll.drain_recent(8_960);
-                            mic_preamp.apply_frozen_gain(&mut replay, 3.0);
+                            mic_preamp.apply_frozen_gain(&mut replay, 4.5);
                             vad_buf.extend_from_slice(&replay);
                             while vad_buf.len() >= 512 {
                                 let win: Vec<f32> = vad_buf.drain(..512).collect();
@@ -2130,8 +2114,7 @@ impl VoiceManager {
                         }
                         continue;
                     } else {
-                        barge_loud_since = None;
-                        barge_fast_since = None;
+                        speaking_integrator.reset();
                     }
 
                     // Thinking-Phase Interruption: if you speak while DARWIN is still thinking/prefilling
@@ -2144,10 +2127,11 @@ impl VoiceManager {
                             .unwrap_or(false);
                         if cfg_now.barge_in_enabled && grace_ok {
                             pre_roll.push_slice(&chunk);
+                            let mic_gain = mic_preamp.current_gain().clamp(1.0, 4.5);
                             let mut vad_speech = true;
                             if let Some(ref bv) = barge_vad {
                                 let mut scaled = chunk.clone();
-                                mic_preamp.apply_frozen_gain(&mut scaled, 2.6);
+                                mic_preamp.apply_frozen_gain(&mut scaled, 4.5);
                                 barge_vad_buf.extend_from_slice(&scaled);
                                 while barge_vad_buf.len() >= 512 {
                                     let win: Vec<f32> = barge_vad_buf.drain(..512).collect();
@@ -2161,49 +2145,51 @@ impl VoiceManager {
                                 "low" => 1.35f32,
                                 _ => 1.0f32,
                             };
-                            let think_thresh = ((mic_preamp.noise_floor() * 2.5).max(0.014)) * sens_scale;
+                            let norm_noise = (mic_preamp.noise_floor() * mic_gain).min(0.014);
+                            let norm_raw_rms = raw_rms * mic_gain;
+                            let think_thresh = ((norm_noise * 2.3).max(0.014)) * sens_scale;
                             let sustain_ms = match cfg_now.barge_in_sensitivity.as_str() {
                                 "high" => 85u64,
                                 "low" => 170u64,
                                 _ => 115u64,
                             };
-                            if vad_speech && raw_rms > think_thresh {
-                                match thinking_barge_since {
-                                    None => thinking_barge_since = Some(Instant::now()),
-                                    Some(since) if since.elapsed() >= Duration::from_millis(sustain_ms) => {
-                                        thinking_barge_since = None;
-                                        barge_vad_buf.clear();
-                                        if let Some(ref bv) = barge_vad {
-                                            bv.reset();
-                                        }
-                                        self_mgr.interrupt_speech_for_barge_in(
-                                            &app,
-                                            &db,
-                                            self_mgr.llm.as_ref(),
-                                            "thinking",
-                                        );
-                                        vad.reset();
-                                        vad_buf.clear();
-                                        let mut replay = pre_roll.drain_recent(8_960);
-                                        mic_preamp.apply_frozen_gain(&mut replay, 3.0);
-                                        vad_buf.extend_from_slice(&replay);
-                                        while vad_buf.len() >= 512 {
-                                            let win: Vec<f32> = vad_buf.drain(..512).collect();
-                                            vad.accept_512(&win);
-                                        }
-                                    }
-                                    _ => {}
+                            let dt_ms = chunk.len() as f32 / 16.0;
+                            let triggered = thinking_integrator.update(
+                                dt_ms,
+                                vad_speech && norm_raw_rms > think_thresh,
+                                norm_raw_rms > think_thresh * 2.4,
+                                sustain_ms,
+                                sustain_ms.saturating_mul(2) / 3,
+                            );
+                            if triggered {
+                                thinking_integrator.reset();
+                                barge_vad_buf.clear();
+                                if let Some(ref bv) = barge_vad {
+                                    bv.reset();
                                 }
-                            } else {
-                                thinking_barge_since = None;
+                                self_mgr.interrupt_speech_for_barge_in(
+                                    &app,
+                                    &db,
+                                    self_mgr.llm.as_ref(),
+                                    "thinking",
+                                );
+                                vad.reset();
+                                vad_buf.clear();
+                                let mut replay = pre_roll.drain_recent(8_960);
+                                mic_preamp.apply_frozen_gain(&mut replay, 4.5);
+                                vad_buf.extend_from_slice(&replay);
+                                while vad_buf.len() >= 512 {
+                                    let win: Vec<f32> = vad_buf.drain(..512).collect();
+                                    vad.accept_512(&win);
+                                }
                             }
                         } else {
-                            thinking_barge_since = None;
+                            thinking_integrator.reset();
                             pre_roll.clear();
                         }
                         continue;
                     } else {
-                        thinking_barge_since = None;
+                        thinking_integrator.reset();
                         if !barge_vad_buf.is_empty() {
                             barge_vad_buf.clear();
                             if let Some(ref bv) = barge_vad {
@@ -3096,6 +3082,10 @@ impl AdaptiveMicPreamp {
 
     fn noise_floor(&self) -> f32 {
         self.noise_floor
+    }
+
+    fn current_gain(&self) -> f32 {
+        self.current_gain
     }
 
     /// Apply the frozen listening gain (capped safely) without updating `noise_floor` or `speech_env`.
