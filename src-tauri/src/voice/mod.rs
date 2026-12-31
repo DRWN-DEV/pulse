@@ -14,9 +14,7 @@ use crate::voice::duplex::{
     compute_barge_in_params, BargeInIntegrator, DuplexEchoCanceller, DuplexGatedSource,
     FarEndPlaybackRef, PreRollRingBuffer,
 };
-use crate::voice::ffi::{
-    KokoroTtsEngine, ParakeetAsrEngine, SherpaRuntime, SileroVadEngine, WakeWordEngine,
-};
+use crate::voice::ffi::{KokoroTtsEngine, ParakeetAsrEngine, SherpaRuntime, SileroVadEngine};
 use crate::voice::jarvis::{distill_jarvis_profiles_from_dir, download_hf_jarvis_clips};
 use crate::voice::pocket::{
     HoloStudioDsp, PocketTtsEngine, BUILTIN_EMBEDDING_FILES, BUILTIN_WAV_VOICE_FILES,
@@ -24,9 +22,8 @@ use crate::voice::pocket::{
     POCKET_TOKENIZER_URL, POCKET_WEIGHTS_URL,
 };
 use crate::voice::text::{
-    build_gigaspeech_keywords_spec, clean_text_for_speech, fix_pulse_asr_terms,
-    is_whisper_noise_hallucination, kokoro_speaker_id, StreamingSentenceChunker,
-    PULSE_WHISPER_PROMPT,
+    clean_text_for_speech, fix_pulse_asr_terms, is_whisper_noise_hallucination, kokoro_speaker_id,
+    match_wake_phrase, StreamingSentenceChunker, PULSE_WHISPER_PROMPT,
 };
 use base64::Engine as _;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
@@ -296,7 +293,6 @@ impl VoiceManager {
         dll.exists()
             && self.silero_vad_path().exists()
             && (self.is_pocket_installed() || self.is_kokoro_installed())
-            && self.kws_dir().join("tokens.txt").exists()
     }
 
     pub fn is_whisper_ready(&self) -> bool {
@@ -1782,14 +1778,11 @@ impl VoiceManager {
 
         let sherpa = self.load_sherpa_runtime()?;
         let vad_path = self.silero_vad_path();
-        let kws_dir = self.kws_dir();
         let parakeet_dir = self.parakeet_dir();
         let parakeet_ready = self.is_parakeet_installed();
         let cfg = self.get_config(&db);
         let want_parakeet = cfg.stt_engine != "whisper" && parakeet_ready;
 
-        let tokens_txt = std::fs::read_to_string(kws_dir.join("tokens.txt")).unwrap_or_default();
-        let kw_spec = build_gigaspeech_keywords_spec(&tokens_txt, &cfg.wake_phrase);
         let preferred_input_device = cfg.input_device.clone();
 
         let stop_flag = Arc::new(AtomicBool::new(false));
@@ -1814,7 +1807,6 @@ impl VoiceManager {
                 let barge_vad =
                     SileroVadEngine::new_with_params(sherpa.clone(), &vad_path, 0.36, 0.20, 0.04, 8.0)
                         .ok();
-                let kws = WakeWordEngine::new(sherpa.clone(), &kws_dir, &kw_spec).ok();
                 let parakeet = if want_parakeet {
                     match ParakeetAsrEngine::new(sherpa.clone(), &parakeet_dir, p_threads) {
                         Ok(p) => Some(p),
@@ -2027,13 +2019,29 @@ impl VoiceManager {
                         let aec_res = aec.process_chunk(&chunk, &self_mgr.far_end_ref);
                         pre_roll.push_slice(&aec_res.cleaned);
 
-                        // Apply frozen listening gain (capped safely at 4.5x) so quiet laptop/headset mics
-                        // work identically during interruption as they do during normal listening!
-                        let mic_gain = mic_preamp.current_gain().clamp(1.0, 4.5);
+                        // Apply frozen listening gain ONLY on Headphones (zero speaker bleed).
+                        // On open Speakers keep `norm_aec` in true un-amplified acoustic scale and cap
+                        // barge_vad gain at 2.2x so DARWIN's own first syllable never trips false barge-in!
+                        let effective_headphone = match cfg_now
+                            .audio_output_profile
+                            .trim()
+                            .to_ascii_lowercase()
+                            .as_str()
+                        {
+                            "headphones" | "headset" => true,
+                            "speakers" | "speaker" => false,
+                            _ => !aec_res.speaker_coupling_detected,
+                        };
+                        let vad_max_gain = if effective_headphone { 4.2 } else { 2.2 };
+                        let mic_gain = if effective_headphone {
+                            mic_preamp.current_gain().clamp(1.0, 4.2)
+                        } else {
+                            1.0
+                        };
                         let mut vad_speech = true;
                         if let Some(ref bv) = barge_vad {
                             let mut scaled = aec_res.cleaned.clone();
-                            mic_preamp.apply_frozen_gain(&mut scaled, 4.5);
+                            mic_preamp.apply_frozen_gain(&mut scaled, vad_max_gain);
                             barge_vad_buf.extend_from_slice(&scaled);
                             while barge_vad_buf.len() >= 512 {
                                 let win: Vec<f32> = barge_vad_buf.drain(..512).collect();
@@ -2061,14 +2069,20 @@ impl VoiceManager {
 
                         let echo_cleared = params.using_headphone_profile
                             || aec_res.double_talk_likely
-                            || aec_res.far_rms < 0.015;
+                            || (aec_res.far_rms < 0.012
+                                && norm_aec.residual_rms > params.energy_thresh * 1.25);
                         let normal_speech_ok = vad_speech
                             && norm_aec.residual_rms > params.energy_thresh
                             && echo_cleared;
-                        // Decouple loud fast-override from strict Silero VAD so speaking firmly over
-                        // partially distorted speaker echo still cuts DARWIN cleanly!
-                        let fast_override_ok =
-                            norm_aec.residual_rms > params.fast_override_thresh && echo_cleared;
+                        // Headphones allow VAD-free loud fast-override; Speakers require both Silero VAD
+                        // and NLMS double-talk clearance so speaker transients never self-interrupt!
+                        let fast_override_ok = if params.using_headphone_profile {
+                            norm_aec.residual_rms > params.fast_override_thresh && echo_cleared
+                        } else {
+                            vad_speech
+                                && norm_aec.residual_rms > params.fast_override_thresh
+                                && aec_res.double_talk_likely
+                        };
 
                         let dt_ms = chunk.len() as f32 / 16.0;
                         let trigger_barge = if cfg_now.barge_in_enabled && onset_settled {
@@ -2225,26 +2239,76 @@ impl VoiceManager {
                         );
                     }
 
-                    // Mode A: Standby — low-CPU `"Hey Darwin"` Keyword Spotter!
+                    // Mode A: Standby — crash-proof Silero VAD + Parakeet wake-phrase listener!
+                    // Supports standalone "Hey Darwin" wake AND one-shot "Hey Darwin, open Telegram".
                     if state == "standby" {
-                        if let Some(ref spotter) = kws {
-                            if let Some(kw) = spotter.process_chunk(&chunk) {
-                                let cfg_now = self_mgr.get_config(&db);
-                                self_mgr.play_chime(ChimeKind::Wake, cfg_now.volume);
-                                vad.reset();
-                                vad_buf.clear();
-                                if let Ok(mut rt) = self_mgr.runtime.lock() {
-                                    rt.mode = "live".to_string();
-                                    rt.state = "listening".to_string();
-                                    rt.follow_up_until = Some(
-                                        Instant::now()
-                                            + Duration::from_secs(
-                                                cfg_now.follow_up_window_secs as u64,
-                                            ),
-                                    );
+                        vad_buf.extend_from_slice(&chunk);
+                        while vad_buf.len() >= 512 {
+                            let win: Vec<f32> = vad_buf.drain(..512).collect();
+                            vad.accept_512(&win);
+                        }
+
+                        let segments = vad.pop_segments();
+                        if !segments.is_empty() {
+                            let raw_speech_len: usize = segments.iter().map(|s| s.len()).sum();
+                            if (3_200..=112_000).contains(&raw_speech_len) {
+                                if let Some(prepared) = prepare_speech_for_asr(&segments) {
+                                    let stt_res = if let Some(ref pk) = parakeet {
+                                        pk.transcribe_16k(&prepared)
+                                    } else {
+                                        transcribe_pcm_via_whisper_server(&prepared)
+                                    };
+                                    if let Ok(raw_text) = stt_res {
+                                        let cleaned = fix_pulse_asr_terms(&raw_text);
+                                        if !is_whisper_noise_hallucination(&cleaned) {
+                                            let cfg_now = self_mgr.get_config(&db);
+                                            if let Some(trailing_cmd) =
+                                                match_wake_phrase(&cleaned, &cfg_now.wake_phrase)
+                                            {
+                                                self_mgr.play_chime(ChimeKind::Wake, cfg_now.volume);
+                                                vad.reset();
+                                                vad_buf.clear();
+                                                let _ = app.emit(
+                                                    "pulse://voice-wake",
+                                                    json!({ "keyword": cfg_now.wake_phrase }),
+                                                );
+                                                if let Some(cmd) = trailing_cmd {
+                                                    if let Ok(mut rt) = self_mgr.runtime.lock() {
+                                                        rt.mode = "live".to_string();
+                                                        rt.state = "thinking".to_string();
+                                                        rt.thinking_started_at = Some(Instant::now());
+                                                        rt.follow_up_until = Some(
+                                                            Instant::now()
+                                                                + Duration::from_secs(
+                                                                    cfg_now.follow_up_window_secs
+                                                                        as u64,
+                                                                ),
+                                                        );
+                                                    }
+                                                    let _ = app.emit(
+                                                        "pulse://voice-transcript",
+                                                        json!({
+                                                            "text": cmd,
+                                                            "mode": "live",
+                                                            "auto_send": true
+                                                        }),
+                                                    );
+                                                } else if let Ok(mut rt) = self_mgr.runtime.lock() {
+                                                    rt.mode = "live".to_string();
+                                                    rt.state = "listening".to_string();
+                                                    rt.follow_up_until = Some(
+                                                        Instant::now()
+                                                            + Duration::from_secs(
+                                                                cfg_now.follow_up_window_secs
+                                                                    as u64,
+                                                            ),
+                                                    );
+                                                }
+                                                self_mgr.emit_state(&app, &db);
+                                            }
+                                        }
+                                    }
                                 }
-                                let _ = app.emit("pulse://voice-wake", json!({ "keyword": kw }));
-                                self_mgr.emit_state(&app, &db);
                             }
                         }
                         continue;
@@ -3423,12 +3487,17 @@ mod tests {
         vad.accept_512(&vec![0.0f32; 512]);
         assert!(!vad.is_speech_detected());
 
-        let tokens_txt = std::fs::read_to_string(mgr.kws_dir().join("tokens.txt"))
-            .expect("KWS tokens.txt read failed");
-        let spec = build_gigaspeech_keywords_spec(&tokens_txt, "Hey Darwin");
-        let kws = WakeWordEngine::new(rt.clone(), &mgr.kws_dir(), &spec)
-            .expect("WakeWordEngine::new failed");
-        assert!(kws.process_chunk(&vec![0.0f32; 1600]).is_none());
+        // Feed a full 1.0s of 16 kHz silence in 512-sample frames to confirm Silero VAD never crashes
+        // (replaces the old Zipformer KWS model whose Reshape node aborted on >=1 chunk).
+        let silence_1s = vec![0.0f32; 16_000];
+        for win in silence_1s.chunks_exact(512) {
+            vad.accept_512(win);
+        }
+        assert!(!vad.is_speech_detected());
+        assert_eq!(
+            match_wake_phrase("Hey Darwin, open Telegram", "Hey Darwin"),
+            Some(Some("open Telegram".to_string()))
+        );
 
         if mgr.is_kokoro_installed() {
             let tts = KokoroTtsEngine::new(rt.clone(), &mgr.kokoro_dir(), 4)

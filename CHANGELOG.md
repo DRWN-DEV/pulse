@@ -3,6 +3,17 @@
 All notable changes to **Pulse** will be documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.4] - 2026-12-31
+
+### Fixed — Crash-Proof Standby Wake Engine & Zero-Self-Interrupt Speaker Duplex
+- **Replaced Crashing Zipformer KWS with Silero VAD + Parakeet Wake-Phrase Listener (`src-tauri/src/voice/mod.rs`, `text.rs`):**
+  - Eliminated the `0xC0000409` (`FAST_FAIL_FATAL_APP_EXIT`) crash triggered when clicking `Standby` or timing out into `"standby"` mode (both INT8 and FP32 Zipformer KWS encoders threw an unhandled ONNX Runtime `Reshape` exception across `SherpaOnnxDecodeKeywordStream`).
+  - Added `match_wake_phrase` supporting standalone wake phrases (*"Hey Darwin."*) and one-shot commands in one breath (*"Hey Darwin, open Telegram"*), phonetic/ASR variants (*"hey darren"*, *"ok darwin"*), and word-boundary start gating to ignore background conversation.
+  - Updated `is_pack_installed()` so readiness no longer depends on the broken KWS model, and strengthened the live voice smoke test to feed a full 1.0s of audio through Silero VAD.
+- **Fixed Immediate Self-Interruption on Open Speakers (`src-tauri/src/voice/duplex.rs`, `mod.rs`):**
+  - Started `DuplexEchoCanceller` in speakers-safe mode (`coupling_confidence: 0.55`, `echo_gain_est: 0.30`, `residual_gain_est: 0.22`), softened headphone decay (`-0.08/frame`), kept NLMS adapting until confirmed zero-bleed headphones (`coupling_confidence < 0.25 && frame_xcorr < 0.16`), and added a normalized `residual_xcorr` (`<0.35`) echo veto + `single_talk_frames >= 6` gate on speakers.
+  - Scoped `4.2×` mic-gain normalization and VAD-free fast override strictly to Headphones, capped speaker `barge_vad` gain at `2.2×`, calibrated speaker thresholds (`onset_settle_ms: 280`, `energy_thresh >= 1.55×`, `fast_override_thresh >= 2.30×`, VAD-gated), and added regression coverage verifying zero first-word self-interruption in both `"auto"` and `"speakers"` profiles.
+
 ## [2.0.3] - 2026-12-31
 
 ### Fixed — Reliable Mid-Sentence Full-Duplex Voice Barge-In & Instant Command Handoff

@@ -330,10 +330,10 @@ impl DuplexEchoCanceller {
             est_lag: 480, // 30 ms default desktop starting guess
             lag_locked: false,
             frames_since_lag_scan: 0,
-            echo_gain_est: 0.20,
-            residual_gain_est: 0.08,
+            echo_gain_est: 0.30,
+            residual_gain_est: 0.22,
             max_xcorr_smooth: 0.0,
-            coupling_confidence: 0.35,
+            coupling_confidence: 0.55,
             single_talk_frames: 0,
         }
     }
@@ -349,10 +349,10 @@ impl DuplexEchoCanceller {
         self.est_lag = 480;
         self.lag_locked = false;
         self.frames_since_lag_scan = 0;
-        self.echo_gain_est = 0.20;
-        self.residual_gain_est = 0.08;
+        self.echo_gain_est = 0.30;
+        self.residual_gain_est = 0.22;
         self.max_xcorr_smooth = 0.0;
-        self.coupling_confidence = 0.35;
+        self.coupling_confidence = 0.55;
         self.single_talk_frames = 0;
     }
 
@@ -429,7 +429,7 @@ impl DuplexEchoCanceller {
                 self.coupling_confidence = (self.coupling_confidence + 0.18).min(1.0);
             } else if frame_xcorr < 0.12 && ratio < 0.06 {
                 // Strong evidence of zero speaker bleed (headphones / headset!)
-                self.coupling_confidence = (self.coupling_confidence - 0.16).max(0.0);
+                self.coupling_confidence = (self.coupling_confidence - 0.08).max(0.0);
             } else if frame_xcorr < 0.14 && self.single_talk_frames > 6 {
                 self.coupling_confidence = (self.coupling_confidence - 0.06).max(0.0);
             }
@@ -447,10 +447,8 @@ impl DuplexEchoCanceller {
         // 4. Sample-by-sample Normalized LMS subtraction: y[i] = w^T x[i], e[i] = d[i] - y[i]
         let mut cleaned = Vec::with_capacity(n);
         let hist_len = far_history.len();
-        let mu = if pre_double_talk
-            || (!self.speaker_coupling_detected() && frame_xcorr < 0.22)
-        {
-            0.0 // Freeze weights during double-talk or zero-bleed headphones so NLMS NEVER cancels quiet speech!
+        let mu = if pre_double_talk || (self.coupling_confidence < 0.25 && frame_xcorr < 0.16) {
+            0.0 // Freeze weights during double-talk or confirmed zero-bleed headphones so NLMS NEVER cancels quiet speech!
         } else if self.single_talk_frames < 12 {
             0.42 // Fast initial convergence in first ~250 ms
         } else {
@@ -488,17 +486,21 @@ impl DuplexEchoCanceller {
         }
 
         let residual_rms = compute_rms_slice(&cleaned);
+        let residual_xcorr = compute_lag_xcorr(&cleaned, far_history, self.est_lag);
 
         // 5. Compute expected residual echo floor & double-talk verdict
         let expected_echo_residual = if self.speaker_coupling_detected() {
-            (far_rms_hint * self.residual_gain_est.max(0.035)).min(0.24)
+            (far_rms_hint * self.residual_gain_est.max(0.045)).min(0.28)
         } else {
             // Headphones: near-zero acoustic echo expected!
             (far_rms_hint * 0.015).min(0.012)
         };
 
         let double_talk_likely = if self.speaker_coupling_detected() {
-            residual_rms > expected_echo_residual * 1.32 && residual_rms > 0.005
+            self.single_talk_frames >= 6
+                && residual_xcorr < 0.35
+                && residual_rms > expected_echo_residual * 1.55
+                && residual_rms > 0.016
         } else {
             residual_rms > 0.004
         };
@@ -591,6 +593,34 @@ fn estimate_acoustic_lag(mic: &[f32], far_history: &[f32]) -> (usize, f32) {
     }
 
     (best_lag, best_corr)
+}
+
+/// Normalized cross-correlation between `sig` and `far_history` at `lag` (stride 2, `<0.01 ms` CPU).
+#[inline]
+fn compute_lag_xcorr(sig: &[f32], far_history: &[f32], lag: usize) -> f32 {
+    let n = sig.len();
+    if n < 32 || far_history.len() < n + lag {
+        return 0.0;
+    }
+    let start = far_history.len() - n - lag;
+    let mut dot = 0.0f32;
+    let mut sig_e = 0.0f32;
+    let mut far_e = 0.0f32;
+    let mut idx = 0usize;
+    while idx < n {
+        let s = sig[idx];
+        let f = far_history[start + idx];
+        dot += s * f;
+        sig_e += s * s;
+        far_e += f * f;
+        idx += 2;
+    }
+    let denom = (sig_e * far_e).sqrt();
+    if denom > 1e-6 {
+        (dot / denom).abs().clamp(0.0, 1.0)
+    } else {
+        0.0
+    }
 }
 
 /// Rolling `800 ms` echo-cancelled pre-roll ring buffer (`16 kHz` mono) so interrupting speech
@@ -725,8 +755,8 @@ pub fn compute_barge_in_params(
         let energy_thresh = ((noise_floor * 2.2).max(0.010)) * sens_scale;
         let fast_override_thresh = ((noise_floor * 3.8).max(0.036)) * sens_scale;
         BargeInDecisionParams {
-            onset_settle_ms: 80,
-            sustain_ms: ((70.0 * sustain_scale).round() as u64).clamp(45, 140),
+            onset_settle_ms: 90,
+            sustain_ms: ((75.0 * sustain_scale).round() as u64).clamp(50, 145),
             fast_override_ms: ((50.0 * sustain_scale).round() as u64).clamp(35, 95),
             energy_thresh,
             fast_override_thresh,
@@ -734,18 +764,18 @@ pub fn compute_barge_in_params(
         }
     } else {
         // Open Speakers: NLMS echo-subtracted double-talk threshold tracks DARWIN's live syllable envelope!
-        let energy_thresh = (noise_floor * 2.8)
-            .max(aec.expected_echo_residual * 1.32)
-            .max(0.016)
+        let energy_thresh = (noise_floor * 3.0)
+            .max(aec.expected_echo_residual * 1.55)
+            .max(0.020)
             * sens_scale;
-        let fast_override_thresh = (noise_floor * 4.5)
-            .max(aec.expected_echo_residual * 1.85)
-            .max(0.052)
+        let fast_override_thresh = (noise_floor * 5.0)
+            .max(aec.expected_echo_residual * 2.30)
+            .max(0.068)
             * sens_scale;
         BargeInDecisionParams {
-            onset_settle_ms: 150,
-            sustain_ms: ((105.0 * sustain_scale).round() as u64).clamp(65, 200),
-            fast_override_ms: ((75.0 * sustain_scale).round() as u64).clamp(50, 130),
+            onset_settle_ms: 280,
+            sustain_ms: ((120.0 * sustain_scale).round() as u64).clamp(80, 220),
+            fast_override_ms: ((85.0 * sustain_scale).round() as u64).clamp(60, 145),
             energy_thresh,
             fast_override_thresh,
             using_headphone_profile: false,
@@ -974,5 +1004,109 @@ mod tests {
             res.double_talk_likely,
             "Quiet mic double-talk (rms={q_rms:.4}) must be detected on headphones"
         );
+    }
+
+    #[test]
+    fn speaker_first_word_never_self_interrupts_in_auto_or_speaker_mode() {
+        let true_lag = 640usize; // 40 ms speaker-to-mic delay @ 16 kHz
+        let total = 24_000usize; // 1.5s @ 16 kHz
+        let mut far = vec![0.0f32; total];
+        let mut lcg = 0xCAFE_BABEu32;
+        for (i, sample) in far.iter_mut().enumerate() {
+            lcg = lcg.wrapping_mul(1664525).wrapping_add(1013904223);
+            let white = ((lcg >> 8) as f32 / 16_777_216.0) * 2.0 - 1.0;
+            let env = 0.60 + 0.40 * (i as f32 * 0.011).sin().abs();
+            *sample = 0.38 * env * (0.55 * white + 0.45 * (i as f32 * 0.085).sin());
+        }
+
+        for profile in ["auto", "speakers"] {
+            let mut aec = DuplexEchoCanceller::new();
+            let mut integ = BargeInIntegrator::new();
+            let mut elapsed_ms = 0u64;
+
+            // Simulate first 1.2s of DARWIN speaking loudly on open speakers (unconverged NLMS from frame 0,
+            // direct path + early reflection + mild nonlinear harmonic distortion).
+            for pos in (true_lag + 640..20_480).step_by(320) {
+                let mic_chunk: Vec<f32> = (0..320)
+                    .map(|j| {
+                        let idx = pos + j - true_lag;
+                        let e = 0.35 * far[idx] + 0.10 * far[idx.saturating_sub(3)];
+                        e + 0.05 * e * e
+                    })
+                    .collect();
+                let hist_start = (pos + 320).saturating_sub(REF_RING_CAPACITY);
+                let hist = &far[hist_start..pos + 320];
+                let far_rms = compute_rms_slice(&far[pos - 320..pos]);
+                let raw_rms = compute_rms_slice(&mic_chunk);
+                let res = aec.process_with_far_history(&mic_chunk, hist, far_rms, raw_rms);
+                let params = compute_barge_in_params(profile, "balanced", 0.003, &res);
+
+                let dt_ms = 20.0f32;
+                elapsed_ms += 20;
+                if elapsed_ms >= params.onset_settle_ms {
+                    let echo_cleared = params.using_headphone_profile
+                        || res.double_talk_likely
+                        || (res.far_rms < 0.012 && res.residual_rms > params.energy_thresh * 1.25);
+                    let normal_ok = res.residual_rms > params.energy_thresh && echo_cleared;
+                    let fast_ok = if params.using_headphone_profile {
+                        res.residual_rms > params.fast_override_thresh && echo_cleared
+                    } else {
+                        res.residual_rms > params.fast_override_thresh && res.double_talk_likely
+                    };
+                    assert!(
+                        !integ.update(
+                            dt_ms,
+                            normal_ok,
+                            fast_ok,
+                            params.sustain_ms,
+                            params.fast_override_ms
+                        ),
+                        "False self-interruption in profile={profile} at {elapsed_ms}ms (res={:.4}, exp={:.4}, dt={})",
+                        res.residual_rms,
+                        res.expected_echo_residual,
+                        res.double_talk_likely
+                    );
+                }
+            }
+
+            // Now inject uncorrelated user double-talk (260 Hz voice) for 160 ms after convergence -> MUST interrupt!
+            let mut interrupted = false;
+            for step in 0..8 {
+                let pos = 20_480 + step * 320;
+                let dt_chunk: Vec<f32> = (0..320)
+                    .map(|j| {
+                        let idx = pos + j - true_lag;
+                        let e = 0.35 * far[idx] + 0.10 * far[idx.saturating_sub(3)];
+                        let user_voice = 0.14
+                            * (2.0 * std::f32::consts::PI * 260.0 * (pos + j) as f32 / 16_000.0)
+                                .sin();
+                        e + 0.05 * e * e + user_voice
+                    })
+                    .collect();
+                let hist_start = (pos + 320).saturating_sub(REF_RING_CAPACITY);
+                let hist = &far[hist_start..pos + 320];
+                let far_rms = compute_rms_slice(&far[pos - 320..pos]);
+                let raw_rms = compute_rms_slice(&dt_chunk);
+                let res = aec.process_with_far_history(&dt_chunk, hist, far_rms, raw_rms);
+                let params = compute_barge_in_params(profile, "balanced", 0.003, &res);
+                let normal_ok = res.residual_rms > params.energy_thresh && res.double_talk_likely;
+                let fast_ok =
+                    res.residual_rms > params.fast_override_thresh && res.double_talk_likely;
+                if integ.update(
+                    20.0,
+                    normal_ok,
+                    fast_ok,
+                    params.sustain_ms,
+                    params.fast_override_ms,
+                ) {
+                    interrupted = true;
+                    break;
+                }
+            }
+            assert!(
+                interrupted,
+                "Expected clean double-talk interruption after convergence in profile={profile}"
+            );
+        }
     }
 }

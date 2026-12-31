@@ -470,6 +470,124 @@ pub fn build_gigaspeech_keywords_spec(tokens_txt: &str, wake_phrase: &str) -> St
     lines.join("\n")
 }
 
+/// Match a spoken ASR transcript against the configured wake phrase (and natural Darwin variants).
+///
+/// - Returns `None` if no wake trigger appeared near the start of the utterance (within the first 3 words).
+/// - Returns `Some(None)` for a standalone wake phrase (e.g. `"Hey Darwin."`).
+/// - Returns `Some(Some(command))` for a one-shot wake + command in one breath
+///   (e.g. `"Hey Darwin, open Telegram"` -> `Some(Some("open Telegram"))`).
+pub fn match_wake_phrase(transcript: &str, wake_phrase: &str) -> Option<Option<String>> {
+    let mut words: Vec<(usize, usize, String)> = Vec::new();
+    let mut in_word = false;
+    let mut start = 0usize;
+    for (idx, ch) in transcript.char_indices() {
+        if ch.is_alphanumeric() || ch == '\'' {
+            if !in_word {
+                start = idx;
+                in_word = true;
+            }
+        } else if in_word {
+            let norm: String = transcript[start..idx]
+                .chars()
+                .filter(|c| c.is_alphanumeric())
+                .flat_map(|c| c.to_lowercase())
+                .collect();
+            if !norm.is_empty() {
+                words.push((start, idx, norm));
+            }
+            in_word = false;
+        }
+    }
+    if in_word {
+        let idx = transcript.len();
+        let norm: String = transcript[start..idx]
+            .chars()
+            .filter(|c| c.is_alphanumeric())
+            .flat_map(|c| c.to_lowercase())
+            .collect();
+        if !norm.is_empty() {
+            words.push((start, idx, norm));
+        }
+    }
+    if words.is_empty() {
+        return None;
+    }
+
+    let normalize_phrase = |p: &str| -> Vec<String> {
+        p.split(|c: char| !c.is_alphanumeric() && c != '\'')
+            .map(|tok| {
+                tok.chars()
+                    .filter(|c| c.is_alphanumeric())
+                    .flat_map(|c| c.to_lowercase())
+                    .collect::<String>()
+            })
+            .filter(|s| !s.is_empty())
+            .collect()
+    };
+
+    let wp_trimmed = wake_phrase.trim();
+    let wp_lower = wp_trimmed.to_ascii_lowercase();
+    let mut candidates: Vec<Vec<String>> = Vec::new();
+    let custom = normalize_phrase(wp_trimmed);
+    if !custom.is_empty() {
+        candidates.push(custom);
+    }
+    if wp_trimmed.is_empty() || wp_lower.contains("darwin") {
+        for variant in [
+            "hey darwin",
+            "hi darwin",
+            "ok darwin",
+            "okay darwin",
+            "hey darren",
+            "hey darwen",
+            "hey jarvis",
+            "darwin",
+            "jarvis",
+        ] {
+            let toks = normalize_phrase(variant);
+            if !toks.is_empty() && !candidates.contains(&toks) {
+                candidates.push(toks);
+            }
+        }
+    }
+    // Prefer longer multi-word candidates first
+    candidates.sort_by_key(|a| std::cmp::Reverse(a.len()));
+
+    let max_start = words.len().min(3);
+    for cand in &candidates {
+        if cand.len() > words.len() {
+            continue;
+        }
+        for s in 0..max_start {
+            if s + cand.len() > words.len() {
+                break;
+            }
+            let matched = cand
+                .iter()
+                .enumerate()
+                .all(|(offset, tok)| words[s + offset].2 == *tok);
+            if matched {
+                let end_byte = words[s + cand.len() - 1].1;
+                let tail = transcript[end_byte..]
+                    .trim_start_matches(|c: char| {
+                        c.is_whitespace()
+                            || matches!(
+                                c,
+                                ',' | '.' | '!' | '?' | ':' | ';' | '-' | '—' | '–' | '"' | '\''
+                            )
+                    })
+                    .trim_end();
+                let alnum_count = tail.chars().filter(|c| c.is_alphanumeric()).count();
+                if alnum_count >= 3 {
+                    return Some(Some(tail.to_string()));
+                }
+                return Some(None);
+            }
+        }
+    }
+    None
+}
+
 /// Filter common Whisper hallucination strings produced on pure room noise/silence.
 pub fn is_whisper_noise_hallucination(text: &str) -> bool {
     let t = text.trim();
@@ -569,6 +687,38 @@ mod tests {
         assert_eq!(
             fix_pulse_asr_terms("Hey darling open my story boards and check m c p v ram"),
             "Hey Darwin open my storyboards and check MCP VRAM"
+        );
+    }
+
+    #[test]
+    fn wake_phrase_matcher_handles_standalone_oneshot_and_rejects_background_talk() {
+        assert_eq!(match_wake_phrase("Hey Darwin.", "Hey Darwin"), Some(None));
+        assert_eq!(
+            match_wake_phrase("Hey Darwin, open Telegram", "Hey Darwin"),
+            Some(Some("open Telegram".to_string()))
+        );
+        assert_eq!(
+            match_wake_phrase("Darwin! What's on my schedule today?", "Hey Darwin"),
+            Some(Some("What's on my schedule today?".to_string()))
+        );
+        assert_eq!(
+            match_wake_phrase("hey darren check my tasks", "Hey Darwin"),
+            Some(Some("check my tasks".to_string()))
+        );
+        assert_eq!(
+            match_wake_phrase(
+                "I was reading about Charles Darwin in a book today",
+                "Hey Darwin"
+            ),
+            None
+        );
+        assert_eq!(
+            match_wake_phrase("Hello world how are you", "Hey Darwin"),
+            None
+        );
+        assert_eq!(
+            match_wake_phrase("Computer, show trends", "Computer"),
+            Some(Some("show trends".to_string()))
         );
     }
 }
