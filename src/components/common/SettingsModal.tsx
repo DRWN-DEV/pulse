@@ -1877,6 +1877,91 @@ export const SettingsModal: React.FC = () => {
                         </label>
                       </div>
 
+                      {/* Full-Duplex Barge-In Acoustic Tuning (Headphones + Speakers) */}
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        <div className="space-y-1">
+                          <span className="text-[11px]" style={{ color: "var(--text-muted)" }}>
+                            Full-Duplex Acoustic Profile (Echo Cancellation)
+                          </span>
+                          <div className="grid grid-cols-3 gap-1">
+                            {(
+                              [
+                                { id: "auto", label: "Auto", hint: "Detects echo" },
+                                { id: "headphones", label: "Headphones", hint: "~90ms cut" },
+                                { id: "speakers", label: "Speakers", hint: "Full AEC" },
+                              ] as const
+                            ).map((opt) => {
+                              const active =
+                                (voiceStatus.config.audio_output_profile ?? "auto") === opt.id;
+                              return (
+                                <button
+                                  key={opt.id}
+                                  type="button"
+                                  onClick={() =>
+                                    void patchVoiceConfig({ audio_output_profile: opt.id })
+                                  }
+                                  className="px-2 py-1.5 rounded-xl border text-center cursor-pointer transition-all"
+                                  style={{
+                                    backgroundColor: active
+                                      ? "rgba(34, 211, 238, 0.14)"
+                                      : "var(--bg-canvas)",
+                                    borderColor: active
+                                      ? "rgba(34, 211, 238, 0.45)"
+                                      : "var(--border-subtle)",
+                                  }}
+                                >
+                                  <div className="text-[10.5px] font-semibold leading-tight">
+                                    {opt.label}
+                                  </div>
+                                  <div className="text-[9px] opacity-65">{opt.hint}</div>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+
+                        <div className="space-y-1">
+                          <span className="text-[11px]" style={{ color: "var(--text-muted)" }}>
+                            Mid-Sentence Barge-In Sensitivity
+                          </span>
+                          <div className="grid grid-cols-3 gap-1">
+                            {(
+                              [
+                                { id: "high", label: "High", hint: "Fastest" },
+                                { id: "balanced", label: "Balanced", hint: "Recommended" },
+                                { id: "low", label: "Low", hint: "Loud rooms" },
+                              ] as const
+                            ).map((opt) => {
+                              const active =
+                                (voiceStatus.config.barge_in_sensitivity ?? "balanced") === opt.id;
+                              return (
+                                <button
+                                  key={opt.id}
+                                  type="button"
+                                  onClick={() =>
+                                    void patchVoiceConfig({ barge_in_sensitivity: opt.id })
+                                  }
+                                  className="px-2 py-1.5 rounded-xl border text-center cursor-pointer transition-all"
+                                  style={{
+                                    backgroundColor: active
+                                      ? "rgba(52, 211, 153, 0.14)"
+                                      : "var(--bg-canvas)",
+                                    borderColor: active
+                                      ? "rgba(52, 211, 153, 0.45)"
+                                      : "var(--border-subtle)",
+                                  }}
+                                >
+                                  <div className="text-[10.5px] font-semibold leading-tight">
+                                    {opt.label}
+                                  </div>
+                                  <div className="text-[9px] opacity-65">{opt.hint}</div>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      </div>
+
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                         {[
                           {
@@ -1886,8 +1971,8 @@ export const SettingsModal: React.FC = () => {
                           },
                           {
                             key: "barge_in_enabled" as const,
-                            title: "Instant Barge-In Interrupt",
-                            desc: "Start speaking over DARWIN to cut speech & stream in <20ms",
+                            title: "Full-Duplex Mid-Sentence Barge-In",
+                            desc: "Talk over DARWIN anytime — NLMS echo cancel, <6ms fade-out & zero lost first words",
                           },
                           {
                             key: "holo_dsp" as const,

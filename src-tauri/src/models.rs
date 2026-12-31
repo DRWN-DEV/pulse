@@ -1720,6 +1720,12 @@ fn default_voice_hotkey() -> String {
 fn default_voice_volume() -> f32 {
     0.95
 }
+fn default_audio_output_profile() -> String {
+    "auto".to_string()
+}
+fn default_barge_in_sensitivity() -> String {
+    "balanced".to_string()
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CustomVoiceProfile {
@@ -1766,6 +1772,12 @@ pub struct VoiceConfig {
     /// Optional explicit Windows microphone name (`None` = system default recording device)
     #[serde(default)]
     pub input_device: Option<String>,
+    /// Full-duplex echo cancellation & barge-in tuning: `"auto"` | `"headphones"` | `"speakers"`
+    #[serde(default = "default_audio_output_profile")]
+    pub audio_output_profile: String,
+    /// Mid-sentence barge-in responsiveness: `"high"` | `"balanced"` | `"low"`
+    #[serde(default = "default_barge_in_sensitivity")]
+    pub barge_in_sensitivity: String,
 }
 
 impl Default for VoiceConfig {
@@ -1786,6 +1798,8 @@ impl Default for VoiceConfig {
             global_voice_hotkey: default_voice_hotkey(),
             volume: default_voice_volume(),
             input_device: None,
+            audio_output_profile: default_audio_output_profile(),
+            barge_in_sensitivity: default_barge_in_sensitivity(),
         }
     }
 }

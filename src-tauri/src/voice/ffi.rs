@@ -898,6 +898,20 @@ unsafe impl Send for SileroVadEngine {}
 
 impl SileroVadEngine {
     pub fn new(rt: Arc<SherpaRuntime>, silero_path: &Path) -> Result<Self, String> {
+        // Desktop microphone tuning: accurate speech pickup without triggering on room hiss/fan,
+        // and clean 0.65s pause tolerance so utterances end snappily without giant silent tails!
+        Self::new_with_params(rt, silero_path, 0.42, 0.65, 0.18, 24.0)
+    }
+
+    /// Create a Silero VAD instance with custom threshold/timing (e.g. ultra-low-latency 60ms barge-in detector).
+    pub fn new_with_params(
+        rt: Arc<SherpaRuntime>,
+        silero_path: &Path,
+        threshold: f32,
+        min_silence_duration: f32,
+        min_speech_duration: f32,
+        buffer_secs: f32,
+    ) -> Result<Self, String> {
         if !silero_path.exists() {
             return Err(format!("Silero VAD model missing: {}", silero_path.display()));
         }
@@ -905,11 +919,9 @@ impl SileroVadEngine {
         let c_provider = cstr_str("cpu")?;
         let mut cfg: SherpaOnnxVadModelConfig = unsafe { std::mem::zeroed() };
         cfg.silero_vad.model = c_model.as_ptr();
-        // Desktop microphone tuning: accurate speech pickup without triggering on room hiss/fan,
-        // and clean 0.65s pause tolerance so utterances end snappily without giant silent tails!
-        cfg.silero_vad.threshold = 0.42;
-        cfg.silero_vad.min_silence_duration = 0.65;
-        cfg.silero_vad.min_speech_duration = 0.18;
+        cfg.silero_vad.threshold = threshold;
+        cfg.silero_vad.min_silence_duration = min_silence_duration;
+        cfg.silero_vad.min_speech_duration = min_speech_duration;
         cfg.silero_vad.window_size = 512;
         cfg.silero_vad.max_speech_duration = 20.0;
         cfg.sample_rate = 16000;
@@ -917,7 +929,7 @@ impl SileroVadEngine {
         cfg.provider = c_provider.as_ptr();
         cfg.debug = 0;
 
-        let handle = unsafe { (rt.create_vad)(&cfg, 24.0) };
+        let handle = unsafe { (rt.create_vad)(&cfg, buffer_secs) };
         if handle.is_null() {
             return Err("Failed initializing Silero VAD".to_string());
         }

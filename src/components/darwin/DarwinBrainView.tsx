@@ -10,6 +10,7 @@ import {
   Dna,
   Download,
   FileText,
+  Headphones,
   History,
   Link2,
   ListTodo,
@@ -769,6 +770,48 @@ export const DarwinBrainView: React.FC = () => {
                     </button>
 
                     <MicSelectorPopover placement="up" align="right" overlayKey="mic-hud" />
+
+                    {voiceStatus && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const cur = voiceStatus.config.audio_output_profile ?? "auto";
+                          const next =
+                            cur === "auto"
+                              ? "headphones"
+                              : cur === "headphones"
+                                ? "speakers"
+                                : "auto";
+                          void api
+                            .voiceUpdateConfig({
+                              ...voiceStatus.config,
+                              audio_output_profile: next,
+                            })
+                            .then(() => api.voiceGetStatus())
+                            .then(setVoiceStatus)
+                            .catch(() => {});
+                        }}
+                        className="h-6 px-2 rounded-lg text-[10px] font-medium border border-slate-700/80 text-cyan-200/90 hover:bg-white/10 flex items-center gap-1 cursor-pointer transition-colors"
+                        title="Full-Duplex Barge-In Profile: Auto (detects echo), Headphones (~90ms hair-trigger), or Speakers (full NLMS echo cancellation). Click to cycle."
+                      >
+                        {(voiceStatus.config.audio_output_profile ?? "auto") === "headphones" ? (
+                          <>
+                            <Headphones className="w-3 h-3 text-emerald-300" />
+                            <span className="hidden md:inline">Headset</span>
+                          </>
+                        ) : (voiceStatus.config.audio_output_profile ?? "auto") === "speakers" ? (
+                          <>
+                            <Volume2 className="w-3 h-3 text-amber-300" />
+                            <span className="hidden md:inline">Speakers</span>
+                          </>
+                        ) : (
+                          <>
+                            <Radio className="w-3 h-3 text-cyan-300" />
+                            <span className="hidden md:inline">Auto AEC</span>
+                          </>
+                        )}
+                      </button>
+                    )}
 
                     {voiceStatus?.mode !== "dictation" && (
                       <button

@@ -431,26 +431,59 @@ pub async fn run_ai_command_streaming(
         } else {
             None
         };
-        let msg = dispatch_provider_turn(
+        let cloud_cancel = Arc::new(AtomicBool::new(false));
+        llm.set_stream_cancel(Some(cloud_cancel.clone()));
+        let api_key_str = api_key.unwrap_or_default();
+        let fast_mode_flag = req.fast_mode.unwrap_or(llm_cfg.fast_mode);
+
+        let turn_fut = dispatch_provider_turn(
             Some(&app),
             Some(&request_id),
             db,
             mcp,
             llm,
             effective_provider,
-            &api_key.unwrap_or_default(),
+            &api_key_str,
             &model,
             &settings.ai_endpoint,
             &system_prompt,
             &req.messages,
             &dispatch_tools,
             &llm_cfg,
-            req.fast_mode.unwrap_or(llm_cfg.fast_mode),
+            fast_mode_flag,
             None,
-        )
-        .await?;
+        );
+
+        let msg_opt = tokio::select! {
+            res = turn_fut => Some(res?),
+            _ = llm.wait_for_cancel(&cloud_cancel) => None,
+        };
+        llm.set_stream_cancel(None);
+
+        let Some(msg) = msg_opt else {
+            // Instant mid-sentence barge-in aborted this Cloud AI turn — do NOT speak or emit stale output!
+            let _ = app.emit(
+                "pulse://llm-engine-phase",
+                json!({
+                    "request_id": request_id,
+                    "phase": "idle",
+                    "detail": "Interrupted by voice barge-in",
+                    "round": 0,
+                    "max_rounds": 10
+                }),
+            );
+            return Ok(AiChatMessage {
+                role: "assistant".to_string(),
+                content: "(Interrupted)".to_string(),
+                tool_calls: None,
+                timestamp: Utc::now().to_rfc3339(),
+            });
+        };
+
         if let (Some(v), Some(gid)) = (voice, cloud_tts_gen) {
-            v.finish_reply_stream(db, gid, Some(&msg.content));
+            if !cloud_cancel.load(Ordering::SeqCst) {
+                v.finish_reply_stream(db, gid, Some(&msg.content));
+            }
         }
         let elapsed_ms = started.elapsed().as_millis() as u64;
         let _ = app.emit(
@@ -1258,17 +1291,10 @@ async fn run_local_compat_loop(
                 }
             }
 
-            // Active Prefill Watchdog + Instant Cancel: llama-server blocks response headers during KV prefill,
-            // so race `send()` against BOTH the cancel signal AND a 45s prefill watchdog timeout!
+            // Active Prefill Watchdog + Instant `<1 ms` Cancel: llama-server blocks response headers during KV prefill,
+            // so race `send()` against BOTH the instant cancel notifier AND a 45s prefill watchdog timeout!
             let send_fut = client.post(endpoint).json(&body).send();
-            let cancel_watch = async {
-                loop {
-                    if cancel.load(Ordering::SeqCst) {
-                        break;
-                    }
-                    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
-                }
-            };
+            let cancel_watch = llm.wait_for_cancel(&cancel);
             let prefill_timeout = tokio::time::sleep(std::time::Duration::from_secs(45));
             let resp = tokio::select! {
                 r = send_fut => r.map_err(|e| format!("Local LLM server unreachable: {e}"))?,

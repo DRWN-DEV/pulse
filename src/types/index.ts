@@ -1572,6 +1572,8 @@ export interface VoiceConfig {
   global_voice_hotkey: string;
   volume: number;
   input_device?: string | null;
+  audio_output_profile?: "auto" | "headphones" | "speakers" | string;
+  barge_in_sensitivity?: "high" | "balanced" | "low" | string;
 }
 
 export interface VoiceInputDeviceInfo {

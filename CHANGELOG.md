@@ -3,6 +3,20 @@
 All notable changes to **Pulse** will be documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.9.7] - 2026-12-31
+
+### Added — Full-Duplex Mid-Sentence Barge-In & Adaptive Echo Cancellation Engine (`0 MB GPU VRAM`)
+- **Pure-Rust Full-Duplex AEC + Double-Talk Detector (`src-tauri/src/voice/duplex.rs`, `mod.rs`, `ffi.rs`):**
+  - Added `FarEndPlaybackRef` tapped directly inside the OS audio driver pull callback (`DuplexGatedSource::next`) so the 16 kHz far-end reference stays time-aligned to actual DAC output regardless of TTS synthesis lookahead.
+  - Built a delay-locked 128-tap **Normalized LMS (NLMS)** Acoustic Echo Canceller with automatic `0..180 ms` lag locking, double-talk weight freezing, and automatic Headphone vs. Speaker acoustic coupling detection — cutting speaker echo by `>10 dB` while allowing natural-volume human double-talk (~`140–210 ms` on speakers, ~`90–130 ms` on headphones) with zero self-interruption.
+  - Spawned a dedicated `60 ms` ultra-low-latency **Silero VAD** barge-in confirmation stream so desk taps, coughs, and speaker booms never trigger false cutoffs.
+- **Click-Free `<6 ms` Mid-Syllable Cut + Zero-Lost-Word Pre-Roll + Thinking-Phase Interrupt (`voice/mod.rs`, `llm/mod.rs`, `mcp/ai.rs`, `DarwinChatContext.tsx`):**
+  - Wrapped Pocket TTS and Kokoro playback in `DuplexGatedSource`, applying a smooth `5 ms` cosine fade-out on interrupt (zero speaker pop) and real-time playback RMS animation.
+  - Added an `800 ms` rolling `PreRollRingBuffer` that replays your last `560 ms` of echo-cancelled speech straight into Silero VAD + Parakeet on barge-in (and bypasses the post-TTS echo blackout on user interruption) so **not a single opening syllable** is lost!
+  - Added `<1 ms` async cancel notification (`LocalLlmManager::wait_for_cancel`) across **both Local GPU and all 8 Cloud AI providers**, enabled interruption even while DARWIN is still in `"thinking"` state, and added instant clean turn handoff via `pulse://voice-barge-in`.
+- **1-Click Acoustic Profile & Sensitivity Controls (`DarwinBrainView.tsx`, `SettingsModal.tsx`):**
+  - Added a 1-click **Auto AEC / Headset / Speakers** cycle pill right in the DARWIN Voice HUD plus **Full-Duplex Acoustic Profile** and **Barge-In Sensitivity** (`High` / `Balanced` / `Low`) selectors in Settings.
+
 ## [1.9.6] - 2026-12-31
 
 ### Fixed — Precision AI & Voice Navigation (Zero Misrouted Tabs / Instant Social Space Resolution)

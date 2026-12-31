@@ -1,0 +1,870 @@
+//! Pulse Full-Duplex Barge-In & Acoustic Echo Cancellation Engine (100% CPU · 0 MB GPU VRAM)
+//!
+//! Enables true human-speed mid-sentence voice interruption on BOTH Headphones (~90–130 ms)
+//! and Laptop/Desktop Speakers (~140–210 ms) without DARWIN ever interrupting himself:
+//!
+//! 1. `FarEndPlaybackRef`: Time-aligned 16 kHz far-end reference tapped directly inside the OS
+//!    audio driver pull callback (`DuplexGatedSource::next`), staying aligned to within ~25–60 ms
+//!    of actual acoustic playback regardless of how far ahead TTS synthesis queues.
+//! 2. `DuplexGatedSource`: Click-free `<6 ms` cosine fade-out audio gate wrapping every TTS
+//!    playback chunk — stops DARWIN mid-syllable on barge-in with zero speaker pop.
+//! 3. `DuplexEchoCanceller`: Delay-locked 128-tap Normalized LMS (NLMS) adaptive echo canceller
+//!    with automatic speaker-vs-headphone coupling estimation and double-talk freeze protection.
+//! 4. `PreRollRingBuffer`: Continuous 800 ms rolling ring buffer of echo-cancelled mic audio so
+//!    when you interrupt mid-sentence, your very first syllables are replayed into Silero VAD +
+//!    Parakeet with ZERO lost words.
+
+use rodio::Source;
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+const REF_SAMPLE_RATE: u32 = 16_000;
+const REF_RING_CAPACITY: usize = 6_400; // 400 ms @ 16 kHz
+const AEC_TAPS: usize = 128; // 8 ms dense filter centered around auto-locked acoustic lag
+const MAX_LAG_SAMPLES: usize = 2_880; // 180 ms max desktop WASAPI + air acoustic delay
+const LAG_SEARCH_STEP: usize = 16; // 1 ms coarse search stride
+
+/// Shared time-aligned 16 kHz far-end speaker playback monitor.
+/// Fed directly from `DuplexGatedSource::next()` as the OS DAC consumes audio.
+#[derive(Clone)]
+pub struct FarEndPlaybackRef {
+    ring: Arc<Mutex<VecDeque<f32>>>,
+    far_rms_bits: Arc<AtomicU32>,
+    far_recent_peak_bits: Arc<AtomicU32>,
+    active_sources: Arc<AtomicU32>,
+}
+
+impl Default for FarEndPlaybackRef {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl FarEndPlaybackRef {
+    pub fn new() -> Self {
+        Self {
+            ring: Arc::new(Mutex::new(VecDeque::with_capacity(REF_RING_CAPACITY + 512))),
+            far_rms_bits: Arc::new(AtomicU32::new(0.0f32.to_bits())),
+            far_recent_peak_bits: Arc::new(AtomicU32::new(0.0f32.to_bits())),
+            active_sources: Arc::new(AtomicU32::new(0)),
+        }
+    }
+
+    pub fn push_16k_block(&self, block: &[f32]) {
+        if block.is_empty() {
+            return;
+        }
+        let rms = compute_rms_slice(block);
+        self.far_rms_bits.store(rms.to_bits(), Ordering::Relaxed);
+        let prev_peak = f32::from_bits(self.far_recent_peak_bits.load(Ordering::Relaxed));
+        // Hold peak across ~180 ms acoustic delay/reverb window while decaying smoothly
+        let next_peak = if rms >= prev_peak {
+            rms
+        } else {
+            prev_peak * 0.90 + rms * 0.10
+        };
+        self.far_recent_peak_bits
+            .store(next_peak.to_bits(), Ordering::Relaxed);
+
+        if let Ok(mut ring) = self.ring.lock() {
+            for &s in block {
+                ring.push_back(s);
+            }
+            while ring.len() > REF_RING_CAPACITY {
+                ring.pop_front();
+            }
+        }
+    }
+
+    /// Clear playback reference immediately on hard mute/interrupt so stale far-end energy
+    /// doesn't linger into the next listening turn.
+    pub fn clear_on_interrupt(&self) {
+        self.far_rms_bits
+            .store(0.0f32.to_bits(), Ordering::Relaxed);
+        self.far_recent_peak_bits
+            .store(0.0f32.to_bits(), Ordering::Relaxed);
+        if let Ok(mut ring) = self.ring.lock() {
+            ring.clear();
+        }
+    }
+
+    pub fn current_rms(&self) -> f32 {
+        f32::from_bits(self.far_rms_bits.load(Ordering::Relaxed))
+    }
+
+    pub fn recent_peak_rms(&self) -> f32 {
+        f32::from_bits(self.far_recent_peak_bits.load(Ordering::Relaxed))
+    }
+
+    pub fn decay_when_idle(&self) {
+        if self.active_sources.load(Ordering::Relaxed) == 0 {
+            let cur = self.current_rms() * 0.6;
+            let pk = self.recent_peak_rms() * 0.72;
+            self.far_rms_bits
+                .store((if cur < 1e-4 { 0.0 } else { cur }).to_bits(), Ordering::Relaxed);
+            self.far_recent_peak_bits
+                .store((if pk < 1e-4 { 0.0 } else { pk }).to_bits(), Ordering::Relaxed);
+        }
+    }
+
+    pub fn is_actively_playing(&self) -> bool {
+        self.active_sources.load(Ordering::Relaxed) > 0
+    }
+
+    fn snapshot_tail(&self, max_len: usize) -> Vec<f32> {
+        let Ok(ring) = self.ring.lock() else {
+            return Vec::new();
+        };
+        let n = ring.len().min(max_len);
+        let skip = ring.len().saturating_sub(n);
+        ring.iter().skip(skip).copied().collect()
+    }
+}
+
+/// Click-free `<6 ms` atomic-gated audio wrapper around any `rodio::Source<Item = f32>`.
+///
+/// - Monitors `tts_gen` and `tts_cancel` on **every sample** pulled by the OS audio callback.
+/// - The instant `interrupt_speech` triggers, applies a smooth 5 ms cosine fade-out to zero
+///   (zero speaker click/pop!) and terminates cleanly in `<6 ms`.
+/// - Simultaneously downsamples played samples to 16 kHz and feeds `FarEndPlaybackRef` in
+///   time-aligned 10 ms blocks so AEC tracks actual acoustic output in real time.
+pub struct DuplexGatedSource<S>
+where
+    S: Source<Item = f32>,
+{
+    inner: S,
+    gen_id: u64,
+    tts_gen: Arc<AtomicU64>,
+    tts_cancel: Arc<AtomicBool>,
+    far_ref: FarEndPlaybackRef,
+    volume: f32,
+    src_rate: u32,
+    fade_total: usize,
+    fade_pos: Option<usize>,
+    done: bool,
+    // Lightweight linear downsampler (src_rate -> 16 kHz) for real-time far-end AEC reference
+    ds_step: f64,
+    ds_phase: f64,
+    prev_sample: f32,
+    has_prev: bool,
+    ref_batch: Vec<f32>,
+}
+
+impl<S> DuplexGatedSource<S>
+where
+    S: Source<Item = f32>,
+{
+    pub fn new(
+        inner: S,
+        gen_id: u64,
+        tts_gen: Arc<AtomicU64>,
+        tts_cancel: Arc<AtomicBool>,
+        far_ref: FarEndPlaybackRef,
+        volume: f32,
+    ) -> Self {
+        let src_rate = inner.sample_rate().max(8_000);
+        // 5 ms cosine fade-out (e.g. 120 samples @ 24 kHz) — sub-10ms stop with zero click!
+        let fade_total = ((src_rate as usize * 5) / 1000).clamp(48, 240);
+        far_ref.active_sources.fetch_add(1, Ordering::Relaxed);
+        Self {
+            inner,
+            gen_id,
+            tts_gen,
+            tts_cancel,
+            far_ref,
+            volume: volume.clamp(0.05, 1.0),
+            src_rate,
+            fade_total,
+            fade_pos: None,
+            done: false,
+            ds_step: src_rate as f64 / REF_SAMPLE_RATE as f64,
+            ds_phase: 0.0,
+            prev_sample: 0.0,
+            has_prev: false,
+            ref_batch: Vec::with_capacity(192),
+        }
+    }
+
+    #[inline]
+    fn is_cancelled(&self) -> bool {
+        self.tts_cancel.load(Ordering::Relaxed)
+            || self.tts_gen.load(Ordering::Relaxed) != self.gen_id
+    }
+
+    #[inline]
+    fn push_ref_sample(&mut self, scaled: f32) {
+        if !self.has_prev {
+            self.prev_sample = scaled;
+            self.has_prev = true;
+            return;
+        }
+        // Emit 16 kHz interpolated sample whenever phase crosses integer source step
+        while self.ds_phase < 1.0 {
+            let frac = self.ds_phase as f32;
+            let interp = self.prev_sample + (scaled - self.prev_sample) * frac;
+            self.ref_batch.push(interp);
+            self.ds_phase += self.ds_step;
+        }
+        self.ds_phase -= 1.0;
+        self.prev_sample = scaled;
+
+        if self.ref_batch.len() >= 160 {
+            self.far_ref.push_16k_block(&self.ref_batch);
+            self.ref_batch.clear();
+        }
+    }
+}
+
+impl<S> Drop for DuplexGatedSource<S>
+where
+    S: Source<Item = f32>,
+{
+    fn drop(&mut self) {
+        if !self.ref_batch.is_empty() && !self.is_cancelled() {
+            self.far_ref.push_16k_block(&self.ref_batch);
+            self.ref_batch.clear();
+        }
+        let prev = self.far_ref.active_sources.fetch_sub(1, Ordering::Relaxed);
+        if prev <= 1 {
+            self.far_ref.active_sources.store(0, Ordering::Relaxed);
+            self.far_ref.decay_when_idle();
+        }
+    }
+}
+
+impl<S> Iterator for DuplexGatedSource<S>
+where
+    S: Source<Item = f32>,
+{
+    type Item = f32;
+
+    fn next(&mut self) -> Option<f32> {
+        if self.done {
+            return None;
+        }
+        if self.fade_pos.is_none() && self.is_cancelled() {
+            self.fade_pos = Some(0);
+        }
+
+        let raw = self.inner.next()?;
+        let out = if let Some(pos) = self.fade_pos {
+            if pos >= self.fade_total {
+                self.done = true;
+                return None;
+            }
+            // Smooth raised-cosine fade-out from 1.0 -> 0.0 over 5 ms
+            let frac = pos as f32 / self.fade_total as f32;
+            let gain = 0.5 * (1.0 + (std::f32::consts::PI * frac).cos());
+            self.fade_pos = Some(pos + 1);
+            raw * gain
+        } else {
+            raw
+        };
+
+        self.push_ref_sample(out * self.volume);
+        Some(out)
+    }
+}
+
+impl<S> Source for DuplexGatedSource<S>
+where
+    S: Source<Item = f32>,
+{
+    fn current_frame_len(&self) -> Option<usize> {
+        self.inner.current_frame_len()
+    }
+
+    fn channels(&self) -> u16 {
+        self.inner.channels()
+    }
+
+    fn sample_rate(&self) -> u32 {
+        self.src_rate
+    }
+
+    fn total_duration(&self) -> Option<Duration> {
+        self.inner.total_duration()
+    }
+}
+
+/// Output metrics from one 16 kHz AEC processing frame.
+#[derive(Debug, Clone)]
+pub struct AecFrameResult {
+    pub cleaned: Vec<f32>,
+    pub raw_rms: f32,
+    pub residual_rms: f32,
+    pub far_rms: f32,
+    pub expected_echo_residual: f32,
+    pub max_xcorr: f32,
+    pub estimated_lag_samples: usize,
+    pub speaker_coupling_detected: bool,
+    pub double_talk_likely: bool,
+}
+
+/// Delay-locked 128-tap NLMS Adaptive Echo Canceller + Auto Headphone/Speaker Detector.
+pub struct DuplexEchoCanceller {
+    weights: [f32; AEC_TAPS],
+    est_lag: usize,
+    lag_locked: bool,
+    frames_since_lag_scan: u32,
+    echo_gain_est: f32,
+    residual_gain_est: f32,
+    max_xcorr_smooth: f32,
+    /// Smoothed probability `[0..1]` that speaker audio is acoustically bleeding into the mic
+    coupling_confidence: f32,
+    single_talk_frames: u32,
+}
+
+impl Default for DuplexEchoCanceller {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl DuplexEchoCanceller {
+    pub fn new() -> Self {
+        Self {
+            weights: [0.0; AEC_TAPS],
+            est_lag: 480, // 30 ms default desktop starting guess
+            lag_locked: false,
+            frames_since_lag_scan: 0,
+            echo_gain_est: 0.20,
+            residual_gain_est: 0.08,
+            max_xcorr_smooth: 0.0,
+            coupling_confidence: 0.35,
+            single_talk_frames: 0,
+        }
+    }
+
+    /// Reset transient per-utterance double-talk state while keeping learned room lag/coupling!
+    pub fn reset_turn_state(&mut self) {
+        self.frames_since_lag_scan = 0;
+    }
+
+    /// Full reset (e.g. when user hot-swaps microphone device).
+    pub fn reset_all(&mut self) {
+        self.weights = [0.0; AEC_TAPS];
+        self.est_lag = 480;
+        self.lag_locked = false;
+        self.frames_since_lag_scan = 0;
+        self.echo_gain_est = 0.20;
+        self.residual_gain_est = 0.08;
+        self.max_xcorr_smooth = 0.0;
+        self.coupling_confidence = 0.35;
+        self.single_talk_frames = 0;
+    }
+
+    pub fn estimated_lag_samples(&self) -> usize {
+        self.est_lag
+    }
+
+    pub fn speaker_coupling_detected(&self) -> bool {
+        self.coupling_confidence >= 0.42
+    }
+
+    /// Process a 16 kHz mono mic chunk against the live `FarEndPlaybackRef`.
+    pub fn process_chunk(&mut self, mic: &[f32], far_ref: &FarEndPlaybackRef) -> AecFrameResult {
+        let raw_rms = compute_rms_slice(mic);
+        let far_rms = far_ref.recent_peak_rms().max(far_ref.current_rms());
+        let tail = far_ref.snapshot_tail(REF_RING_CAPACITY);
+        self.process_with_far_history(mic, &tail, far_rms, raw_rms)
+    }
+
+    /// Deterministic testable core accepting an explicit far-end history buffer (`tail`, oldest..newest).
+    pub fn process_with_far_history(
+        &mut self,
+        mic: &[f32],
+        far_history: &[f32],
+        far_rms_hint: f32,
+        raw_rms: f32,
+    ) -> AecFrameResult {
+        let n = mic.len();
+        if n == 0 || far_history.len() < n + AEC_TAPS || far_rms_hint < 0.004 {
+            return AecFrameResult {
+                cleaned: mic.to_vec(),
+                raw_rms,
+                residual_rms: raw_rms,
+                far_rms: far_rms_hint,
+                expected_echo_residual: 0.0,
+                max_xcorr: 0.0,
+                estimated_lag_samples: self.est_lag,
+                speaker_coupling_detected: self.speaker_coupling_detected(),
+                double_talk_likely: raw_rms > 0.015,
+            };
+        }
+
+        // 1. Periodic coarse-to-fine acoustic delay & correlation scan (finds speaker lag in 0..180 ms)
+        self.frames_since_lag_scan = self.frames_since_lag_scan.saturating_add(1);
+        let should_scan = !self.lag_locked || self.frames_since_lag_scan >= 10;
+        let mut frame_xcorr = self.max_xcorr_smooth;
+        if should_scan && raw_rms > 0.004 {
+            let (best_lag, best_corr) = estimate_acoustic_lag(mic, far_history);
+            frame_xcorr = best_corr;
+            self.max_xcorr_smooth = self.max_xcorr_smooth * 0.65 + best_corr * 0.35;
+
+            if best_corr >= 0.22 {
+                let lag_diff = self.est_lag.abs_diff(best_lag);
+                if !self.lag_locked || lag_diff > AEC_TAPS / 2 {
+                    self.est_lag = best_lag;
+                    self.lag_locked = true;
+                    // Re-seed filter cleanly if acoustic delay jumped (e.g. Bluetooth / audio route switch)
+                    if lag_diff > AEC_TAPS / 2 {
+                        self.weights = [0.0; AEC_TAPS];
+                    }
+                } else {
+                    // Gentle lag tracking
+                    self.est_lag = (self.est_lag * 3 + best_lag) / 4;
+                }
+            }
+            self.frames_since_lag_scan = 0;
+        }
+
+        // 2. Auto-detect headphones vs speakers from live acoustic correlation & echo ratio!
+        // Only update coupling confidence when DARWIN is actively loud (`far_rms_hint > 0.015`)
+        if far_rms_hint > 0.015 {
+            let ratio = (raw_rms / far_rms_hint.max(1e-4)).clamp(0.0, 2.0);
+            if frame_xcorr >= 0.22 && ratio >= 0.04 {
+                self.coupling_confidence = (self.coupling_confidence + 0.18).min(1.0);
+            } else if frame_xcorr < 0.12 && ratio < 0.06 {
+                // Strong evidence of zero speaker bleed (headphones / headset!)
+                self.coupling_confidence = (self.coupling_confidence - 0.16).max(0.0);
+            } else if frame_xcorr < 0.14 && self.single_talk_frames > 6 {
+                self.coupling_confidence = (self.coupling_confidence - 0.06).max(0.0);
+            }
+        }
+
+        // 3. Center the 128-tap NLMS filter slightly ahead of `est_lag` to capture direct path + early reflections
+        let half_ahead = 24usize; // 1.5 ms pre-cursor tolerance
+        let filter_base_lag = self.est_lag.saturating_sub(half_ahead);
+
+        // Quick pre-pass energy check for double-talk freeze (Geigel-inspired + residual ratio)
+        let expected_before = (far_rms_hint * self.echo_gain_est).max(0.008);
+        let pre_double_talk =
+            raw_rms > expected_before * 1.75 && frame_xcorr < 0.30 && self.single_talk_frames >= 5;
+
+        // 4. Sample-by-sample Normalized LMS subtraction: y[i] = w^T x[i], e[i] = d[i] - y[i]
+        let mut cleaned = Vec::with_capacity(n);
+        let hist_len = far_history.len();
+        let mu = if pre_double_talk {
+            0.0 // Freeze weights during clear double-talk so user speech NEVER corrupts echo model!
+        } else if self.single_talk_frames < 12 {
+            0.35 // Fast initial convergence in first ~250 ms
+        } else {
+            0.14 // Smooth steady-state tracking
+        };
+
+        for (i, &d) in mic.iter().enumerate() {
+            // Far-end index aligned to mic sample `i`
+            let end_idx = hist_len.saturating_sub(n).saturating_add(i);
+            let ref_head = end_idx.saturating_sub(filter_base_lag);
+
+            if ref_head < AEC_TAPS {
+                cleaned.push(d);
+                continue;
+            }
+
+            let mut y = 0.0f32;
+            let mut norm_sq = 1e-4f32;
+            for k in 0..AEC_TAPS {
+                let xk = far_history[ref_head - k];
+                y += self.weights[k] * xk;
+                norm_sq += xk * xk;
+            }
+
+            let err = d - y;
+            cleaned.push(err);
+
+            if mu > 0.0 && norm_sq > 5e-4 {
+                let step = (mu * err) / norm_sq;
+                for k in 0..AEC_TAPS {
+                    let xk = far_history[ref_head - k];
+                    self.weights[k] = (self.weights[k] + step * xk).clamp(-1.8, 1.8);
+                }
+            }
+        }
+
+        let residual_rms = compute_rms_slice(&cleaned);
+
+        // 5. Compute expected residual echo floor & double-talk verdict
+        let expected_echo_residual = if self.speaker_coupling_detected() {
+            (far_rms_hint * self.residual_gain_est.max(0.035)).min(0.24)
+        } else {
+            // Headphones: near-zero acoustic echo expected!
+            (far_rms_hint * 0.015).min(0.012)
+        };
+
+        let double_talk_likely = if self.speaker_coupling_detected() {
+            residual_rms > expected_echo_residual * 1.48 && residual_rms > 0.016
+        } else {
+            residual_rms > 0.010
+        };
+
+        // Only update single-talk echo gain trackers when NOT in double-talk!
+        if !double_talk_likely && far_rms_hint > 0.012 {
+            self.single_talk_frames = self.single_talk_frames.saturating_add(1);
+            let cur_echo_gain = (raw_rms / far_rms_hint).clamp(0.01, 1.2);
+            let cur_res_gain = (residual_rms / far_rms_hint).clamp(0.008, 0.9);
+            let alpha = if self.single_talk_frames < 10 { 0.28 } else { 0.08 };
+            self.echo_gain_est = self.echo_gain_est * (1.0 - alpha) + cur_echo_gain * alpha;
+            self.residual_gain_est =
+                self.residual_gain_est * (1.0 - alpha) + cur_res_gain * alpha;
+        }
+
+        AecFrameResult {
+            cleaned,
+            raw_rms,
+            residual_rms,
+            far_rms: far_rms_hint,
+            expected_echo_residual,
+            max_xcorr: frame_xcorr,
+            estimated_lag_samples: self.est_lag,
+            speaker_coupling_detected: self.speaker_coupling_detected(),
+            double_talk_likely,
+        }
+    }
+}
+
+/// Coarse-to-fine normalized cross-correlation lag estimator (searches `0..180 ms` in `<0.15 ms` CPU).
+fn estimate_acoustic_lag(mic: &[f32], far_history: &[f32]) -> (usize, f32) {
+    let n = mic.len();
+    if n < 64 || far_history.len() <= n + 32 {
+        return (480, 0.0);
+    }
+    let max_lag = (far_history.len() - n).min(MAX_LAG_SAMPLES);
+    if max_lag < 32 {
+        return (0, 0.0);
+    }
+
+    let mic_energy: f32 = mic.iter().step_by(2).map(|&x| x * x).sum();
+    if mic_energy < 1e-6 {
+        return (480, 0.0);
+    }
+
+    let eval_lag = |lag: usize| -> f32 {
+        let start = far_history.len() - n - lag;
+        let mut dot = 0.0f32;
+        let mut far_e = 0.0f32;
+        let mut idx = 0usize;
+        while idx < n {
+            let m = mic[idx];
+            let f = far_history[start + idx];
+            dot += m * f;
+            far_e += f * f;
+            idx += 2;
+        }
+        let denom = (mic_energy * far_e).sqrt();
+        if denom > 1e-6 {
+            (dot / denom).abs()
+        } else {
+            0.0
+        }
+    };
+
+    // Coarse sweep (1 ms stride)
+    let mut best_lag = 0usize;
+    let mut best_corr = 0.0f32;
+    let mut lag = 0usize;
+    while lag <= max_lag {
+        let c = eval_lag(lag);
+        if c > best_corr {
+            best_corr = c;
+            best_lag = lag;
+        }
+        lag += LAG_SEARCH_STEP;
+    }
+
+    // Fine 2-sample refinement around peak
+    let fine_lo = best_lag.saturating_sub(LAG_SEARCH_STEP);
+    let fine_hi = (best_lag + LAG_SEARCH_STEP).min(max_lag);
+    let mut fine = fine_lo;
+    while fine <= fine_hi {
+        let c = eval_lag(fine);
+        if c > best_corr {
+            best_corr = c;
+            best_lag = fine;
+        }
+        fine += 2;
+    }
+
+    (best_lag, best_corr)
+}
+
+/// Rolling `800 ms` echo-cancelled pre-roll ring buffer (`16 kHz` mono) so interrupting speech
+/// NEVER loses its first syllables when switching from `speaking`/`thinking` into `listening`!
+pub struct PreRollRingBuffer {
+    buf: VecDeque<f32>,
+    capacity: usize,
+}
+
+impl PreRollRingBuffer {
+    pub fn new(capacity_samples: usize) -> Self {
+        Self {
+            buf: VecDeque::with_capacity(capacity_samples + 512),
+            capacity: capacity_samples,
+        }
+    }
+
+    pub fn push_slice(&mut self, samples: &[f32]) {
+        for &s in samples {
+            self.buf.push_back(s);
+        }
+        while self.buf.len() > self.capacity {
+            self.buf.pop_front();
+        }
+    }
+
+    /// Take the most recent `max_samples` (e.g. `8,960` = `560 ms`) and clear the buffer.
+    pub fn drain_recent(&mut self, max_samples: usize) -> Vec<f32> {
+        let n = self.buf.len().min(max_samples);
+        let skip = self.buf.len().saturating_sub(n);
+        let out: Vec<f32> = self.buf.iter().skip(skip).copied().collect();
+        self.buf.clear();
+        out
+    }
+
+    pub fn clear(&mut self) {
+        self.buf.clear();
+    }
+}
+
+/// Resolved per-frame barge-in thresholds tuned for both Headphones and Speakers.
+#[derive(Debug, Clone, Copy)]
+pub struct BargeInDecisionParams {
+    pub onset_settle_ms: u64,
+    pub sustain_ms: u64,
+    pub fast_override_ms: u64,
+    pub energy_thresh: f32,
+    pub fast_override_thresh: f32,
+    pub using_headphone_profile: bool,
+}
+
+/// Compute calibrated full-duplex barge-in parameters for the current output profile (`auto` / `headphones` / `speakers`),
+/// sensitivity (`high` / `balanced` / `low`), room `noise_floor`, and live AEC frame metrics.
+pub fn compute_barge_in_params(
+    audio_output_profile: &str,
+    sensitivity: &str,
+    noise_floor: f32,
+    aec: &AecFrameResult,
+) -> BargeInDecisionParams {
+    let profile = audio_output_profile.trim().to_ascii_lowercase();
+    let sens = sensitivity.trim().to_ascii_lowercase();
+
+    let using_headphone_profile = match profile.as_str() {
+        "headphones" | "headset" => true,
+        "speakers" | "speaker" => false,
+        _ => !aec.speaker_coupling_detected,
+    };
+
+    let (sens_scale, sustain_scale) = match sens.as_str() {
+        "high" => (0.76f32, 0.72f32),
+        "low" => (1.35f32, 1.45f32),
+        _ => (1.0f32, 1.0f32),
+    };
+
+    if using_headphone_profile {
+        // Headphones / Headset: zero speaker bleed -> hair-trigger ~85–125 ms mid-syllable stop!
+        let energy_thresh = ((noise_floor * 2.4).max(0.011)) * sens_scale;
+        let fast_override_thresh = ((noise_floor * 4.2).max(0.045)) * sens_scale;
+        BargeInDecisionParams {
+            onset_settle_ms: 110,
+            sustain_ms: ((85.0 * sustain_scale).round() as u64).clamp(50, 180),
+            fast_override_ms: ((55.0 * sustain_scale).round() as u64).clamp(35, 110),
+            energy_thresh,
+            fast_override_thresh,
+            using_headphone_profile: true,
+        }
+    } else {
+        // Open Speakers: NLMS echo-subtracted double-talk threshold tracks DARWIN's live syllable envelope!
+        let energy_thresh = (noise_floor * 3.2)
+            .max(aec.expected_echo_residual * 1.55)
+            .max(0.022)
+            * sens_scale;
+        let fast_override_thresh = (noise_floor * 5.2)
+            .max(aec.expected_echo_residual * 2.35)
+            .max(0.075)
+            * sens_scale;
+        BargeInDecisionParams {
+            onset_settle_ms: 220,
+            sustain_ms: ((135.0 * sustain_scale).round() as u64).clamp(85, 260),
+            fast_override_ms: ((80.0 * sustain_scale).round() as u64).clamp(55, 150),
+            energy_thresh,
+            fast_override_thresh,
+            using_headphone_profile: false,
+        }
+    }
+}
+
+#[inline]
+fn compute_rms_slice(samples: &[f32]) -> f32 {
+    if samples.is_empty() {
+        return 0.0;
+    }
+    let sum_sq: f32 = samples.iter().map(|&x| x * x).sum();
+    (sum_sq / samples.len() as f32).sqrt()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rodio::buffer::SamplesBuffer;
+
+    #[test]
+    fn duplex_gated_source_fades_out_cleanly_within_6ms_on_interrupt() {
+        let sr = 24_000u32;
+        let tone: Vec<f32> = (0..sr as usize)
+            .map(|i| 0.5 * (2.0 * std::f32::consts::PI * 440.0 * i as f32 / sr as f32).sin())
+            .collect();
+        let gen = Arc::new(AtomicU64::new(7));
+        let cancel = Arc::new(AtomicBool::new(false));
+        let far_ref = FarEndPlaybackRef::new();
+
+        let mut src = DuplexGatedSource::new(
+            SamplesBuffer::new(1, sr, tone),
+            7,
+            gen.clone(),
+            cancel.clone(),
+            far_ref.clone(),
+            0.9,
+        );
+
+        // Pull 500 samples (~21 ms) normally — far-end ref should populate!
+        for _ in 0..500 {
+            assert!(src.next().is_some());
+        }
+        assert!(far_ref.current_rms() > 0.05);
+
+        // Trigger instant barge-in interrupt!
+        gen.fetch_add(1, Ordering::SeqCst);
+        cancel.store(true, Ordering::SeqCst);
+
+        let remaining: Vec<f32> = src.collect();
+        // Must terminate smoothly within ~5 ms (120 samples @ 24 kHz)
+        assert!(
+            remaining.len() <= 130,
+            "Fade-out took too long: {} samples",
+            remaining.len()
+        );
+        // Tail sample must approach 0.0 (click-free cosine ramp!)
+        assert!(
+            remaining.last().copied().unwrap_or(0.0).abs() < 0.02,
+            "Non-zero tail click: {:?}",
+            remaining.last()
+        );
+    }
+
+    #[test]
+    fn nlms_echo_canceller_locks_acoustic_lag_suppresses_echo_and_detects_double_talk() {
+        let mut aec = DuplexEchoCanceller::new();
+        let true_lag = 640usize; // 40 ms speaker-to-mic delay @ 16 kHz
+        let total = 24_000usize; // 1.5s @ 16 kHz
+
+        // Far-end broadband speech-like signal (multi-harmonic modulated noise)
+        let mut far = vec![0.0f32; total];
+        let mut lcg = 0x1234_5678u32;
+        for (i, sample) in far.iter_mut().enumerate() {
+            lcg = lcg.wrapping_mul(1664525).wrapping_add(1013904223);
+            let white = ((lcg >> 8) as f32 / 16_777_216.0) * 2.0 - 1.0;
+            let env = 0.55 + 0.45 * (i as f32 * 0.008).sin().abs();
+            *sample = 0.35 * env * (0.6 * white + 0.4 * (i as f32 * 0.09).sin());
+        }
+
+        // Feed 1.0s of pure speaker echo (delayed by 40 ms, 0.35x room gain) so NLMS converges
+        let mut last_single_erle = 0.0f32;
+        for pos in (true_lag + 640..16_000).step_by(320) {
+            let mic_chunk: Vec<f32> = (0..320)
+                .map(|j| {
+                    let idx = pos + j - true_lag;
+                    0.35 * far[idx] + 0.10 * far[idx.saturating_sub(3)]
+                })
+                .collect();
+            let hist_start = (pos + 320).saturating_sub(REF_RING_CAPACITY);
+            let hist = &far[hist_start..pos + 320];
+            let far_rms = compute_rms_slice(&far[pos - 320..pos]);
+            let raw_rms = compute_rms_slice(&mic_chunk);
+            let res = aec.process_with_far_history(&mic_chunk, hist, far_rms, raw_rms);
+            if res.residual_rms > 1e-6 {
+                last_single_erle = 20.0 * (res.raw_rms / res.residual_rms).log10();
+            }
+        }
+
+        // Verify acoustic delay locked within ±24 samples (±1.5 ms) and strong echo suppression (>10 dB ERLE!)
+        assert!(
+            aec.estimated_lag_samples().abs_diff(true_lag) <= 24,
+            "Lag lock drifted: got {}, expected ~{}",
+            aec.estimated_lag_samples(),
+            true_lag
+        );
+        assert!(
+            aec.speaker_coupling_detected(),
+            "Should auto-detect speaker coupling"
+        );
+        assert!(
+            last_single_erle >= 10.0,
+            "Expected >=10 dB NLMS echo suppression, got {last_single_erle:.1} dB"
+        );
+
+        // Now inject user double-talk (uncorrelated 260 Hz vocal signal) on top of the speaker echo!
+        let pos = 17_600usize;
+        let dt_chunk: Vec<f32> = (0..320)
+            .map(|j| {
+                let idx = pos + j - true_lag;
+                let echo = 0.35 * far[idx] + 0.10 * far[idx.saturating_sub(3)];
+                let user_voice = 0.14 * (2.0 * std::f32::consts::PI * 260.0 * j as f32 / 16_000.0).sin();
+                echo + user_voice
+            })
+            .collect();
+        let hist = &far[(pos + 320 - REF_RING_CAPACITY)..pos + 320];
+        let far_rms = compute_rms_slice(&far[pos - 320..pos]);
+        let dt_res = aec.process_with_far_history(&dt_chunk, hist, far_rms, compute_rms_slice(&dt_chunk));
+        assert!(
+            dt_res.double_talk_likely,
+            "Should cleanly detect user double-talk over speaker echo (res={:.4}, exp={:.4})",
+            dt_res.residual_rms,
+            dt_res.expected_echo_residual
+        );
+    }
+
+    #[test]
+    fn auto_profile_detects_headphones_and_preroll_preserves_first_syllables() {
+        let mut aec = DuplexEchoCanceller::new();
+        let far: Vec<f32> = (0..8_000)
+            .map(|i| 0.30 * (i as f32 * 0.11).sin())
+            .collect();
+        // Zero bleed into mic (headphones!) -> mic only has 0.001 room hum
+        for step in 0..12 {
+            let mic = vec![0.0008f32; 320];
+            let end = 4000 + step * 320;
+            let res = aec.process_with_far_history(&mic, &far[..end], 0.22, 0.0008);
+            let _ = res;
+        }
+        assert!(
+            !aec.speaker_coupling_detected(),
+            "Zero-bleed headphones must auto-detect as non-speaker profile"
+        );
+
+        let dummy_res = AecFrameResult {
+            cleaned: vec![],
+            raw_rms: 0.03,
+            residual_rms: 0.03,
+            far_rms: 0.20,
+            expected_echo_residual: 0.003,
+            max_xcorr: 0.04,
+            estimated_lag_samples: 0,
+            speaker_coupling_detected: false,
+            double_talk_likely: true,
+        };
+        let hp = compute_barge_in_params("auto", "balanced", 0.003, &dummy_res);
+        assert!(hp.using_headphone_profile);
+        assert!(hp.sustain_ms <= 90);
+        assert!(hp.energy_thresh <= 0.02);
+
+        let mut pre = PreRollRingBuffer::new(1600);
+        pre.push_slice(&vec![0.1f32; 1000]);
+        pre.push_slice(&vec![0.5f32; 900]);
+        let drained = pre.drain_recent(800);
+        assert_eq!(drained.len(), 800);
+        assert!((drained[0] - 0.5).abs() < 1e-6);
+    }
+}

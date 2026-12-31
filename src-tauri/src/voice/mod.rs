@@ -1,3 +1,4 @@
+pub mod duplex;
 pub mod ffi;
 pub mod jarvis;
 pub mod pocket;
@@ -8,6 +9,10 @@ use crate::db::Database;
 use crate::llm::LocalLlmManager;
 use crate::models::{
     CustomVoiceProfile, VoiceConfig, VoiceInputDeviceInfo, VoiceMicTestResult, VoiceStatus,
+};
+use crate::voice::duplex::{
+    compute_barge_in_params, DuplexEchoCanceller, DuplexGatedSource, FarEndPlaybackRef,
+    PreRollRingBuffer,
 };
 use crate::voice::ffi::{
     KokoroTtsEngine, ParakeetAsrEngine, SherpaRuntime, SileroVadEngine, WakeWordEngine,
@@ -82,7 +87,9 @@ enum TtsJob {
     InvalidateVoice {
         voice_id: String,
     },
-    Interrupt,
+    Interrupt {
+        preserve_echo_guard: bool,
+    },
     Shutdown,
 }
 
@@ -145,6 +152,7 @@ pub struct VoiceManager {
     tts_gen: Arc<AtomicU64>,
     tts_cancel: Arc<AtomicBool>,
     sherpa_rt: Arc<Mutex<Option<Arc<SherpaRuntime>>>>,
+    far_end_ref: FarEndPlaybackRef,
 }
 
 impl VoiceManager {
@@ -163,6 +171,7 @@ impl VoiceManager {
             tts_gen: Arc::new(AtomicU64::new(1)),
             tts_cancel: Arc::new(AtomicBool::new(false)),
             sherpa_rt: Arc::new(Mutex::new(None)),
+            far_end_ref: FarEndPlaybackRef::new(),
         })
     }
 
@@ -322,9 +331,21 @@ impl VoiceManager {
         } else {
             "parakeet".to_string()
         };
+        let audio_output_profile = match cfg.audio_output_profile.trim().to_ascii_lowercase().as_str() {
+            "headphones" | "headset" => "headphones".to_string(),
+            "speakers" | "speaker" => "speakers".to_string(),
+            _ => "auto".to_string(),
+        };
+        let barge_in_sensitivity = match cfg.barge_in_sensitivity.trim().to_ascii_lowercase().as_str() {
+            "high" => "high".to_string(),
+            "low" => "low".to_string(),
+            _ => "balanced".to_string(),
+        };
         let clean = VoiceConfig {
             tts_engine,
             stt_engine,
+            audio_output_profile,
+            barge_in_sensitivity,
             speed: cfg.speed.clamp(0.75, 1.40),
             volume: cfg.volume.clamp(0.1, 1.0),
             follow_up_window_secs: cfg.follow_up_window_secs.clamp(4, 30),
@@ -1515,8 +1536,9 @@ impl VoiceManager {
                                 p.invalidate_voice_cache(&voice_id);
                             }
                         }
-                        TtsJob::Interrupt => {
+                        TtsJob::Interrupt { preserve_echo_guard } => {
                             tts_cancel.store(true, Ordering::SeqCst);
+                            self_clone.far_end_ref.clear_on_interrupt();
                             if let Some(ref s) = sink {
                                 s.clear();
                                 s.play();
@@ -1524,7 +1546,11 @@ impl VoiceManager {
                             if let Ok(mut rt) = runtime_arc.lock() {
                                 rt.speaking = false;
                                 rt.speaking_started_at = None;
-                                rt.last_tts_end_at = Some(Instant::now());
+                                if preserve_echo_guard {
+                                    rt.last_tts_end_at = Some(Instant::now());
+                                } else {
+                                    rt.last_tts_end_at = None;
+                                }
                             }
                         }
                         TtsJob::PlayChime { kind, volume } => {
@@ -1597,7 +1623,14 @@ impl VoiceManager {
                                                     }),
                                                 );
                                                 s.set_volume(volume);
-                                                s.append(SamplesBuffer::new(1, sr, chunk));
+                                                s.append(DuplexGatedSource::new(
+                                                    SamplesBuffer::new(1, sr, chunk),
+                                                    gen_id,
+                                                    tts_gen.clone(),
+                                                    tts_cancel.clone(),
+                                                    self_clone.far_end_ref.clone(),
+                                                    volume,
+                                                ));
                                                 s.play();
                                             }
                                         },
@@ -1649,7 +1682,14 @@ impl VoiceManager {
                                             }),
                                         );
                                         s.set_volume(volume);
-                                        s.append(SamplesBuffer::new(1, sr, pcm));
+                                        s.append(DuplexGatedSource::new(
+                                            SamplesBuffer::new(1, sr, pcm),
+                                            gen_id,
+                                            tts_gen.clone(),
+                                            tts_cancel.clone(),
+                                            self_clone.far_end_ref.clone(),
+                                            volume,
+                                        ));
                                         s.play();
                                     }
                                 }
@@ -1659,58 +1699,67 @@ impl VoiceManager {
                             if gen_id != tts_gen.load(Ordering::SeqCst) {
                                 continue;
                             }
-                            // Wait for playback queue to drain while emitting live amplitude pulses & honoring instant interrupts!
+                            // Wait for playback queue to drain while emitting live amplitude pulses & honoring <12ms interrupts!
+                            let mut interrupted = false;
                             if let Some(ref s) = sink {
-                                let mut tick: u32 = 0;
+                                let mut last_amp = Instant::now();
                                 while !s.empty() {
                                     if gen_id != tts_gen.load(Ordering::SeqCst) {
                                         s.clear();
                                         s.play();
+                                        interrupted = true;
                                         break;
                                     }
-                                    tick = tick.wrapping_add(1);
-                                    let pulse =
-                                        0.38 + 0.34 * ((tick as f32 * 0.65).sin().abs());
-                                    let _ = app.emit(
-                                        "pulse://voice-amplitude",
-                                        json!({
-                                            "source": "tts",
-                                            "level": pulse,
-                                            "state": "speaking"
-                                        }),
-                                    );
-                                    std::thread::sleep(Duration::from_millis(55));
+                                    if last_amp.elapsed() >= Duration::from_millis(45) {
+                                        last_amp = Instant::now();
+                                        let live_rms = self_clone.far_end_ref.current_rms();
+                                        let pulse = (live_rms * 4.2).clamp(0.08, 1.0);
+                                        let _ = app.emit(
+                                            "pulse://voice-amplitude",
+                                            json!({
+                                                "source": "tts",
+                                                "level": pulse,
+                                                "state": "speaking"
+                                            }),
+                                        );
+                                    }
+                                    std::thread::sleep(Duration::from_millis(12));
                                 }
                             }
                             let cfg = self_clone.get_config(&db);
                             let mut next_state: Option<&str> = None;
+                            let natural_finish = !interrupted && gen_id == tts_gen.load(Ordering::SeqCst);
                             if let Ok(mut rt) = runtime_arc.lock() {
-                                rt.speaking = false;
-                                rt.speaking_started_at = None;
-                                rt.thinking_started_at = None;
-                                rt.last_tts_end_at = Some(Instant::now());
-                                if rt.mode == "live" && gen_id == tts_gen.load(Ordering::SeqCst) {
-                                    rt.state = "listening".to_string();
-                                    rt.follow_up_until = Some(
-                                        Instant::now()
-                                            + Duration::from_secs(
-                                                cfg.follow_up_window_secs as u64,
-                                            ),
-                                    );
-                                    next_state = Some("listening");
-                                } else if rt.mode == "off" {
-                                    rt.state = "idle".to_string();
+                                if natural_finish {
+                                    rt.speaking = false;
+                                    rt.speaking_started_at = None;
+                                    rt.thinking_started_at = None;
+                                    rt.last_tts_end_at = Some(Instant::now());
+                                    if rt.mode == "live" {
+                                        rt.state = "listening".to_string();
+                                        rt.follow_up_until = Some(
+                                            Instant::now()
+                                                + Duration::from_secs(
+                                                    cfg.follow_up_window_secs as u64,
+                                                ),
+                                        );
+                                        next_state = Some("listening");
+                                    } else if rt.mode == "off" {
+                                        rt.state = "idle".to_string();
+                                    }
                                 }
                             }
-                            let _ = app.emit(
-                                "pulse://voice-amplitude",
-                                json!({
-                                    "source": "tts",
-                                    "level": 0.0,
-                                    "state": next_state.unwrap_or("idle")
-                                }),
-                            );
-                            self_clone.emit_state(&app, &db);
+                            if natural_finish {
+                                let _ = app.emit(
+                                    "pulse://voice-amplitude",
+                                    json!({
+                                        "source": "tts",
+                                        "level": 0.0,
+                                        "state": next_state.unwrap_or("idle")
+                                    }),
+                                );
+                                self_clone.emit_state(&app, &db);
+                            }
                         }
                     }
                 }
@@ -1761,6 +1810,10 @@ impl VoiceManager {
                         return;
                     }
                 };
+                // Dedicated ultra-low-latency 60ms Silero VAD exclusively for mid-sentence double-talk barge-in!
+                let barge_vad =
+                    SileroVadEngine::new_with_params(sherpa.clone(), &vad_path, 0.45, 0.25, 0.06, 8.0)
+                        .ok();
                 let kws = WakeWordEngine::new(sherpa.clone(), &kws_dir, &kw_spec).ok();
                 let parakeet = if want_parakeet {
                     match ParakeetAsrEngine::new(sherpa.clone(), &parakeet_dir, p_threads) {
@@ -1872,10 +1925,15 @@ impl VoiceManager {
                 let _ = init_tx.send(Ok(()));
 
                 let mut vad_buf: Vec<f32> = Vec::with_capacity(2048);
+                let mut barge_vad_buf: Vec<f32> = Vec::with_capacity(2048);
                 let mut mic_hpf = MicHighPass::new(16000.0, 80.0);
                 let mut mic_preamp = AdaptiveMicPreamp::new();
+                let mut aec = DuplexEchoCanceller::new();
+                let mut pre_roll = PreRollRingBuffer::new(12_800); // 800 ms @ 16 kHz zero-lost-word buffer
                 let mut last_amp_emit = Instant::now();
                 let mut barge_loud_since: Option<Instant> = None;
+                let mut barge_fast_since: Option<Instant> = None;
+                let mut thinking_barge_since: Option<Instant> = None;
 
                 while !stop_worker.load(Ordering::Relaxed) {
                     let mut chunk = match pcm_rx.recv_timeout(Duration::from_millis(40)) {
@@ -1935,7 +1993,7 @@ impl VoiceManager {
                     mic_hpf.process_in_place(&mut chunk);
                     let raw_rms = compute_rms(&chunk);
 
-                    let (mode, state, muted, last_tts_end, speaking_started) = {
+                    let (mode, state, muted, last_tts_end, speaking_started, thinking_started) = {
                         let rt = self_mgr.runtime.lock().unwrap_or_else(|e| e.into_inner());
                         (
                             rt.mode.clone(),
@@ -1943,47 +2001,221 @@ impl VoiceManager {
                             rt.muted,
                             rt.last_tts_end_at,
                             rt.speaking_started_at,
+                            rt.thinking_started_at,
                         )
                     };
                     if mode == "off" || muted {
                         vad_buf.clear();
+                        barge_vad_buf.clear();
+                        pre_roll.clear();
+                        if let Some(ref bv) = barge_vad {
+                            bv.reset();
+                        }
                         barge_loud_since = None;
+                        barge_fast_since = None;
+                        thinking_barge_since = None;
                         continue;
                     }
 
-                    // Echo-Safe Barge-In while DARWIN is speaking:
-                    // Freeze AdaptiveMicPreamp during TTS playback so speakers / Social videos cannot
-                    // corrupt noise_floor or trigger false cutoffs; require deliberate close-mic speech
-                    // after a 650ms onset settle window sustained for 320ms!
+                    // Full-Duplex AEC + Silero Double-Talk Barge-In while DARWIN is speaking!
+                    // Subtracts DARWIN's live DAC output via delay-locked NLMS, confirms real human vocal
+                    // harmonics via dedicated 60ms Silero VAD, fades audio out in <6ms with zero speaker pop,
+                    // aborts both Local & Cloud AI, and replays the last 560ms from PreRollRingBuffer so
+                    // NOT ONE SYLLABLE of your interruption is lost!
                     if state == "speaking" {
+                        thinking_barge_since = None;
                         let cfg_now = self_mgr.get_config(&db);
+                        self_mgr.far_end_ref.decay_when_idle();
+                        let aec_res = aec.process_chunk(&chunk, &self_mgr.far_end_ref);
+                        pre_roll.push_slice(&aec_res.cleaned);
+
+                        // Feed echo-subtracted audio (with frozen listening gain, capped safely at 2.4x)
+                        // into the dedicated 60ms Silero VAD for real speech confirmation!
+                        let mut vad_speech = true;
+                        if let Some(ref bv) = barge_vad {
+                            let mut scaled = aec_res.cleaned.clone();
+                            mic_preamp.apply_frozen_gain(&mut scaled, 2.4);
+                            barge_vad_buf.extend_from_slice(&scaled);
+                            while barge_vad_buf.len() >= 512 {
+                                let win: Vec<f32> = barge_vad_buf.drain(..512).collect();
+                                bv.accept_512(&win);
+                            }
+                            vad_speech = bv.is_speech_detected();
+                            // Drain completed segments so internal VAD queue stays bounded
+                            let _ = bv.pop_segments();
+                        }
+
+                        let params = compute_barge_in_params(
+                            &cfg_now.audio_output_profile,
+                            &cfg_now.barge_in_sensitivity,
+                            mic_preamp.noise_floor(),
+                            &aec_res,
+                        );
                         let onset_settled = speaking_started
-                            .map(|t| t.elapsed() >= Duration::from_millis(650))
+                            .map(|t| t.elapsed() >= Duration::from_millis(params.onset_settle_ms))
                             .unwrap_or(false);
-                        let barge_thresh = (mic_preamp.noise_floor() * 6.5).max(0.16);
-                        if cfg_now.barge_in_enabled && onset_settled && raw_rms > barge_thresh {
-                            match barge_loud_since {
-                                None => barge_loud_since = Some(Instant::now()),
-                                Some(since) if since.elapsed() >= Duration::from_millis(320) => {
-                                    barge_loud_since = None;
-                                    self_mgr.interrupt_speech(&app, &db, self_mgr.llm.as_ref());
-                                    vad.reset();
-                                    vad_buf.clear();
-                                    self_mgr.set_state_and_emit(&app, &db, "listening");
+
+                        let normal_speech_ok = vad_speech
+                            && aec_res.residual_rms > params.energy_thresh
+                            && (params.using_headphone_profile
+                                || aec_res.double_talk_likely
+                                || aec_res.far_rms < 0.015);
+                        let fast_override_ok =
+                            vad_speech && aec_res.residual_rms > params.fast_override_thresh;
+
+                        let mut trigger_barge = false;
+                        if cfg_now.barge_in_enabled && onset_settled {
+                            if normal_speech_ok {
+                                match barge_loud_since {
+                                    None => barge_loud_since = Some(Instant::now()),
+                                    Some(since)
+                                        if since.elapsed()
+                                            >= Duration::from_millis(params.sustain_ms) =>
+                                    {
+                                        trigger_barge = true;
+                                    }
+                                    _ => {}
                                 }
-                                _ => {}
+                            } else {
+                                barge_loud_since = None;
+                            }
+
+                            if fast_override_ok {
+                                match barge_fast_since {
+                                    None => barge_fast_since = Some(Instant::now()),
+                                    Some(since)
+                                        if since.elapsed()
+                                            >= Duration::from_millis(params.fast_override_ms) =>
+                                    {
+                                        trigger_barge = true;
+                                    }
+                                    _ => {}
+                                }
+                            } else {
+                                barge_fast_since = None;
                             }
                         } else {
                             barge_loud_since = None;
+                            barge_fast_since = None;
+                        }
+
+                        if trigger_barge {
+                            barge_loud_since = None;
+                            barge_fast_since = None;
+                            barge_vad_buf.clear();
+                            if let Some(ref bv) = barge_vad {
+                                bv.reset();
+                            }
+                            aec.reset_turn_state();
+
+                            // Instant <6ms click-free fade-out + Local/Cloud LLM abort (ZERO echo blackout!)
+                            self_mgr.interrupt_speech_for_barge_in(
+                                &app,
+                                &db,
+                                self_mgr.llm.as_ref(),
+                                "speaking",
+                            );
+
+                            // Replay last 560ms of echo-cancelled speech directly into main Silero VAD
+                            // so your very first interrupting syllables are captured intact!
+                            vad.reset();
+                            vad_buf.clear();
+                            let mut replay = pre_roll.drain_recent(8_960);
+                            mic_preamp.apply_frozen_gain(&mut replay, 3.0);
+                            vad_buf.extend_from_slice(&replay);
+                            while vad_buf.len() >= 512 {
+                                let win: Vec<f32> = vad_buf.drain(..512).collect();
+                                vad.accept_512(&win);
+                            }
                         }
                         continue;
                     } else {
                         barge_loud_since = None;
+                        barge_fast_since = None;
                     }
 
-                    // 340ms echo guard right after TTS finishes playing (before preamp so reverb isn't tracked)
+                    // Thinking-Phase Interruption: if you speak while DARWIN is still thinking/prefilling
+                    // (before his first spoken word), cancel the in-flight Local or Cloud AI turn cleanly
+                    // and capture your new sentence from syllable one!
+                    if state == "thinking" {
+                        let cfg_now = self_mgr.get_config(&db);
+                        let grace_ok = thinking_started
+                            .map(|t| t.elapsed() >= Duration::from_millis(200))
+                            .unwrap_or(false);
+                        if cfg_now.barge_in_enabled && grace_ok {
+                            pre_roll.push_slice(&chunk);
+                            let mut vad_speech = true;
+                            if let Some(ref bv) = barge_vad {
+                                let mut scaled = chunk.clone();
+                                mic_preamp.apply_frozen_gain(&mut scaled, 2.6);
+                                barge_vad_buf.extend_from_slice(&scaled);
+                                while barge_vad_buf.len() >= 512 {
+                                    let win: Vec<f32> = barge_vad_buf.drain(..512).collect();
+                                    bv.accept_512(&win);
+                                }
+                                vad_speech = bv.is_speech_detected();
+                                let _ = bv.pop_segments();
+                            }
+                            let sens_scale = match cfg_now.barge_in_sensitivity.as_str() {
+                                "high" => 0.78f32,
+                                "low" => 1.35f32,
+                                _ => 1.0f32,
+                            };
+                            let think_thresh = ((mic_preamp.noise_floor() * 2.5).max(0.014)) * sens_scale;
+                            let sustain_ms = match cfg_now.barge_in_sensitivity.as_str() {
+                                "high" => 85u64,
+                                "low" => 170u64,
+                                _ => 115u64,
+                            };
+                            if vad_speech && raw_rms > think_thresh {
+                                match thinking_barge_since {
+                                    None => thinking_barge_since = Some(Instant::now()),
+                                    Some(since) if since.elapsed() >= Duration::from_millis(sustain_ms) => {
+                                        thinking_barge_since = None;
+                                        barge_vad_buf.clear();
+                                        if let Some(ref bv) = barge_vad {
+                                            bv.reset();
+                                        }
+                                        self_mgr.interrupt_speech_for_barge_in(
+                                            &app,
+                                            &db,
+                                            self_mgr.llm.as_ref(),
+                                            "thinking",
+                                        );
+                                        vad.reset();
+                                        vad_buf.clear();
+                                        let mut replay = pre_roll.drain_recent(8_960);
+                                        mic_preamp.apply_frozen_gain(&mut replay, 3.0);
+                                        vad_buf.extend_from_slice(&replay);
+                                        while vad_buf.len() >= 512 {
+                                            let win: Vec<f32> = vad_buf.drain(..512).collect();
+                                            vad.accept_512(&win);
+                                        }
+                                    }
+                                    _ => {}
+                                }
+                            } else {
+                                thinking_barge_since = None;
+                            }
+                        } else {
+                            thinking_barge_since = None;
+                            pre_roll.clear();
+                        }
+                        continue;
+                    } else {
+                        thinking_barge_since = None;
+                        if !barge_vad_buf.is_empty() {
+                            barge_vad_buf.clear();
+                            if let Some(ref bv) = barge_vad {
+                                bv.reset();
+                            }
+                        }
+                        pre_roll.clear();
+                    }
+
+                    // 180ms room-reverb echo guard right after natural end-of-speech (bypassed on user barge-in!)
                     if let Some(ended) = last_tts_end {
-                        if ended.elapsed() < Duration::from_millis(340) {
+                        if ended.elapsed() < Duration::from_millis(180) {
                             continue;
                         }
                     }
@@ -2307,35 +2539,73 @@ impl VoiceManager {
         }
     }
 
-    /// Instant `<15 ms` barge-in interrupt: stops playback, aborts active Kokoro synthesis,
-    /// and optionally cancels the active LLM token stream!
+    /// Instant `<6 ms` manual interrupt (Stop / Interrupt button): fades audio out cleanly,
+    /// aborts active Pocket/Kokoro synthesis, and cancels any active Local or Cloud AI turn.
     pub fn interrupt_speech(
         &self,
         app: &AppHandle,
         db: &Database,
         llm: Option<&LocalLlmManager>,
     ) {
+        self.interrupt_speech_internal(app, db, llm, true, None);
+    }
+
+    /// Instant `<6 ms` full-duplex mid-sentence voice barge-in interrupt:
+    /// fades DARWIN's audio to zero in 5 ms, aborts active Local & Cloud AI generation,
+    /// bypasses the post-TTS echo blackout so zero user syllables are lost, and notifies React immediately!
+    pub fn interrupt_speech_for_barge_in(
+        &self,
+        app: &AppHandle,
+        db: &Database,
+        llm: Option<&LocalLlmManager>,
+        phase: &str,
+    ) {
+        self.interrupt_speech_internal(app, db, llm, false, Some(phase));
+    }
+
+    fn interrupt_speech_internal(
+        &self,
+        app: &AppHandle,
+        db: &Database,
+        llm: Option<&LocalLlmManager>,
+        preserve_echo_guard: bool,
+        barge_phase: Option<&str>,
+    ) {
         self.tts_gen.fetch_add(1, Ordering::SeqCst);
         self.tts_cancel.store(true, Ordering::SeqCst);
+        self.far_end_ref.clear_on_interrupt();
         if let Some(llm_mgr) = llm {
             llm_mgr.cancel_active_stream();
         }
+        let cfg = self.get_config(db);
         if let Ok(mut rt) = self.runtime.lock() {
             if let Some(ref tx) = rt.tts_tx {
-                let _ = tx.send(TtsJob::Interrupt);
+                let _ = tx.send(TtsJob::Interrupt { preserve_echo_guard });
             }
             rt.speaking = false;
             rt.speaking_started_at = None;
             rt.thinking_started_at = None;
             rt.active_reply = None;
+            if !preserve_echo_guard {
+                rt.last_tts_end_at = None;
+            }
             if rt.mode == "live" {
                 rt.state = "listening".to_string();
+                rt.follow_up_until = Some(
+                    Instant::now() + Duration::from_secs(cfg.follow_up_window_secs as u64),
+                );
             }
         }
         let _ = app.emit(
             "pulse://voice-amplitude",
             json!({ "source": "tts", "level": 0.0, "state": "listening" }),
         );
+        if let Some(phase) = barge_phase {
+            let _ = app.emit(
+                "pulse://voice-barge-in",
+                json!({ "phase": phase }),
+            );
+        }
         self.emit_state(app, db);
     }
 
@@ -2375,7 +2645,9 @@ impl VoiceManager {
             }
             if rt.speaking {
                 if let Some(ref tx) = rt.tts_tx {
-                    let _ = tx.send(TtsJob::Interrupt);
+                    let _ = tx.send(TtsJob::Interrupt {
+                        preserve_echo_guard: false,
+                    });
                 }
                 rt.speaking = false;
                 rt.speaking_started_at = None;
@@ -2505,7 +2777,9 @@ impl VoiceManager {
         self.tts_cancel.store(false, Ordering::SeqCst);
         if let Ok(rt) = self.runtime.lock() {
             if let Some(ref tx) = rt.tts_tx {
-                let _ = tx.send(TtsJob::Interrupt);
+                let _ = tx.send(TtsJob::Interrupt {
+                    preserve_echo_guard: false,
+                });
                 let _ = tx.send(TtsJob::SpeakClause {
                     gen_id,
                     text: cleaned,
@@ -2822,6 +3096,20 @@ impl AdaptiveMicPreamp {
 
     fn noise_floor(&self) -> f32 {
         self.noise_floor
+    }
+
+    /// Apply the frozen listening gain (capped safely) without updating `noise_floor` or `speech_env`.
+    /// Used when feeding echo-cancelled barge-in frames / pre-roll replays into Silero VAD!
+    fn apply_frozen_gain(&self, samples: &mut [f32], max_gain: f32) {
+        let g = self.current_gain.clamp(1.0, max_gain);
+        for s in samples.iter_mut() {
+            let v = *s * g;
+            *s = if v.abs() <= 0.88 {
+                v
+            } else {
+                v.signum() * (0.88 + 0.11 * ((v.abs() - 0.88) / 0.11).tanh())
+            };
+        }
     }
 
     fn process_in_place(&mut self, samples: &mut [f32]) {

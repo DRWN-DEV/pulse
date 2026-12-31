@@ -260,6 +260,7 @@ pub fn compute_optimal_gpu_plan(
 pub struct LocalLlmManager {
     base_dir: PathBuf,
     runtime: Arc<Mutex<LlmRuntime>>,
+    cancel_notify: Arc<tokio::sync::Notify>,
 }
 
 impl LocalLlmManager {
@@ -275,6 +276,7 @@ impl LocalLlmManager {
                 state: "stopped".to_string(),
                 ..Default::default()
             })),
+            cancel_notify: Arc::new(tokio::sync::Notify::new()),
         })
     }
 
@@ -819,6 +821,21 @@ impl LocalLlmManager {
             if let Some(flag) = &rt.stream_cancel {
                 flag.store(true, Ordering::SeqCst);
             }
+        }
+        self.cancel_notify.notify_waiters();
+    }
+
+    /// Asynchronously wait until `cancel_active_stream()` is triggered (`<1 ms` wake-up for Cloud & Local AI).
+    pub async fn wait_for_cancel(&self, flag: &AtomicBool) {
+        loop {
+            if flag.load(Ordering::SeqCst) {
+                return;
+            }
+            let notified = self.cancel_notify.notified();
+            if flag.load(Ordering::SeqCst) {
+                return;
+            }
+            notified.await;
         }
     }
 

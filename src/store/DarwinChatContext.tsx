@@ -551,6 +551,31 @@ export const DarwinChatProvider: React.FC<{ children: React.ReactNode }> = ({ ch
           setInput((prev) => (prev.trim() ? `${prev.trim()} ${spoken}` : spoken));
         }
       }),
+      api.onEvent<{ phase?: string }>("pulse://voice-barge-in", () => {
+        voiceVisualRef.current = { state: "listening", level: 0.72 };
+        queuedVoicePromptRef.current = null;
+        if (streamingRef.current || activeReqIdRef.current) {
+          const partial = streamTextBufRef.current.trim();
+          activeReqIdRef.current = null;
+          setStreaming(false);
+          clearStreamBuffers();
+          setStreamTools([]);
+          setLivePhase(null);
+          if (partial) {
+            const clipped = partial.endsWith("—") ? partial : `${partial} —`;
+            const nextList: AiChatMessage[] = [
+              ...messagesRef.current,
+              {
+                role: "assistant",
+                content: clipped,
+                timestamp: new Date().toISOString(),
+              },
+            ];
+            setMessages(nextList);
+            void persistSession(nextList, activeSessionIdRef.current);
+          }
+        }
+      }),
       api.onEvent<{ keyword?: string }>("pulse://voice-wake", () => {
         voiceVisualRef.current = { state: "listening", level: 0.85 };
       }),
