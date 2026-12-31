@@ -813,18 +813,48 @@ impl Database {
                 ("social-instagram", "Instagram", "instagram", "https://www.instagram.com", "instagram", "#E1306C", "instagram_main", 2),
                 ("social-youtube", "YouTube Studio", "youtube", "https://studio.youtube.com", "youtube", "#FF0000", "youtube_studio", 3),
                 ("social-facebook", "Facebook", "facebook", "https://www.facebook.com", "facebook", "#1877F2", "facebook_main", 4),
-                ("social-telegram", "Telegram Web", "telegram", "https://web.telegram.org", "send", "#26A5E4", "telegram_main", 5),
+                ("social-telegram", "Telegram Web", "telegram", "https://web.telegram.org/a/", "send", "#26A5E4", "telegram_main", 5),
                 ("social-threads", "Threads", "threads", "https://www.threads.net", "at-sign", "#A855F7", "threads_main", 6),
                 ("social-linkedin", "LinkedIn", "linkedin", "https://www.linkedin.com", "linkedin", "#0A66C2", "linkedin_main", 7),
             ];
             for (id, name, platform, url, icon, color, profile_key, order) in defaults {
+                // Telegram maintains a live MTProto sync socket; default it to Keep Alive (0)
+                // so idle hibernation never interrupts private channel/group peer state.
+                let auto_sleep = if platform == "telegram" { 0 } else { 15 };
                 conn.execute(
                     "INSERT INTO social_accounts (id, name, platform, url, current_url, icon, color, profile_dir_key, is_pinned, auto_sleep_mins, muted, sort_order, created_at)
-                     VALUES (?1, ?2, ?3, ?4, ?4, ?5, ?6, ?7, 1, 15, 0, ?8, ?9)",
-                    params![id, name, platform, url, icon, color, profile_key, order, now],
+                     VALUES (?1, ?2, ?3, ?4, ?4, ?5, ?6, ?7, 1, ?8, 0, ?9, ?10)",
+                    params![id, name, platform, url, icon, color, profile_key, auto_sleep, order, now],
                 )
                 .map_err(|e| e.to_string())?;
             }
+        }
+
+        // One-time v2.0 Telegram clean-boot repair for existing installs: strip stuck `#-100...`
+        // deep-channel hashes from persisted current_url & keep Telegram alive to prevent MTProto drops.
+        let tg_repaired: Option<String> = conn
+            .query_row(
+                "SELECT value FROM app_settings WHERE key = 'telegram_v2_clean_boot'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()
+            .unwrap_or(None);
+        if tg_repaired.is_none() {
+            let _ = conn.execute(
+                "UPDATE social_accounts
+                 SET current_url = CASE
+                     WHEN instr(current_url, '#') > 0 THEN substr(current_url, 1, instr(current_url, '#') - 1)
+                     ELSE current_url
+                 END,
+                 auto_sleep_mins = 0
+                 WHERE lower(platform) = 'telegram'",
+                [],
+            );
+            let _ = conn.execute(
+                "INSERT OR REPLACE INTO app_settings (key, value) VALUES ('telegram_v2_clean_boot', '1')",
+                [],
+            );
         }
 
         let bookmark_count: i64 = conn
@@ -872,6 +902,37 @@ impl Database {
                     params![id, name, stype, cat, target, color, now],
                 );
             }
+        }
+
+        // One-time v2.0 Cutting-Edge Trend Collectors upgrade (runs on both fresh & existing DBs)
+        let trends_v2_seeded: Option<String> = conn
+            .query_row(
+                "SELECT value FROM app_settings WHERE key = 'trends_v2_sources_seeded'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()
+            .unwrap_or(None);
+        if trends_v2_seeded.is_none() {
+            let v2_sources = [
+                ("tsrc-hf-papers", "HuggingFace Papers & Models", "huggingface_trending", "ai_tech", "papers+models", "#FACC15"),
+                ("tsrc-wiki-spikes", "Wikipedia Global Spikes", "wikipedia_spikes", "news", "en", "#38BDF8"),
+                ("tsrc-bsky", "Bluesky Live Social Trends", "bluesky_trending", "viral_creator", "trending", "#0EA5E9"),
+                ("tsrc-mastodon", "Mastodon Trending Links", "mastodon_trending", "news", "mastodon.social", "#818CF8"),
+                ("tsrc-lobsters", "Lobsters Systems & Dev", "lobsters_json", "dev_oss", "hottest", "#EF4444"),
+                ("tsrc-arxiv-ai", "arXiv AI & ML Preprints", "arxiv_live", "ai_tech", "cs.AI+cs.LG", "#EC4899"),
+            ];
+            for (id, name, stype, cat, target, color) in v2_sources {
+                let _ = conn.execute(
+                    "INSERT OR IGNORE INTO trend_sources (id, name, source_type, category, target, keywords_filter, enabled, color, created_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, '', 1, ?6, ?7)",
+                    params![id, name, stype, cat, target, color, now],
+                );
+            }
+            let _ = conn.execute(
+                "INSERT OR REPLACE INTO app_settings (key, value) VALUES ('trends_v2_sources_seeded', '1')",
+                [],
+            );
         }
 
         let task_count: i64 = conn

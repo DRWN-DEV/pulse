@@ -25,7 +25,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tower_http::cors::CorsLayer;
 use uuid::Uuid;
 
-pub const BUILT_IN_TOOL_COUNT: usize = 60;
+pub const BUILT_IN_TOOL_COUNT: usize = 61;
 
 #[derive(Clone)]
 struct HttpServerState {
@@ -193,14 +193,17 @@ pub fn builtin_tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "pulse_create_storyboard_card",
-            "description": "Add a script/shot, note, palette, or web-embed card directly onto a Pulse Storyboard.",
+            "description": "Add a collision-free script/shot, note, palette, or web card onto a Pulse Storyboard and automatically wire a Flow Connector from the previous scene.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "board_id": { "type": "string", "description": "Storyboard ID (defaults to first storyboard if omitted)" },
+                    "board_id": { "type": "string", "description": "Storyboard ID (defaults to first/active storyboard if omitted)" },
                     "card_type": { "type": "string", "description": "script, note, palette, or web" },
                     "title": { "type": "string" },
                     "duration_secs": { "type": "number" },
+                    "connect_from_card_id": { "type": "string", "description": "Optional source card ID to connect from (defaults to previous card automatically; pass 'none' to skip)" },
+                    "transition_label": { "type": "string", "description": "Optional connector arrow label e.g. 'Hook → Proof'" },
+                    "auto_connect": { "type": "boolean", "description": "Automatically connect to the previous card on the board (default true)" },
                     "data_json": { "type": "object", "description": "Type-specific payload (e.g. visual/dialogue/scene for script, body for note, swatches for palette)" }
                 },
                 "required": ["title"]
@@ -247,6 +250,17 @@ pub fn builtin_tool_definitions() -> Vec<Value> {
                     "to_card_id": { "type": "string" },
                     "label": { "type": "string", "description": "Transition label e.g. 'Match Cut', 'Reveal'" },
                     "delete_edge_id": { "type": "string", "description": "Optional edge ID to delete instead of creating" }
+                }
+            }
+        }),
+        json!({
+            "name": "pulse_auto_layout_storyboard",
+            "description": "Eliminate all card overlaps on a Storyboard with clean dynamic cinema lanes and automatically wire missing sequential Flow Connectors.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "board_id": { "type": "string", "description": "Storyboard ID (defaults to active/first storyboard)" },
+                    "connect_missing": { "type": "boolean", "description": "Auto-wire missing sequential Flow Connectors between cards (default true)" }
                 }
             }
         }),
@@ -798,45 +812,49 @@ pub fn builtin_tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "drive_ui",
-            "description": "Pulse-NOCA Full UI & WebView Controller: observe live visible controls (`observe`), click any button/tab/link (`click` by ref `@eN` or visible `label`), type into any field (`type`), select dropdowns (`select`), press keys (`press_key`), scroll (`scroll`), open/close modals (`open_modal`/`close_modal`), navigate anywhere (`navigate`), run multi-step UI sequences (`batch`), or control active Pulse Browser/Social WebViews (`browser_observe`/`browser_click`/`browser_type`/`browser_scroll`/`browser_navigate`/`social_observe`/`social_click`/`social_type`/`social_scroll`) with observation-bound verification.",
+            "description": "Pulse-NOCA Full UI, WebView & OS Screen Controller: observe/click/type/scroll/navigate inside Pulse (`observe`,`click`,`click_xy`,`type`,`select`,`press_key`,`scroll`,`open_modal`,`navigate`,`batch`), control active Browser/Social WebViews (`browser_*`/`social_*`), OR see & click ANYTHING on the visible desktop screen (`screen_observe`,`screen_click`,`screen_double_click`,`screen_right_click`,`screen_drag`,`screen_type`,`screen_hotkey`,`screen_scroll`).",
             "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false },
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "command": { "type": "string", "description": "'observe', 'click', 'double_click', 'type', 'select', 'press_key', 'scroll', 'hover', 'navigate', 'open_modal', 'close_modal', 'pinpoint_task', 'open_automation', 'open_storyboard', 'open_social_split', 'toggle_focus_shield', 'batch', 'browser_observe', 'browser_navigate', 'browser_click', 'browser_type', 'browser_scroll', 'social_observe', 'social_click', 'social_type', or 'social_scroll'" },
-                    "payload": { "type": "object", "description": "Action params e.g. { label: 'Settings' }, { ref: '@e4', value: 'Hello', submit: true }, { section: 'storyboard' }, { modal: 'settings', tab: 'ai' }, { steps: [...] }, { url: 'https://...' }" }
+                    "command": { "type": "string", "description": "observe|click|click_xy|double_click|right_click|type|select|press_key|scroll|navigate|open_modal|close_modal|batch|browser_*|social_*|screen_observe|screen_click|screen_double_click|screen_right_click|screen_drag|screen_type|screen_hotkey|screen_scroll" },
+                    "payload": { "type": "object", "description": "Params e.g. { label:'Settings' }, { ref:'@e4' }, { x:500, y:300, coord_space:'normalized' }, { section:'storyboard' }, { title:'Chrome' }, { key:'Ctrl+C' }" }
                 },
                 "required": ["command"]
             }
         }),
         json!({
             "name": "noca_observe",
-            "description": "Pulse-NOCA Sensor: capture a live, observation-bound (`obs_id`) map of visible interactive elements (`@e1..@eN`) in Pulse's desktop UI (`app`), active Pulse Browser tab (`browser`), or active Social Space (`social`). Password fields are redacted.",
+            "description": "Pulse-NOCA Sensor: capture a live, observation-bound (`obs_id`) map of visible interactive elements in Pulse (`app`), active Browser (`browser`), active Social Space (`social`), OR the entire desktop screen (`screen` — all visible windows + coordinates + optional screenshot).",
             "annotations": { "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true },
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "target": { "type": "string", "description": "'app' (default), 'browser', or 'social'" },
-                    "query": { "type": "string", "description": "Optional text filter to match specific buttons/inputs" }
+                    "target": { "type": "string", "description": "'app' (default), 'browser', 'social', or 'screen' (entire desktop)" },
+                    "query": { "type": "string", "description": "Optional text filter to match specific buttons/inputs/windows" },
+                    "capture_image": { "type": "boolean", "description": "When target='screen', also capture a downscaled JPEG screenshot for vision analysis" }
                 }
             }
         }),
         json!({
             "name": "noca_act",
-            "description": "Pulse-NOCA Executor: perform an observation-bound GUI action (`click`, `double_click`, `type`, `select`, `press_key`, `scroll`, `hover`, `navigate`, `open_modal`, `close_modal`, `batch`, `browser_*`, `social_*`) with holographic visual feedback and verifiable post-action evidence.",
+            "description": "Pulse-NOCA Executor: perform observation-bound actions across Pulse UI, Browser/Social WebViews, OR anywhere on the visible desktop screen (`screen_click`, `screen_double_click`, `screen_right_click`, `screen_drag`, `screen_type`, `screen_hotkey`, `screen_scroll`, `click_xy`).",
             "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false },
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "action": { "type": "string", "description": "'click', 'double_click', 'type', 'select', 'press_key', 'scroll', 'hover', 'navigate', 'open_modal', 'close_modal', 'wait', 'batch', 'browser_navigate', 'browser_click', 'browser_type', 'browser_scroll', 'social_click', 'social_type', 'social_scroll'" },
-                    "surface": { "type": "string", "description": "'app' (default), 'browser', or 'social'" },
-                    "ref": { "type": "string", "description": "Element handle from noca_observe e.g. '@e5' or '@w3'" },
-                    "label": { "type": "string", "description": "Visible button/tab/input label (works even without prior observe!)" },
+                    "action": { "type": "string", "description": "click|click_xy|double_click|right_click|type|select|press_key|scroll|navigate|open_modal|close_modal|wait|batch|browser_*|social_*|screen_observe|screen_click|screen_double_click|screen_right_click|screen_drag|screen_type|screen_hotkey|screen_scroll" },
+                    "surface": { "type": "string", "description": "'app' (default), 'browser', 'social', or 'screen'" },
+                    "ref": { "type": "string", "description": "Element/window handle from noca_observe e.g. '@e5', '@w3', or '@s1'" },
+                    "label": { "type": "string", "description": "Visible button/tab/input/window title (works even without prior observe)" },
+                    "x": { "type": "number", "description": "X coordinate for click_xy / screen_click (pixels or 0..1000 when coord_space='normalized')" },
+                    "y": { "type": "number", "description": "Y coordinate for click_xy / screen_click (pixels or 0..1000 when coord_space='normalized')" },
+                    "coord_space": { "type": "string", "description": "'pixels' (default) or 'normalized' (0..1000 grid)" },
                     "selector": { "type": "string", "description": "Optional CSS selector" },
                     "value": { "type": "string", "description": "Text to type or option to select" },
                     "submit": { "type": "boolean", "description": "Press Enter / submit after typing" },
-                    "key": { "type": "string", "description": "Keyboard key or combo e.g. 'Enter', 'Escape', 'Ctrl+K'" },
-                    "section": { "type": "string", "description": "Pulse section for navigate e.g. 'darwin','today','month','storyboard','automations','trends','browser','social'" },
+                    "key": { "type": "string", "description": "Keyboard key or combo e.g. 'Enter', 'Escape', 'Ctrl+K', 'Alt+Tab'" },
+                    "section": { "type": "string", "description": "Pulse section for navigate e.g. 'darwin','today','week','month','storyboard','automations','trends','browser','social'" },
                     "modal": { "type": "string", "description": "Modal name for open_modal: 'settings','command_palette','shortcuts','triage','copilot_drawer'" },
                     "tab": { "type": "string", "description": "Optional sub-tab e.g. Settings tab 'general'|'ai'|'vault'|'manual'" },
                     "url": { "type": "string", "description": "Target URL for browser_navigate" },
@@ -1478,22 +1496,75 @@ pub fn execute_builtin_tool(db: &Database, name: &str, args: &Value) -> Result<V
                     }
                 }
             }
+            let existing_cards = db.list_storyboard_cards(&board_id)?;
+            let explicit_from = args
+                .get("connect_from_card_id")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let auto_connect = args
+                .get("auto_connect")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true)
+                && !matches!(explicit_from, Some("none") | Some("false"));
+            let prev_card_id: Option<String> = if let Some(ef) = explicit_from {
+                if ef.eq_ignore_ascii_case("none") || ef.eq_ignore_ascii_case("false") {
+                    None
+                } else {
+                    Some(ef.to_string())
+                }
+            } else if auto_connect {
+                existing_cards.last().map(|c| c.id.clone())
+            } else {
+                None
+            };
+
             let card = db.create_storyboard_card(CreateStoryboardCardInput {
                 board_id: board_id.clone(),
                 card_type,
                 title,
-                x: None,
-                y: None,
-                width: None,
-                height: None,
+                x: args.get("x").and_then(|v| v.as_f64()),
+                y: args.get("y").and_then(|v| v.as_f64()),
+                width: args.get("width").and_then(|v| v.as_f64()),
+                height: args.get("height").and_then(|v| v.as_f64()),
                 asset_hash: None,
                 data_json: Some(data),
                 annotations_json: None,
                 duration_secs: args.get("duration_secs").and_then(|v| v.as_f64()),
             })?;
+
+            let mut auto_edge = Value::Null;
+            if let Some(from_id) = prev_card_id {
+                if from_id != card.id {
+                    let edge_colors = ["#6366F1", "#06B6D4", "#10B981", "#A855F7", "#F59E0B"];
+                    let edge_idx = existing_cards.len().saturating_sub(1);
+                    let lbl = args
+                        .get("transition_label")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or_else(|| {
+                            format!("Cut {:02} → {:02}", existing_cards.len(), existing_cards.len() + 1)
+                        });
+                    if let Ok(edge) = db.create_storyboard_edge(CreateStoryboardEdgeInput {
+                        board_id: board_id.clone(),
+                        from_card_id: from_id,
+                        to_card_id: card.id.clone(),
+                        from_anchor: Some("auto".to_string()),
+                        to_anchor: Some("auto".to_string()),
+                        label: Some(lbl),
+                        color: Some(edge_colors[edge_idx % edge_colors.len()].to_string()),
+                        style: Some("animated".to_string()),
+                    }) {
+                        auto_edge = serde_json::to_value(edge).unwrap_or(Value::Null);
+                    }
+                }
+            }
+
             Ok(json!({
                 "ok": true,
                 "card": card,
+                "auto_connected_edge": auto_edge,
                 "ui_action": { "type": "open_storyboard", "board_id": board_id }
             }))
         }
@@ -1592,6 +1663,29 @@ pub fn execute_builtin_tool(db: &Database, name: &str, args: &Value) -> Result<V
             Ok(json!({
                 "ok": true,
                 "edge": edge,
+                "ui_action": { "type": "open_storyboard", "board_id": board_id }
+            }))
+        }
+        "pulse_auto_layout_storyboard" => {
+            let board_id = match args.get("board_id").and_then(|v| v.as_str()) {
+                Some(id) if !id.trim().is_empty() && !id.eq_ignore_ascii_case("current") => id.trim().to_string(),
+                _ => db
+                    .list_storyboards()?
+                    .into_iter()
+                    .next()
+                    .map(|b| b.id)
+                    .ok_or_else(|| "No storyboard exists yet".to_string())?,
+            };
+            let connect_missing = args
+                .get("connect_missing")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true);
+            let (arranged, edges_created) = db.auto_layout_storyboard(&board_id, connect_missing)?;
+            Ok(json!({
+                "ok": true,
+                "board_id": board_id,
+                "cards_arranged": arranged,
+                "edges_created": edges_created,
                 "ui_action": { "type": "open_storyboard", "board_id": board_id }
             }))
         }
@@ -1957,8 +2051,8 @@ pub fn execute_builtin_tool(db: &Database, name: &str, args: &Value) -> Result<V
                     .to_string();
                 let col = (idx % 3) as f64;
                 let row = (idx / 3) as f64;
-                let x = 44.0 + col * 430.0;
-                let y = 44.0 + row * 340.0;
+                let x = 48.0 + col * 460.0;
+                let y = 48.0 + row * 420.0;
                 let dur = sc
                     .get("duration_secs")
                     .and_then(|v| v.as_f64())
@@ -1990,8 +2084,8 @@ pub fn execute_builtin_tool(db: &Database, name: &str, args: &Value) -> Result<V
                     title,
                     x: Some(x),
                     y: Some(y),
-                    width: Some(330.0),
-                    height: Some(250.0),
+                    width: Some(340.0),
+                    height: Some(280.0),
                     asset_hash: None,
                     data_json: Some(data),
                     annotations_json: None,
@@ -4665,7 +4759,24 @@ pub async fn execute_live_cognitive_tool(
                     .and_then(|v| v.as_str())
                     .unwrap_or("app");
                 let query = args.get("query").and_then(|v| v.as_str());
-                Some(noca.observe(db, target, query).await)
+                if target.eq_ignore_ascii_case("screen") || target.eq_ignore_ascii_case("desktop") {
+                    let want_img = args
+                        .get("capture_image")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false);
+                    Some(noca.execute_action(
+                        db,
+                        "ai",
+                        &json!({
+                            "action": "screen_observe",
+                            "surface": "screen",
+                            "query": query,
+                            "capture_image": want_img
+                        }),
+                    ).await)
+                } else {
+                    Some(noca.observe(db, target, query).await)
+                }
             } else {
                 Some(execute_builtin_tool(db, "noca_observe", args))
             }
@@ -4689,7 +4800,11 @@ pub async fn execute_live_cognitive_tool(
                 "observe"
                     | "observe_ui"
                     | "click"
+                    | "click_xy"
                     | "double_click"
+                    | "double_click_xy"
+                    | "right_click"
+                    | "right_click_xy"
                     | "type"
                     | "select"
                     | "press_key"
@@ -4700,7 +4815,8 @@ pub async fn execute_live_cognitive_tool(
                     | "wait"
                     | "batch"
             ) || cmd.starts_with("browser_")
-                || cmd.starts_with("social_");
+                || cmd.starts_with("social_")
+                || cmd.starts_with("screen_");
 
             if is_noca_interactive {
                 if let Some(noca) = mcp.noca_manager().await {
@@ -4943,6 +5059,7 @@ fn map_gateway_tool(domain: &str, action: &str) -> String {
         ("storyboard" | "storyboards" | "board", "update_card" | "edit_card" | "modify_card" | "update_scene" | "edit_scene" | "modify_scene" | "update" | "edit" | "modify") => "pulse_update_storyboard_card",
         ("storyboard" | "storyboards" | "board", "delete_card" | "remove_card" | "delete_scene" | "remove_scene") => "pulse_delete_storyboard_card",
         ("storyboard" | "storyboards" | "board", "connect" | "connect_cards" | "link" | "add_edge" | "delete_edge") => "pulse_connect_storyboard_cards",
+        ("storyboard" | "storyboards" | "board", "layout" | "auto_layout" | "arrange" | "fix_overlap" | "organize") => "pulse_auto_layout_storyboard",
         ("storyboard" | "storyboards" | "board", "delete" | "delete_board" | "delete_storyboard") => "pulse_delete_storyboard",
         ("storyboard" | "storyboards" | "board", "sync_tasks" | "sync") => "pulse_sync_storyboard_tasks",
         ("storyboard" | "storyboards" | "board", "run" | "execute" | "compile") => "pulse_run_storyboard",

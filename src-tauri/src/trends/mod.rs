@@ -41,6 +41,21 @@ static RE_TAG_STRIP: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?is)<[^>]+>").expect("tag strip regex"));
 static RE_HREF_ATTR: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"(?i)href=["']([^"']+)["']"#).expect("href attr regex"));
+static RE_SCRIPT_STYLE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?is)<(script|style|noscript|svg|header|footer|nav)\b[^>]*>.*?</(script|style|noscript|svg|header|footer|nav)>")
+        .expect("script/style strip regex")
+});
+static RE_META_DESC: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?is)<meta\b[^>]+(?:property=["'](?:og:description|twitter:description)["']|name=["']description["'])[^>]+content=["']([^"']{25,500})["']"#)
+        .expect("meta desc regex")
+});
+static RE_META_DESC_REV: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?is)<meta\b[^>]+content=["']([^"']{25,500})["'][^>]+(?:property=["'](?:og:description|twitter:description)["']|name=["']description["'])"#)
+        .expect("meta desc rev regex")
+});
+static RE_PARAGRAPH: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?is)<p\b[^>]*>(.*?)</p>").expect("paragraph regex")
+});
 
 #[derive(Debug, Clone)]
 pub struct RawCollectedSignal {
@@ -193,7 +208,7 @@ impl TrendEngine {
     ) -> Result<TrendDashboardPayload, String> {
         let settings = self.db.get_trend_settings();
         let all_sources = self.db.list_trend_sources()?;
-        let active_sources: Vec<TrendSource> = all_sources
+        let mut active_sources: Vec<TrendSource> = all_sources
             .into_iter()
             .filter(|s| {
                 s.enabled
@@ -203,9 +218,46 @@ impl TrendEngine {
             })
             .collect();
 
+        // Dynamic Niche Scouting: on full sweeps, automatically synthesize up to 3 real-time
+        // Google News RSS scouts for configured Focus Niches (48h window) for deeper live coverage.
+        let is_full_sweep = source_ids_filter.map(|ids| ids.is_empty()).unwrap_or(true);
+        let mut ephemeral_ids: HashSet<String> = HashSet::new();
+        if is_full_sweep {
+            let geo_up = settings.geo.trim().to_ascii_uppercase();
+            let geo_code = if geo_up.is_empty() { "US" } else { geo_up.as_str() };
+            for (idx, niche) in settings
+                .focus_niches
+                .iter()
+                .map(|s| s.trim())
+                .filter(|s| s.len() >= 2)
+                .take(3)
+                .enumerate()
+            {
+                let eid = format!("tsrc-niche-scout-{idx}");
+                ephemeral_ids.insert(eid.clone());
+                active_sources.push(TrendSource {
+                    id: eid,
+                    name: format!("Live Niche Scout: {niche}"),
+                    source_type: "rss_atom".to_string(),
+                    category: "custom".to_string(),
+                    target: format!(
+                        "https://news.google.com/rss/search?q={}+when:2d&hl=en-US&gl={geo_code}&ceid={geo_code}:en",
+                        percent_encode(niche)
+                    ),
+                    keywords_filter: String::new(),
+                    enabled: true,
+                    color: "#22D3EE".to_string(),
+                    last_fetched_at: None,
+                    last_error: None,
+                    signal_count: 0,
+                    created_at: Utc::now().to_rfc3339(),
+                });
+            }
+        }
+
         let client = reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(14))
-            .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) PulseTrendRadar/1.2 (+https://github.com/DRWN-DEV/pulse)")
+            .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) PulseTrendRadar/2.0 (+https://github.com/DRWN-DEV/pulse)")
             .build()
             .map_err(|e| format!("HTTP client error: {e}"))?;
 
@@ -219,12 +271,13 @@ impl TrendEngine {
                     (src, fetched)
                 }
             }))
-            .buffer_unordered(6)
+            .buffer_unordered(10)
             .collect()
             .await;
 
         let mut total_ingested = 0i64;
         for (src, fetched) in results {
+            let is_ephemeral = ephemeral_ids.contains(&src.id);
             match fetched {
                 Ok(items) => {
                     let filters: Vec<String> = src
@@ -235,7 +288,8 @@ impl TrendEngine {
                         .collect();
 
                     let mut kept = 0i64;
-                    for item in items.into_iter().take(28) {
+                    let max_take = if is_ephemeral { 10 } else { 28 };
+                    for item in items.into_iter().take(max_take) {
                         if item.title.trim().is_empty() || item.url.trim().is_empty() {
                             continue;
                         }
@@ -264,10 +318,14 @@ impl TrendEngine {
                             total_ingested += 1;
                         }
                     }
-                    let _ = self.db.mark_trend_source_fetch(&src.id, kept, None);
+                    if !is_ephemeral {
+                        let _ = self.db.mark_trend_source_fetch(&src.id, kept, None);
+                    }
                 }
                 Err(err) => {
-                    let _ = self.db.mark_trend_source_fetch(&src.id, src.signal_count, Some(&err));
+                    if !is_ephemeral {
+                        let _ = self.db.mark_trend_source_fetch(&src.id, src.signal_count, Some(&err));
+                    }
                 }
             }
         }
@@ -383,6 +441,10 @@ impl TrendEngine {
             hits
         };
 
+        // Concurrent Deep-Article Content Enrichment: fetch actual lead text / OpenGraph briefs
+        // for the top 6 breakout clusters (3.5s cap) so AI Strategist analyzes real facts & numbers!
+        let enriched_context = enrich_clusters_with_article_context(&batch).await;
+
         let mut digest_lines = Vec::new();
         for c in &batch {
             let matched = match_signals_for(c);
@@ -392,7 +454,7 @@ impl TrendEngine {
                 matched
                     .iter()
                     .map(|s| {
-                        let snip: String = s.summary.chars().take(110).collect();
+                        let snip: String = s.summary.chars().take(120).collect();
                         if snip.trim().is_empty() {
                             format!("[{} | eng {:.0}] \"{}\"", s.source_name, s.engagement_score, s.title)
                         } else {
@@ -408,8 +470,12 @@ impl TrendEngine {
                     .collect::<Vec<_>>()
                     .join(" ; ")
             };
+            let deep_ctx = enriched_context
+                .get(&c.id)
+                .map(|s| format!(" | ArticleFact: {}", s))
+                .unwrap_or_default();
             digest_lines.push(format!(
-                "- ID: {} | Topic: {} | Stage: {} | Momentum: {:.0}/100 (+{:.0}% vel) | Convergence: {} sources ({}) | Keywords: {} | Evidence: {}",
+                "- ID: {} | Topic: {} | Stage: {} | Momentum: {:.0}/100 (+{:.0}% vel) | Convergence: {} sources ({}) | Keywords: {} | Evidence: {}{}",
                 c.id,
                 c.topic,
                 c.stage,
@@ -418,16 +484,17 @@ impl TrendEngine {
                 c.convergence_count,
                 c.sources.join(", "),
                 c.keywords.iter().take(7).cloned().collect::<Vec<_>>().join(", "),
-                evidence
+                evidence,
+                deep_ctx
             ));
         }
 
         let system_prompt = "You are Pulse Trend Intelligence Chief Strategist. \
-            Analyze live multi-source trend clusters using the provided cross-platform evidence and return STRICT JSON ONLY (no prose outside JSON). \
+            Analyze live multi-source trend clusters using the provided cross-platform evidence and deep article context, and return STRICT JSON ONLY (no prose outside JSON). \
             Schema: {\"analyses\": [{\"id\": \"...\", \"summary\": \"2-3 sharp analytical sentences detailing what happened, key numbers/players, and why it matters right now\", \"why_trending\": \"concrete inflection catalyst + cross-platform proof\", \"creative_angles\": [\"scroll-stopping short-form video hook\", \"deep-dive teardown / comparison angle\", \"contrarian or hidden-detail angle\", \"practical builder/creator workflow angle\"], \"opportunity_score\": 1-100, \"predicted_lifespan\": \"flash|week|macro\", \"recommended_action\": \"specific concrete move for the next 24 hours (format + audience + timing)\"}]}";
 
         let user_prompt = format!(
-            "Synthesize these live trending clusters detected across Google Trends, Hacker News, GitHub, Reddit, Dev.to, and News feeds:\n\n{}\n\nReturn valid JSON matching the exact schema with deeply specific, evidence-backed insights — never vague platitudes.",
+            "Synthesize these live trending clusters detected across Google Trends, Hacker News, GitHub, HuggingFace Papers/Models, Wikipedia Spikes, Bluesky, Mastodon, Lobsters, arXiv, Reddit, Dev.to, and News feeds:\n\n{}\n\nReturn valid JSON matching the exact schema with deeply specific, evidence-backed insights — never vague platitudes.",
             digest_lines.join("\n")
         );
 
@@ -673,36 +740,45 @@ async fn collect_from_source(
                 .trim()
                 .trim_start_matches("r/")
                 .trim_start_matches("/r/");
-            let url = format!("https://www.reddit.com/r/{sub}/hot.json?limit=24");
-            let v: Value = fetch_json(client, &url).await?;
-            let children = v
-                .pointer("/data/children")
-                .and_then(|c| c.as_array())
-                .cloned()
-                .unwrap_or_default();
+            // Blend early-inflection `rising.json` (1.35x velocity boost) with `hot.json`,
+            // and automatically fall back to Reddit's public `.rss` feed if JSON is 429/403 gated!
+            let rising_url = format!("https://www.reddit.com/r/{sub}/rising.json?limit=14");
+            let hot_url = format!("https://www.reddit.com/r/{sub}/hot.json?limit=22");
+            let (rising_res, hot_res) =
+                tokio::join!(fetch_json(client, &rising_url), fetch_json(client, &hot_url));
+
             let mut out = Vec::new();
-            for ch in children {
-                let Some(d) = ch.get("data") else { continue };
-                if d.get("stickied").and_then(|v| v.as_bool()).unwrap_or(false) {
-                    continue;
-                }
-                let title = d.get("title").and_then(|v| v.as_str()).unwrap_or("").trim();
-                let permalink = d.get("permalink").and_then(|v| v.as_str()).unwrap_or("");
-                let link = if !permalink.is_empty() {
-                    format!("https://www.reddit.com{permalink}")
-                } else {
-                    d.get("url").and_then(|v| v.as_str()).unwrap_or("").to_string()
-                };
-                let score = d.get("score").and_then(|v| v.as_f64()).unwrap_or(10.0);
-                let comments = d.get("num_comments").and_then(|v| v.as_f64()).unwrap_or(0.0);
-                let selftext = d.get("selftext").and_then(|v| v.as_str()).unwrap_or("");
-                let thumb = d
-                    .get("thumbnail")
-                    .and_then(|v| v.as_str())
-                    .filter(|t| t.starts_with("http"))
-                    .unwrap_or("");
-                let author = d.get("author").and_then(|v| v.as_str()).unwrap_or("");
-                if !title.is_empty() && !link.is_empty() {
+            let mut seen_urls: HashSet<String> = HashSet::new();
+            let mut push_reddit_children = |v: &Value, mult: f64| {
+                let children = v
+                    .pointer("/data/children")
+                    .and_then(|c| c.as_array())
+                    .cloned()
+                    .unwrap_or_default();
+                for ch in children {
+                    let Some(d) = ch.get("data") else { continue };
+                    if d.get("stickied").and_then(|v| v.as_bool()).unwrap_or(false) {
+                        continue;
+                    }
+                    let title = d.get("title").and_then(|v| v.as_str()).unwrap_or("").trim();
+                    let permalink = d.get("permalink").and_then(|v| v.as_str()).unwrap_or("");
+                    let link = if !permalink.is_empty() {
+                        format!("https://www.reddit.com{permalink}")
+                    } else {
+                        d.get("url").and_then(|v| v.as_str()).unwrap_or("").to_string()
+                    };
+                    if title.is_empty() || link.is_empty() || !seen_urls.insert(link.clone()) {
+                        continue;
+                    }
+                    let score = d.get("score").and_then(|v| v.as_f64()).unwrap_or(10.0);
+                    let comments = d.get("num_comments").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                    let selftext = d.get("selftext").and_then(|v| v.as_str()).unwrap_or("");
+                    let thumb = d
+                        .get("thumbnail")
+                        .and_then(|v| v.as_str())
+                        .filter(|t| t.starts_with("http"))
+                        .unwrap_or("");
+                    let author = d.get("author").and_then(|v| v.as_str()).unwrap_or("");
                     let summary = if selftext.trim().is_empty() {
                         format!("{score:.0} upvotes · {comments:.0} comments in r/{sub}")
                     } else {
@@ -714,11 +790,281 @@ async fn collect_from_source(
                         summary,
                         author: format!("u/{author}"),
                         image_url: thumb.to_string(),
-                        engagement: score + comments * 2.0,
+                        engagement: (score + comments * 2.0) * mult,
                     });
                 }
+            };
+
+            if let Ok(ref v) = rising_res {
+                push_reddit_children(v, 1.35);
+            }
+            if let Ok(ref v) = hot_res {
+                push_reddit_children(v, 1.0);
+            }
+
+            if out.is_empty() {
+                // Resilient RSS fallback when anonymous JSON is rate-limited
+                let rss_url = format!("https://www.reddit.com/r/{sub}/hot/.rss");
+                if let Ok(xml) = fetch_text(client, &rss_url).await {
+                    return Ok(parse_rss_or_atom(&xml, false));
+                }
+                hot_res?;
             }
             Ok(out)
+        }
+        "huggingface_trending" => {
+            let mode = src.target.trim().to_ascii_lowercase();
+            let want_papers = mode.is_empty() || mode.contains("paper") || mode == "all";
+            let want_models = mode.is_empty() || mode.contains("model") || mode == "all";
+            let mut out = Vec::new();
+            if want_papers {
+                if let Ok(v) = fetch_json(client, "https://huggingface.co/api/daily_papers?limit=20").await {
+                    out.extend(parse_huggingface_papers_json(&v));
+                }
+            }
+            if want_models {
+                if let Ok(v) = fetch_json(
+                    client,
+                    "https://huggingface.co/api/models?sort=trendingScore&direction=-1&limit=14",
+                )
+                .await
+                {
+                    out.extend(parse_huggingface_models_json(&v));
+                }
+            }
+            if out.is_empty() {
+                return Err("No HuggingFace trending papers or models returned".to_string());
+            }
+            Ok(out)
+        }
+        "wikipedia_spikes" => {
+            let lang = if src.target.trim().is_empty() {
+                "en"
+            } else {
+                src.target.trim()
+            };
+            // Wikimedia publishes daily most-read snapshots with ~1 day lag; try yesterday, then 2 days ago.
+            for day_offset in [1i64, 2i64] {
+                let d = Utc::now() - Duration::days(day_offset);
+                let url = format!(
+                    "https://wikimedia.org/api/rest_v1/metrics/pageviews/top/{lang}.wikipedia/all-access/{}/{:02}/{:02}",
+                    d.format("%Y"),
+                    d.format("%m").to_string().parse::<u32>().unwrap_or(1),
+                    d.format("%d").to_string().parse::<u32>().unwrap_or(1)
+                );
+                if let Ok(v) = fetch_json(client, &url).await {
+                    let parsed = parse_wikipedia_top_json(&v, lang);
+                    if !parsed.is_empty() {
+                        return Ok(parsed);
+                    }
+                }
+            }
+            Err(format!("Unable to fetch Wikimedia pageviews spikes for {lang}.wikipedia"))
+        }
+        "bluesky_trending" => {
+            let t = src.target.trim();
+            if t.is_empty() || t.eq_ignore_ascii_case("trending") {
+                if let Ok(v) = fetch_json(
+                    client,
+                    "https://public.api.bsky.app/xrpc/app.bsky.unspecced.getTrends?limit=20",
+                )
+                .await
+                {
+                    let trends = v
+                        .get("trends")
+                        .and_then(|a| a.as_array())
+                        .cloned()
+                        .unwrap_or_default();
+                    let mut out = Vec::new();
+                    for tr in trends {
+                        let topic = tr
+                            .get("displayName")
+                            .or_else(|| tr.get("topic"))
+                            .and_then(|s| s.as_str())
+                            .unwrap_or("")
+                            .trim();
+                        if topic.is_empty() {
+                            continue;
+                        }
+                        let raw_link = tr.get("link").and_then(|s| s.as_str()).unwrap_or("");
+                        let url = if raw_link.starts_with("http") {
+                            raw_link.to_string()
+                        } else if !raw_link.is_empty() {
+                            format!("https://bsky.app{raw_link}")
+                        } else {
+                            format!("https://bsky.app/search?q={}", percent_encode(topic))
+                        };
+                        let posts = tr.get("postCount").and_then(|n| n.as_f64()).unwrap_or(120.0);
+                        let cat = tr.get("category").and_then(|s| s.as_str()).unwrap_or("social");
+                        out.push(RawCollectedSignal {
+                            title: topic.to_string(),
+                            url,
+                            summary: format!("{posts:.0} live posts · Bluesky trending ({cat})"),
+                            author: "Bluesky Live".to_string(),
+                            image_url: String::new(),
+                            engagement: (posts * 0.45).max(85.0),
+                        });
+                    }
+                    if !out.is_empty() {
+                        return Ok(out);
+                    }
+                }
+            }
+            let query = if t.is_empty() || t.eq_ignore_ascii_case("trending") {
+                "AI OR rust OR tech"
+            } else {
+                t
+            };
+            let search_url = format!(
+                "https://public.api.bsky.app/xrpc/app.bsky.feed.searchPosts?q={}&sort=top&limit=20",
+                percent_encode(query)
+            );
+            let v = fetch_json(client, &search_url).await?;
+            let posts = v.get("posts").and_then(|a| a.as_array()).cloned().unwrap_or_default();
+            let mut out = Vec::new();
+            for p in posts {
+                let text = p
+                    .pointer("/record/text")
+                    .and_then(|s| s.as_str())
+                    .unwrap_or("")
+                    .trim();
+                let handle = p
+                    .pointer("/author/handle")
+                    .and_then(|s| s.as_str())
+                    .unwrap_or("bsky.social");
+                let uri = p.get("uri").and_then(|s| s.as_str()).unwrap_or("");
+                let rkey = uri.rsplit('/').next().unwrap_or("");
+                if text.is_empty() || rkey.is_empty() {
+                    continue;
+                }
+                let likes = p.get("likeCount").and_then(|n| n.as_f64()).unwrap_or(5.0);
+                let reposts = p.get("repostCount").and_then(|n| n.as_f64()).unwrap_or(0.0);
+                let replies = p.get("replyCount").and_then(|n| n.as_f64()).unwrap_or(0.0);
+                let title: String = text.lines().next().unwrap_or(text).chars().take(120).collect();
+                out.push(RawCollectedSignal {
+                    title,
+                    url: format!("https://bsky.app/profile/{handle}/post/{rkey}"),
+                    summary: text.chars().take(240).collect(),
+                    author: format!("@{handle}"),
+                    image_url: String::new(),
+                    engagement: likes + reposts * 3.0 + replies * 2.0,
+                });
+            }
+            Ok(out)
+        }
+        "mastodon_trending" => {
+            let host = src
+                .target
+                .trim()
+                .trim_start_matches("https://")
+                .trim_start_matches("http://")
+                .trim_end_matches('/');
+            let inst = if host.is_empty() { "mastodon.social" } else { host };
+            let url = format!("https://{inst}/api/v1/trends/links?limit=20");
+            let v = fetch_json(client, &url).await?;
+            let arr = v.as_array().cloned().unwrap_or_default();
+            let mut out = Vec::new();
+            for item in arr {
+                let title = item.get("title").and_then(|s| s.as_str()).unwrap_or("").trim();
+                let link = item.get("url").and_then(|s| s.as_str()).unwrap_or("").trim();
+                if title.is_empty() || link.is_empty() {
+                    continue;
+                }
+                let desc = item.get("description").and_then(|s| s.as_str()).unwrap_or("").trim();
+                let author = item
+                    .get("author_name")
+                    .or_else(|| item.get("provider_name"))
+                    .and_then(|s| s.as_str())
+                    .unwrap_or(inst);
+                let img = item.get("image").and_then(|s| s.as_str()).unwrap_or("");
+                let uses: f64 = item
+                    .get("history")
+                    .and_then(|h| h.as_array())
+                    .map(|days| {
+                        days.iter()
+                            .filter_map(|d| d.get("uses").and_then(|u| u.as_str())?.parse::<f64>().ok())
+                            .sum()
+                    })
+                    .unwrap_or(40.0);
+                let accounts: f64 = item
+                    .get("history")
+                    .and_then(|h| h.as_array())
+                    .map(|days| {
+                        days.iter()
+                            .filter_map(|d| d.get("accounts").and_then(|u| u.as_str())?.parse::<f64>().ok())
+                            .sum()
+                    })
+                    .unwrap_or(20.0);
+                out.push(RawCollectedSignal {
+                    title: title.to_string(),
+                    url: link.to_string(),
+                    summary: if desc.is_empty() {
+                        format!("{uses:.0} shares across {accounts:.0} accounts on {inst}")
+                    } else {
+                        desc.chars().take(240).collect()
+                    },
+                    author: author.to_string(),
+                    image_url: img.to_string(),
+                    engagement: uses * 2.5 + accounts * 3.0,
+                });
+            }
+            Ok(out)
+        }
+        "lobsters_json" => {
+            let t = src.target.trim();
+            let url = if t.is_empty() || t.eq_ignore_ascii_case("hottest") {
+                "https://lobste.rs/hottest.json".to_string()
+            } else {
+                format!("https://lobste.rs/t/{}.json", percent_encode(t))
+            };
+            let v = fetch_json(client, &url).await?;
+            let arr = v.as_array().cloned().unwrap_or_default();
+            let mut out = Vec::new();
+            for st in arr.into_iter().take(25) {
+                let title = st.get("title").and_then(|s| s.as_str()).unwrap_or("").trim();
+                let link = st
+                    .get("url")
+                    .and_then(|s| s.as_str())
+                    .filter(|s| !s.trim().is_empty())
+                    .or_else(|| st.get("comments_url").and_then(|s| s.as_str()))
+                    .unwrap_or("");
+                if title.is_empty() || link.is_empty() {
+                    continue;
+                }
+                let score = st.get("score").and_then(|n| n.as_f64()).unwrap_or(10.0);
+                let comments = st.get("comment_count").and_then(|n| n.as_f64()).unwrap_or(0.0);
+                let tags: Vec<&str> = st
+                    .get("tags")
+                    .and_then(|a| a.as_array())
+                    .map(|a| a.iter().filter_map(|x| x.as_str()).collect())
+                    .unwrap_or_default();
+                let author = st
+                    .get("submitter_user")
+                    .and_then(|u| u.as_str().or_else(|| u.get("username").and_then(|x| x.as_str())))
+                    .unwrap_or("");
+                out.push(RawCollectedSignal {
+                    title: title.to_string(),
+                    url: link.to_string(),
+                    summary: format!(
+                        "{score:.0} pts · {comments:.0} comments · tags: {}",
+                        tags.join(", ")
+                    ),
+                    author: author.to_string(),
+                    image_url: String::new(),
+                    engagement: score * 4.0 + comments * 3.0,
+                });
+            }
+            Ok(out)
+        }
+        "arxiv_live" => {
+            let cat = if src.target.trim().is_empty() {
+                "cs.AI+cs.LG"
+            } else {
+                src.target.trim()
+            };
+            let url = format!("https://rss.arxiv.org/rss/{cat}");
+            let xml = fetch_text(client, &url).await?;
+            Ok(parse_rss_or_atom(&xml, false))
         }
         "github_trending" => {
             let since = (Utc::now() - Duration::days(7)).format("%Y-%m-%d").to_string();
@@ -1268,6 +1614,238 @@ fn percent_encode(input: &str) -> String {
     out
 }
 
+pub fn parse_huggingface_papers_json(v: &Value) -> Vec<RawCollectedSignal> {
+    let arr = v.as_array().cloned().unwrap_or_default();
+    let mut out = Vec::new();
+    for item in arr {
+        let paper = item.get("paper").unwrap_or(&item);
+        let id = paper.get("id").and_then(|s| s.as_str()).unwrap_or("").trim();
+        let title = paper
+            .get("title")
+            .or_else(|| item.get("title"))
+            .and_then(|s| s.as_str())
+            .unwrap_or("")
+            .trim();
+        if title.is_empty() || id.is_empty() {
+            continue;
+        }
+        let summary_raw = paper
+            .get("summary")
+            .or_else(|| item.get("summary"))
+            .and_then(|s| s.as_str())
+            .unwrap_or("")
+            .trim();
+        let upvotes = paper
+            .get("upvotes")
+            .or_else(|| item.get("upvotes"))
+            .and_then(|n| n.as_f64())
+            .unwrap_or(15.0);
+        let comments = item.get("numComments").and_then(|n| n.as_f64()).unwrap_or(0.0);
+        let thumb = item
+            .get("thumbnail")
+            .and_then(|s| s.as_str())
+            .unwrap_or("");
+        let author = paper
+            .pointer("/authors/0/name")
+            .and_then(|s| s.as_str())
+            .unwrap_or("HF Papers");
+        let snip: String = summary_raw
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .chars()
+            .take(220)
+            .collect();
+        out.push(RawCollectedSignal {
+            title: title.to_string(),
+            url: format!("https://huggingface.co/papers/{id}"),
+            summary: if snip.is_empty() {
+                format!("{upvotes:.0} upvotes · {comments:.0} comments on HuggingFace Daily Papers")
+            } else {
+                format!("[{upvotes:.0}▲] {snip}")
+            },
+            author: author.to_string(),
+            image_url: thumb.to_string(),
+            engagement: upvotes * 12.0 + comments * 5.0,
+        });
+    }
+    out
+}
+
+pub fn parse_huggingface_models_json(v: &Value) -> Vec<RawCollectedSignal> {
+    let arr = v.as_array().cloned().unwrap_or_default();
+    let mut out = Vec::new();
+    for m in arr {
+        let id = m
+            .get("id")
+            .or_else(|| m.get("modelId"))
+            .and_then(|s| s.as_str())
+            .unwrap_or("")
+            .trim();
+        if id.is_empty() {
+            continue;
+        }
+        let likes = m.get("likes").and_then(|n| n.as_f64()).unwrap_or(10.0);
+        let downloads = m.get("downloads").and_then(|n| n.as_f64()).unwrap_or(0.0);
+        let pipe = m
+            .get("pipeline_tag")
+            .and_then(|s| s.as_str())
+            .unwrap_or("ai-model");
+        let author = id.split('/').next().unwrap_or("HuggingFace");
+        out.push(RawCollectedSignal {
+            title: format!("HF Trending Model: {id} ({pipe})"),
+            url: format!("https://huggingface.co/{id}"),
+            summary: format!("{likes:.0} likes · {downloads:.0} downloads · pipeline: {pipe}"),
+            author: author.to_string(),
+            image_url: String::new(),
+            engagement: likes * 2.5 + (downloads.log10().max(0.0) * 35.0),
+        });
+    }
+    out
+}
+
+pub fn parse_wikipedia_top_json(v: &Value, lang: &str) -> Vec<RawCollectedSignal> {
+    let articles = v
+        .pointer("/items/0/articles")
+        .and_then(|a| a.as_array())
+        .cloned()
+        .unwrap_or_default();
+    let mut out = Vec::new();
+    for a in articles {
+        let raw_title = a.get("article").and_then(|s| s.as_str()).unwrap_or("").trim();
+        if raw_title.is_empty()
+            || raw_title == "Main_Page"
+            || raw_title.starts_with("Special:")
+            || raw_title.starts_with("Wikipedia:")
+            || raw_title.starts_with("Portal:")
+            || raw_title.starts_with("File:")
+            || raw_title.starts_with("Help:")
+            || raw_title.starts_with("Deaths_in_")
+            || raw_title.eq_ignore_ascii_case("xxx")
+            || raw_title.eq_ignore_ascii_case("pornhub")
+        {
+            continue;
+        }
+        let views = a.get("views").and_then(|n| n.as_f64()).unwrap_or(0.0);
+        if views < 15_000.0 {
+            continue;
+        }
+        let nice_title = raw_title.replace('_', " ");
+        let rank = a.get("rank").and_then(|n| n.as_i64()).unwrap_or(0);
+        out.push(RawCollectedSignal {
+            title: nice_title,
+            url: format!("https://{lang}.wikipedia.org/wiki/{raw_title}"),
+            summary: format!(
+                "Wikipedia Global Traffic Spike #{rank} · {:.0}K daily pageviews",
+                views / 1000.0
+            ),
+            author: format!("{lang}.wikipedia"),
+            image_url: String::new(),
+            engagement: (views / 100.0).min(4000.0),
+        });
+        if out.len() >= 24 {
+            break;
+        }
+    }
+    out
+}
+
+/// Lightweight zero-dependency Rust HTML lead extractor used to enrich top breakout trend clusters
+/// with real facts, OpenGraph descriptions, and opening paragraphs before AI Strategist synthesis.
+pub fn extract_article_lead_snippet(html: &str) -> Option<String> {
+    let meta_desc = RE_META_DESC
+        .captures(html)
+        .or_else(|| RE_META_DESC_REV.captures(html))
+        .and_then(|c| c.get(1))
+        .map(|m| clean_xml_text(m.as_str()))
+        .unwrap_or_default();
+
+    let cleaned = RE_SCRIPT_STYLE.replace_all(html, " ");
+    let mut paras = Vec::new();
+    for cap in RE_PARAGRAPH.captures_iter(&cleaned) {
+        let txt = clean_xml_text(&cap[1]);
+        if txt.len() >= 55 && !txt.to_ascii_lowercase().contains("cookie") && !txt.to_ascii_lowercase().contains("javascript") {
+            paras.push(txt);
+            if paras.len() >= 2 {
+                break;
+            }
+        }
+    }
+
+    let combined = match (meta_desc.is_empty(), paras.is_empty()) {
+        (false, false) => {
+            if paras[0].starts_with(&meta_desc[..meta_desc.len().min(40)]) {
+                paras.join(" ")
+            } else {
+                format!("{} — {}", meta_desc, paras[0])
+            }
+        }
+        (false, true) => meta_desc,
+        (true, false) => paras.join(" "),
+        (true, true) => return None,
+    };
+    let trimmed = combined.trim();
+    if trimmed.len() < 30 {
+        None
+    } else {
+        Some(trimmed.chars().take(280).collect())
+    }
+}
+
+async fn enrich_clusters_with_article_context(clusters: &[&TrendCluster]) -> HashMap<String, String> {
+    let Ok(client) = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_millis(3500))
+        .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) PulseTrendEnricher/2.0")
+        .build()
+    else {
+        return HashMap::new();
+    };
+
+    let targets: Vec<(String, String)> = clusters
+        .iter()
+        .take(6)
+        .filter_map(|c| {
+            let url = c
+                .sample_urls
+                .iter()
+                .find(|u| {
+                    (u.starts_with("http://") || u.starts_with("https://"))
+                        && !u.contains("news.google.com/rss/articles")
+                        && !u.contains("reddit.com/r/")
+                })
+                .or_else(|| c.sample_urls.first())?;
+            Some((c.id.clone(), url.clone()))
+        })
+        .collect();
+
+    let fetched: Vec<(String, Option<String>)> = stream::iter(targets.into_iter().map(|(cid, url)| {
+        let c = client.clone();
+        async move {
+            let snippet = match c.get(&url).send().await {
+                Ok(resp) if resp.status().is_success() => {
+                    match resp.text().await {
+                        Ok(body) => {
+                            let head: String = body.chars().take(65_000).collect();
+                            extract_article_lead_snippet(&head)
+                        }
+                        Err(_) => None,
+                    }
+                }
+                _ => None,
+            };
+            (cid, snippet)
+        }
+    }))
+    .buffer_unordered(6)
+    .collect()
+    .await;
+
+    fetched
+        .into_iter()
+        .filter_map(|(k, v)| v.map(|s| (k, s)))
+        .collect()
+}
+
 pub fn extract_json_object(raw: &str) -> Option<Value> {
     let trimmed = raw.trim();
     if let Ok(v) = serde_json::from_str::<Value>(trimmed) {
@@ -1350,5 +1928,53 @@ mod tests {
         assert!(top.convergence_count >= 3);
         assert_eq!(top.stage, "breakout");
         assert!(top.momentum_score >= 82.0);
+    }
+
+    #[test]
+    fn parses_huggingface_papers_wikipedia_spikes_and_article_leads() {
+        let hf_json = json!([
+            {
+                "paper": {
+                    "id": "2601.12345",
+                    "title": "DFlash Block Diffusion Speculative Decoding at 120 tok/s",
+                    "summary": "Parallel draft verification achieves 3.4x speedup on 8GB consumer GPUs.",
+                    "upvotes": 94,
+                    "authors": [{"name": "A. Researcher"}]
+                },
+                "numComments": 18
+            }
+        ]);
+        let hf = parse_huggingface_papers_json(&hf_json);
+        assert_eq!(hf.len(), 1);
+        assert_eq!(hf[0].url, "https://huggingface.co/papers/2601.12345");
+        assert!(hf[0].engagement >= 1200.0);
+
+        let wiki_json = json!({
+            "items": [{
+                "articles": [
+                    {"article": "Main_Page", "views": 5000000, "rank": 1},
+                    {"article": "Special:Search", "views": 900000, "rank": 2},
+                    {"article": "Quantum_error_correction", "views": 245000, "rank": 3}
+                ]
+            }]
+        });
+        let wiki = parse_wikipedia_top_json(&wiki_json, "en");
+        assert_eq!(wiki.len(), 1);
+        assert_eq!(wiki[0].title, "Quantum error correction");
+        assert_eq!(wiki[0].url, "https://en.wikipedia.org/wiki/Quantum_error_correction");
+
+        let html = r#"
+            <html><head>
+              <meta property="og:description" content="New open-weights hybrid attention model unlocks 32K context inside 8GB VRAM." />
+              <style>.ad { display: none; }</style>
+            </head><body>
+              <p>Cookie consent banner text should be ignored.</p>
+              <p>Independent benchmarks confirm 95 tokens per second on laptop RTX 5060 hardware using Q8_0 KV caching and DFlash drafting.</p>
+            </body></html>
+        "#;
+        let lead = extract_article_lead_snippet(html).expect("lead snippet extracted");
+        assert!(lead.contains("32K context"));
+        assert!(lead.contains("95 tokens per second"));
+        assert!(!lead.contains("Cookie consent"));
     }
 }

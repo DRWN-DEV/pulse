@@ -1419,6 +1419,23 @@ pub fn reorder_storyboard_sequence(
 }
 
 #[tauri::command]
+pub fn auto_layout_storyboard(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    board_id: String,
+    connect_missing: Option<bool>,
+) -> Result<serde_json::Value, String> {
+    let (cards_arranged, edges_created) = state
+        .db
+        .auto_layout_storyboard(&board_id, connect_missing.unwrap_or(true))?;
+    let _ = app.emit("pulse://storyboard-updated", ());
+    Ok(serde_json::json!({
+        "cards_arranged": cards_arranged,
+        "edges_created": edges_created
+    }))
+}
+
+#[tauri::command]
 pub fn list_storyboard_edges(
     state: State<'_, AppState>,
     board_id: String,

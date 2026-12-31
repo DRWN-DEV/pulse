@@ -678,17 +678,17 @@ export const StoryboardView: React.FC = () => {
   };
 
   const autoArrangeGrid = async () => {
-    const cols = 3;
-    for (let i = 0; i < sortedSeq.length; i++) {
-      const c = sortedSeq[i];
-      const x = 44 + (i % cols) * 430;
-      const y = 44 + Math.floor(i / cols) * 340;
-      await api.updateStoryboardCard({ id: c.id, x, y });
-    }
+    if (!activeBoard) return;
+    const res = await api.autoLayoutStoryboard(activeBoard.id, true);
     setLocalPositions({});
     setPan({ x: 0, y: 0 });
-    await refreshStudio(activeBoard?.id);
-    pushToast("Auto-arranged Storyboard with wide connector lanes", "info");
+    await refreshStudio(activeBoard.id);
+    pushToast(
+      res.edges_created > 0
+        ? `Arranged ${res.cards_arranged} cards cleanly & wired ${res.edges_created} flow connector(s)`
+        : `Arranged ${res.cards_arranged} cards with zero-overlap connector lanes`,
+      "success"
+    );
   };
 
   const shiftSequence = async (idx: number, dir: -1 | 1) => {

@@ -272,6 +272,11 @@ export const api = {
   deleteStoryboardCard: (id: string) => invoke<void>("delete_storyboard_card", { id }),
   reorderStoryboardSequence: (orderedIds: string[]) =>
     invoke<void>("reorder_storyboard_sequence", { orderedIds }),
+  autoLayoutStoryboard: (boardId: string, connectMissing = true) =>
+    invoke<{ cards_arranged: number; edges_created: number }>("auto_layout_storyboard", {
+      boardId,
+      connectMissing,
+    }),
   listStoryboardEdges: (boardId: string) =>
     invoke<StoryboardEdge[]>("list_storyboard_edges", { boardId }),
   createStoryboardEdge: (input: {

@@ -971,7 +971,14 @@ async fn run_local_compat_loop(
             "webpage",
             "tab",
             "screen",
+            "desktop",
+            "monitor",
+            "window",
+            "coordinates",
+            "right click",
+            "drag",
             "what's on",
+            "see my screen",
             "noca",
             "observe",
             "control",
@@ -984,7 +991,7 @@ async fn run_local_compat_loop(
 
     let want_storyboard_create = contains_any(
         &latest_prompt,
-        &["generate", "create", "build", "make", "new", "add", "upgrade", "rebuild", "connect", "link", "sync", "run"],
+        &["generate", "create", "build", "make", "new", "add", "upgrade", "rebuild", "connect", "link", "sync", "run", "arrange", "layout", "overlap", "fix", "organize"],
     );
 
     let latest_user_only = history
@@ -1036,7 +1043,9 @@ async fn run_local_compat_loop(
                 {
                     domain_tools.push(compress_tool_for_local_9b(t));
                 }
-                "pulse_connect_storyboard_cards" | "pulse_sync_storyboard_tasks"
+                "pulse_connect_storyboard_cards"
+                | "pulse_sync_storyboard_tasks"
+                | "pulse_auto_layout_storyboard"
                     if want_storyboard && want_storyboard_create =>
                 {
                     domain_tools.push(compress_tool_for_local_9b(t));
@@ -1381,7 +1390,9 @@ async fn run_local_compat_loop(
                 let mut tool_acc: BTreeMap<usize, (String, String, String)> = BTreeMap::new();
                 let mut sse_error: Option<String> = None;
                 let mut stream_stalled = false;
-                let round_start = Instant::now();
+                let mut decode_started_at: Option<Instant> = None;
+                let mut token_times: std::collections::VecDeque<Instant> =
+                    std::collections::VecDeque::with_capacity(24);
                 let mut round_tokens: u64 = 0;
                 let mut reported_tps: f64 = 0.0;
 
@@ -1443,19 +1454,40 @@ async fn run_local_compat_loop(
                             .unwrap_or("");
 
                         if !content_delta.is_empty() || !reasoning_delta.is_empty() {
+                            let now_tok = Instant::now();
                             if first_token_ms.is_none() {
                                 first_token_ms = Some(total_started.elapsed().as_millis() as u64);
+                            }
+                            if decode_started_at.is_none() {
+                                decode_started_at = Some(now_tok);
+                            }
+                            token_times.push_back(now_tok);
+                            while token_times.len() > 20 {
+                                token_times.pop_front();
                             }
                             round_tokens += 1;
                             total_gen_tokens += 1;
                             acc_content.push_str(content_delta);
                             acc_reasoning.push_str(reasoning_delta);
 
-                            let elapsed_s = round_start.elapsed().as_secs_f64().max(0.05);
+                            // Instantaneous pure-decode tok/s (excludes KV prefill latency so speed hits peak immediately
+                            // instead of artificially crawling up from 4 tok/s over the first 50 tokens!)
                             let live_tps = if reported_tps > 0.0 {
                                 reported_tps
+                            } else if token_times.len() >= 3 {
+                                let span = token_times
+                                    .back()
+                                    .zip(token_times.front())
+                                    .map(|(b, f)| b.saturating_duration_since(*f).as_secs_f64())
+                                    .unwrap_or(0.02)
+                                    .max(0.008);
+                                let raw = ((token_times.len() - 1) as f64 / span).clamp(1.0, 450.0);
+                                (raw * 10.0).round() / 10.0
+                            } else if let Some(ds) = decode_started_at {
+                                let span = ds.elapsed().as_secs_f64().max(0.012);
+                                (((round_tokens as f64) / span).clamp(1.0, 450.0) * 10.0).round() / 10.0
                             } else {
-                                ((round_tokens as f64 / elapsed_s) * 10.0).round() / 10.0
+                                0.0
                             };
                             llm.record_stream_progress(
                                 live_tps,

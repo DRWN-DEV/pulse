@@ -240,11 +240,15 @@ impl SocialManager {
             .get_window("main")
             .ok_or_else(|| "Main window not available".to_string())?;
 
-        let target_url_str = if !account.current_url.trim().is_empty() {
+        // Telegram Web Fix: NEVER boot/wake directly onto a deep private-channel hash (`#-100...`)
+        // before Telegram's MTProto dialogs & peer cache hydrate — doing so triggers Telegram's
+        // "This channel is private / Something went wrong" popup! Always boot onto clean `/a/` or `/k/`.
+        let raw_target_url = if !account.current_url.trim().is_empty() {
             account.current_url.clone()
         } else {
             account.url.clone()
         };
+        let target_url_str = sanitize_social_boot_url(&account.platform, &raw_target_url);
         let parsed_url = Url::parse(&target_url_str)
             .or_else(|_| Url::parse(&account.url))
             .map_err(|e| format!("Invalid URL `{target_url_str}`: {e}"))?;
@@ -255,6 +259,7 @@ impl SocialManager {
         let mgr_nav = self.clone();
         let acc_id_nav = account_id.to_string();
         let platform_init = account.platform.clone();
+        let platform_nav = account.platform.clone();
         let init_script = build_social_init_script(&platform_init, account.feed_blocker);
 
         // Desktop mode deliberately uses WebView2's authentic Evergreen Chromium User-Agent so
@@ -291,18 +296,21 @@ impl SocialManager {
                 }
             })
             .on_navigation(move |nav_url| {
-                let url_s = nav_url.to_string();
-                if url_s.starts_with("http://") || url_s.starts_with("https://") {
+                let raw_url_s = nav_url.to_string();
+                if raw_url_s.starts_with("http://") || raw_url_s.starts_with("https://") {
+                    // For Telegram Web, persist the hash-free client root (`/a/` or `/k/`) so waking from
+                    // sleep or restarting never deep-links into an unhydrated `#-100...` private channel hash!
+                    let persisted_url = sanitize_social_boot_url(&platform_nav, &raw_url_s);
                     if let Ok(mut rt) = mgr_nav.inner.lock() {
                         if let Some(info) = rt.loaded.get_mut(&acc_id_nav) {
-                            info.current_url = url_s.clone();
+                            info.current_url = persisted_url.clone();
                             info.last_active_at = Utc::now();
                         }
                     }
-                    let _ = db_nav.update_social_current_url(&acc_id_nav, &url_s);
+                    let _ = db_nav.update_social_current_url(&acc_id_nav, &persisted_url);
                     let _ = app_nav.emit(
                         "pulse://social-url-changed",
-                        serde_json::json!({ "account_id": acc_id_nav, "url": url_s }),
+                        serde_json::json!({ "account_id": acc_id_nav, "url": raw_url_s }),
                     );
                 }
                 true
@@ -790,7 +798,11 @@ impl SocialManager {
         match action {
             "back" => wv.eval("window.history.back();").map_err(|e| e.to_string())?,
             "forward" => wv.eval("window.history.forward();").map_err(|e| e.to_string())?,
-            "reload" => wv.eval("window.location.reload();").map_err(|e| e.to_string())?,
+            "reload" => wv
+                .eval(
+                    "try { if (location.hostname.endsWith('telegram.org') && location.hash && location.hash.length > 1) { history.replaceState(null, '', location.pathname); } } catch(_) {} window.location.reload();",
+                )
+                .map_err(|e| e.to_string())?,
             "goto" => {
                 let raw = target_url.ok_or_else(|| "Missing target URL".to_string())?;
                 let normalized = if raw.starts_with("http://") || raw.starts_with("https://") {
@@ -874,6 +886,26 @@ impl SocialManager {
 
 fn is_allowed_popup_url(url: &Url) -> bool {
     matches!(url.scheme(), "https" | "http" | "about")
+}
+
+/// Strip volatile deep-chat hash fragments (`#-100...`, `#@...`) from Telegram Web URLs when
+/// booting/persisting so Telegram's MTProto client always hydrates dialogs cleanly before opening
+/// private channels/groups (prevents `"This channel is private / Something went wrong"`).
+pub fn sanitize_social_boot_url(platform: &str, raw_url: &str) -> String {
+    let trimmed = raw_url.trim();
+    if platform.eq_ignore_ascii_case("telegram") {
+        if let Ok(mut u) = Url::parse(trimmed) {
+            if u.host_str().map(|h| h.ends_with("telegram.org")).unwrap_or(false) {
+                u.set_fragment(None);
+                let path = u.path();
+                if path == "/" || path.is_empty() {
+                    return "https://web.telegram.org/a/".to_string();
+                }
+                return u.to_string();
+            }
+        }
+    }
+    trimmed.to_string()
 }
 
 /// Combined initialization script for every Social WebView2:
@@ -1001,9 +1033,10 @@ fn pause_media_in_webview(wv: &Webview) {
 
 fn suspend_background_webview(wv: &Webview) {
     let _ = wv.hide();
-    // Move offscreen & collapse to 1x1 so Windows WebView2 DirectComposition can never bleed over main UI
+    // Move offscreen so Windows WebView2 DirectComposition never bleeds over the main UI,
+    // while intentionally preserving logical width/height (avoiding 1x1 resize thrash that
+    // breaks responsive web apps like Telegram Web's multi-column chat & MTProto peer cache).
     let _ = wv.set_position(LogicalPosition::new(-10000.0, -10000.0));
-    let _ = wv.set_size(LogicalSize::new(1.0, 1.0));
     apply_native_mute(wv, true);
     pause_media_in_webview(wv);
 }
@@ -1012,7 +1045,9 @@ pub fn apply_full_browser_webview2_settings(wv: &Webview, app: &AppHandle) {
     #[cfg(windows)]
     {
         use webview2_com::Microsoft::Web::WebView2::Win32::{
-            ICoreWebView2Settings4, ICoreWebView2Settings5, ICoreWebView2Settings6,
+            ICoreWebView2Profile3, ICoreWebView2Settings4, ICoreWebView2Settings5,
+            ICoreWebView2Settings6, ICoreWebView2_13,
+            COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_NONE,
         };
         use webview2_com::{
             take_pwstr, ContainsFullScreenElementChangedEventHandler,
@@ -1024,6 +1059,18 @@ pub fn apply_full_browser_webview2_settings(wv: &Webview, app: &AppHandle) {
         let app_noca = app.clone();
         let _ = wv.with_webview(move |platform_wv| unsafe {
             if let Ok(core) = platform_wv.controller().CoreWebView2() {
+                // Disable WebView2 tracking-prevention throttling on authenticated Social Spaces so
+                // multi-DC WebSockets & SharedWorker storage (e.g. Telegram Web cross-DC channels/groups)
+                // never fail with "This channel is private / Something went wrong"!
+                if let Ok(core13) = core.cast::<ICoreWebView2_13>() {
+                    if let Ok(profile) = core13.Profile() {
+                        if let Ok(p3) = profile.cast::<ICoreWebView2Profile3>() {
+                            let _ = p3.SetPreferredTrackingPreventionLevel(
+                                COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_NONE,
+                            );
+                        }
+                    }
+                }
                 if let Ok(settings) = core.Settings() {
                     let _ = settings.SetAreDefaultContextMenusEnabled(true);
                     let _ = settings.SetIsStatusBarEnabled(true);
@@ -1148,5 +1195,25 @@ mod tests {
         let script = build_social_init_script("telegram", false);
         assert!(script.contains("navigator.storage.persist"));
         assert!(script.contains("pulse-feed-blocker-style"));
+    }
+
+    #[test]
+    fn sanitizes_telegram_private_channel_hashes_while_preserving_other_platforms() {
+        assert_eq!(
+            sanitize_social_boot_url("telegram", "https://web.telegram.org/k/#-1001987654321"),
+            "https://web.telegram.org/k/"
+        );
+        assert_eq!(
+            sanitize_social_boot_url("telegram", "https://web.telegram.org/a/#@private_channel"),
+            "https://web.telegram.org/a/"
+        );
+        assert_eq!(
+            sanitize_social_boot_url("telegram", "https://web.telegram.org/"),
+            "https://web.telegram.org/a/"
+        );
+        assert_eq!(
+            sanitize_social_boot_url("tiktok", "https://www.tiktok.com/@drwn#clip"),
+            "https://www.tiktok.com/@drwn#clip"
+        );
     }
 }

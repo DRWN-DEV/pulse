@@ -353,6 +353,7 @@ pub fn run() {
             commands::update_storyboard_card,
             commands::delete_storyboard_card,
             commands::reorder_storyboard_sequence,
+            commands::auto_layout_storyboard,
             commands::list_storyboard_edges,
             commands::create_storyboard_edge,
             commands::update_storyboard_edge,

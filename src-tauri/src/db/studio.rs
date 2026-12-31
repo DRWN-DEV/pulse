@@ -502,6 +502,8 @@ impl Database {
         let ann_str = serde_json::to_string(&input.annotations_json.unwrap_or_else(|| json!([])))
             .map_err(|e| e.to_string())?;
 
+        let new_w = input.width.unwrap_or(340.0);
+        let new_h = input.height.unwrap_or(280.0);
         {
             let conn = self.conn.lock().map_err(|e| e.to_string())?;
             let (next_seq, max_z): (i64, i64) = conn
@@ -512,8 +514,49 @@ impl Database {
                 )
                 .unwrap_or((0, 1));
 
-            let default_x = 60.0 + ((next_seq % 4) as f64) * 48.0;
-            let default_y = 60.0 + ((next_seq / 4) as f64) * 48.0;
+            // Collision-free Cinema Grid Placement: inspect existing bounding boxes so auto-placed
+            // AI/user cards NEVER pile up or overlap (even with tall video/web cards)!
+            let mut occupied: Vec<(f64, f64, f64, f64)> = Vec::new();
+            if input.x.is_none() || input.y.is_none() {
+                if let Ok(mut stmt) = conn.prepare(
+                    "SELECT x, y, width, height FROM storyboard_cards WHERE board_id = ?1",
+                ) {
+                    if let Ok(rows) = stmt.query_map(params![input.board_id], |r| {
+                        Ok((
+                            r.get::<_, f64>(0)?,
+                            r.get::<_, f64>(1)?,
+                            r.get::<_, f64>(2)?,
+                            r.get::<_, f64>(3)?,
+                        ))
+                    }) {
+                        for row in rows.flatten() {
+                            occupied.push(row);
+                        }
+                    }
+                }
+            }
+
+            let mut default_x = 48.0;
+            let mut default_y = 48.0;
+            let cols: usize = 3;
+            let col_step = 460.0;
+            let row_step = 420.0;
+            let pad = 56.0;
+            for slot in 0..(occupied.len() + 24) {
+                let cx = 48.0 + (slot % cols) as f64 * col_step;
+                let cy = 48.0 + (slot / cols) as f64 * row_step;
+                let collides = occupied.iter().any(|&(ox, oy, ow, oh)| {
+                    cx < ox + ow + pad
+                        && cx + new_w + pad > ox
+                        && cy < oy + oh + pad
+                        && cy + new_h + pad > oy
+                });
+                if !collides {
+                    default_x = cx;
+                    default_y = cy;
+                    break;
+                }
+            }
 
             conn.execute(
                 "INSERT INTO storyboard_cards (id, board_id, card_type, title, x, y, width, height, z_index, asset_hash, data_json, annotations_json, duration_secs, seq_order, created_at, updated_at)
@@ -525,8 +568,8 @@ impl Database {
                     input.title.trim(),
                     input.x.unwrap_or(default_x),
                     input.y.unwrap_or(default_y),
-                    input.width.unwrap_or(340.0),
-                    input.height.unwrap_or(280.0),
+                    new_w,
+                    new_h,
                     max_z,
                     input.asset_hash,
                     data_str,
@@ -603,6 +646,95 @@ impl Database {
             .map_err(|e| e.to_string())?;
         }
         Ok(())
+    }
+
+    /// Collision-free dynamic-row cinema layout + automatic missing-connector wiring.
+    /// Guarantees ZERO overlapping cards (using real per-card widths/heights + 104px connector lanes)
+    /// and ensures consecutive scenes are linked with animated Flow Connectors.
+    pub fn auto_layout_storyboard(
+        &self,
+        board_id: &str,
+        connect_missing: bool,
+    ) -> Result<(usize, usize), String> {
+        let cards = self.list_storyboard_cards(board_id)?;
+        if cards.is_empty() {
+            return Ok((0, 0));
+        }
+        let cols: usize = 3;
+        let gap_x = 104.0;
+        let gap_y = 108.0;
+        let margin_x = 48.0;
+        let margin_y = 48.0;
+
+        // Compute per-column max widths and per-row max heights so mixed Script/Video/Note cards never collide
+        let num_rows = cards.len().div_ceil(cols);
+        let mut col_widths = vec![340.0f64; cols];
+        let mut row_heights = vec![280.0f64; num_rows];
+        for (idx, c) in cards.iter().enumerate() {
+            let col = idx % cols;
+            let row = idx / cols;
+            col_widths[col] = col_widths[col].max(c.width.max(260.0));
+            row_heights[row] = row_heights[row].max(c.height.max(200.0));
+        }
+
+        let mut col_x = vec![margin_x; cols];
+        for c in 1..cols {
+            col_x[c] = col_x[c - 1] + col_widths[c - 1] + gap_x;
+        }
+        let mut row_y = vec![margin_y; num_rows];
+        for r in 1..num_rows {
+            row_y[r] = row_y[r - 1] + row_heights[r - 1] + gap_y;
+        }
+
+        let now = Utc::now().to_rfc3339();
+        {
+            let conn = self.conn.lock().map_err(|e| e.to_string())?;
+            for (idx, card) in cards.iter().enumerate() {
+                let col = idx % cols;
+                let row = idx / cols;
+                conn.execute(
+                    "UPDATE storyboard_cards SET x = ?2, y = ?3, seq_order = ?4, updated_at = ?5 WHERE id = ?1",
+                    params![card.id, col_x[col], row_y[row], idx as i64, now],
+                )
+                .map_err(|e| e.to_string())?;
+            }
+            let _ = conn.execute(
+                "UPDATE storyboards SET updated_at = ?2 WHERE id = ?1",
+                params![board_id, now],
+            );
+        }
+
+        let mut edges_created = 0usize;
+        if connect_missing && cards.len() >= 2 {
+            let existing = self.list_storyboard_edges(board_id)?;
+            let edge_colors = ["#6366F1", "#06B6D4", "#10B981", "#A855F7", "#F59E0B"];
+            for i in 0..cards.len() - 1 {
+                let from_id = &cards[i].id;
+                let to_id = &cards[i + 1].id;
+                let already_linked = existing.iter().any(|e| {
+                    (e.from_card_id == *from_id && e.to_card_id == *to_id)
+                        || (e.from_card_id == *to_id && e.to_card_id == *from_id)
+                });
+                if !already_linked
+                    && self
+                        .create_storyboard_edge(crate::models::CreateStoryboardEdgeInput {
+                            board_id: board_id.to_string(),
+                            from_card_id: from_id.clone(),
+                            to_card_id: to_id.clone(),
+                            from_anchor: Some("auto".to_string()),
+                            to_anchor: Some("auto".to_string()),
+                            label: Some(format!("Cut {:02} → {:02}", i + 1, i + 2)),
+                            color: Some(edge_colors[i % edge_colors.len()].to_string()),
+                            style: Some("animated".to_string()),
+                        })
+                        .is_ok()
+                {
+                    edges_created += 1;
+                }
+            }
+        }
+
+        Ok((cards.len(), edges_created))
     }
 
     // ---- Storyboard Flow Connectors (Edges) ----
@@ -1289,7 +1421,7 @@ impl Database {
             backend: get("llm_backend").unwrap_or_else(|| default_backend.to_string()),
             ctx_size: get("llm_ctx_size")
                 .and_then(|v| v.parse().ok())
-                .unwrap_or(8192),
+                .unwrap_or(16384),
             gpu_layers: get("llm_gpu_layers")
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(-1),
@@ -1514,6 +1646,93 @@ mod storyboard_delete_tests {
         let removed_all = db.delete_all_storyboards().unwrap();
         assert!(removed_all >= 1);
         assert!(db.list_storyboards().unwrap().is_empty());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn storyboard_default_placement_and_auto_layout_prevent_overlap_and_wire_edges() {
+        let dir = std::env::temp_dir().join(format!("pulse-sb-layout-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = Database::open(&dir.join("test.db")).unwrap();
+
+        let board = db
+            .create_storyboard("Collision-Free Reel", None, Some("9:16".to_string()))
+            .unwrap();
+
+        // Create 5 cards without explicit x/y — must NEVER overlap each other!
+        let mut created = Vec::new();
+        for i in 0..5 {
+            let c = db
+                .create_storyboard_card(CreateStoryboardCardInput {
+                    board_id: board.id.clone(),
+                    card_type: "script".to_string(),
+                    title: format!("Scene 0{}", i + 1),
+                    x: None,
+                    y: None,
+                    width: Some(340.0),
+                    height: Some(260.0),
+                    asset_hash: None,
+                    data_json: None,
+                    annotations_json: None,
+                    duration_secs: Some(3.0),
+                })
+                .unwrap();
+            created.push(c);
+        }
+
+        let overlaps = |cards: &[StoryboardCard]| -> bool {
+            for i in 0..cards.len() {
+                for j in (i + 1)..cards.len() {
+                    let a = &cards[i];
+                    let b = &cards[j];
+                    let hit = a.x < b.x + b.width
+                        && a.x + a.width > b.x
+                        && a.y < b.y + b.height
+                        && a.y + a.height > b.y;
+                    if hit {
+                        return true;
+                    }
+                }
+            }
+            false
+        };
+
+        assert!(
+            !overlaps(&created),
+            "default placement must never stack/overlap cards"
+        );
+
+        // Intentionally pile 3 cards on top of each other at (60, 60), then run auto_layout_storyboard
+        for c in &created[..3] {
+            db.update_storyboard_card(UpdateStoryboardCardInput {
+                id: c.id.clone(),
+                title: None,
+                x: Some(60.0),
+                y: Some(60.0),
+                width: None,
+                height: None,
+                z_index: None,
+                data_json: None,
+                annotations_json: None,
+                duration_secs: None,
+                seq_order: None,
+                linked_task_id: None,
+            })
+            .unwrap();
+        }
+
+        let (arranged, edges_added) = db.auto_layout_storyboard(&board.id, true).unwrap();
+        assert_eq!(arranged, 5);
+        assert_eq!(edges_added, 4);
+
+        let after_cards = db.list_storyboard_cards(&board.id).unwrap();
+        assert!(
+            !overlaps(&after_cards),
+            "auto_layout_storyboard must eliminate all card overlaps"
+        );
+        let edges = db.list_storyboard_edges(&board.id).unwrap();
+        assert_eq!(edges.len(), 4);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

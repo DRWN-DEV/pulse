@@ -64,6 +64,9 @@ interface NocaIncomingRequest {
   modal?: string;
   direction?: string;
   amount?: number;
+  x?: number;
+  y?: number;
+  coord_space?: string;
   clear?: boolean;
   submit?: boolean;
   highlight?: boolean;
@@ -610,6 +613,78 @@ async function executeAppAction(
       matched_label: dir,
       obs_id_after: after.obs_id,
       evidence: `Scrolled ${dir} (${amount}px).`,
+    };
+  }
+
+  // 5B. Direct Coordinate Click-Anywhere (`click_xy` / `double_click_xy` / `right_click_xy`)
+  if (action === "click_xy" || action === "double_click_xy" || action === "right_click_xy" || action === "right_click") {
+    const rawX = typeof req.x === "number" ? req.x : NaN;
+    const rawY = typeof req.y === "number" ? req.y : NaN;
+    let targetEl: HTMLElement | null = null;
+    let px = rawX;
+    let py = rawY;
+    if (Number.isFinite(rawX) && Number.isFinite(rawY)) {
+      const vw = window.innerWidth || 1280;
+      const vh = window.innerHeight || 800;
+      const cs = String(req.coord_space ?? "").toLowerCase();
+      if (cs === "normalized" || cs === "1000") {
+        px = Math.round((Math.max(0, Math.min(1000, rawX)) / 1000) * vw);
+        py = Math.round((Math.max(0, Math.min(1000, rawY)) / 1000) * vh);
+      } else if (rawX <= 1 && rawY <= 1 && (rawX > 0 || rawY > 0)) {
+        px = Math.round(rawX * vw);
+        py = Math.round(rawY * vh);
+      } else {
+        px = Math.round(rawX);
+        py = Math.round(rawY);
+      }
+      targetEl = document.elementFromPoint(px, py) as HTMLElement | null;
+    } else {
+      targetEl = resolveTargetElement(req, callbacks).el;
+      if (targetEl) {
+        const rr = targetEl.getBoundingClientRect();
+        px = Math.round(rr.left + rr.width / 2);
+        py = Math.round(rr.top + rr.height / 2);
+      }
+    }
+    if (!targetEl) {
+      return { ok: false, action, error: `No element found at (${px}, ${py}).` };
+    }
+    const lbl = extractElementLabel(targetEl) || `(${px}, ${py})`;
+    const r = rectOf(targetEl);
+    if (showHighlight) {
+      emitBeacon({
+        action: action.includes("right") ? "R-CLICK" : action.includes("double") ? "DBL-CLICK" : "CLICK-XY",
+        label: `${lbl} @ (${px},${py})`,
+        ok: true,
+        rect: r.w > 2 ? r : { x: px - 14, y: py - 14, w: 28, h: 28 },
+      });
+    }
+    const init: MouseEventInit = { bubbles: true, cancelable: true, clientX: px, clientY: py, button: action.includes("right") ? 2 : 0 };
+    if (action.includes("right")) {
+      targetEl.dispatchEvent(new MouseEvent("mousedown", init));
+      targetEl.dispatchEvent(new MouseEvent("mouseup", init));
+      targetEl.dispatchEvent(new MouseEvent("contextmenu", init));
+    } else {
+      targetEl.focus?.();
+      targetEl.dispatchEvent(new PointerEvent("pointerdown", init));
+      targetEl.dispatchEvent(new MouseEvent("mousedown", init));
+      targetEl.dispatchEvent(new PointerEvent("pointerup", init));
+      targetEl.dispatchEvent(new MouseEvent("mouseup", init));
+      targetEl.click();
+      if (action.includes("double")) {
+        targetEl.dispatchEvent(new MouseEvent("dblclick", init));
+      }
+    }
+    await sleep(120);
+    const after = observePulseApp(callbacks);
+    return {
+      ok: true,
+      action,
+      matched_label: lbl,
+      x: px,
+      y: py,
+      obs_id_after: after.obs_id,
+      evidence: `Executed ${action} on "${lbl}" at (${px}, ${py}).`,
     };
   }
 

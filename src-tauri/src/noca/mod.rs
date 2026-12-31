@@ -7,6 +7,8 @@
 //! - Three Native Controllers: Pulse App GUI, WebView2 Browser/Social, and HTTP `/noca/*` bridge
 //! - 0 MB GPU VRAM · <1 MB idle RAM · <12 ms round-trip
 
+pub mod screen;
+
 use crate::db::Database;
 use crate::models::{NocaAuditEntry, NocaConfig, NocaStatus};
 use chrono::Utc;
@@ -74,6 +76,7 @@ impl NocaManager {
             highlight_actions: cfg.highlight_actions,
             allow_browser_control: cfg.allow_browser_control,
             allow_social_control: cfg.allow_social_control,
+            allow_screen_control: cfg.allow_screen_control,
             max_batch_steps: cfg.max_batch_steps.clamp(1, MAX_BATCH_STEPS as u32),
         };
         let raw = serde_json::to_string(&clean).map_err(|e| e.to_string())?;
@@ -185,6 +188,7 @@ impl NocaManager {
         let effective = match norm_target.as_str() {
             "browser" | "web" | "page" => "browser",
             "social" | "social_space" => "social",
+            "screen" | "desktop" | "os" | "monitor" | "windows" => "screen",
             _ => "app",
         };
 
@@ -193,6 +197,19 @@ impl NocaManager {
         }
         if effective == "social" && !cfg.allow_social_control {
             return Err("NOCA Social Space WebView control is disabled in Settings.".to_string());
+        }
+        if effective == "screen" && !cfg.allow_screen_control {
+            return Err("NOCA OS Screen Control is disabled in Settings.".to_string());
+        }
+
+        if effective == "screen" {
+            let res = screen::observe_desktop_screen(query, false)?;
+            if let Some(oid) = res.get("obs_id").and_then(|v| v.as_str()) {
+                if let Ok(mut guard) = self.last_obs_id.lock() {
+                    *guard = Some(oid.to_string());
+                }
+            }
+            return Ok(res);
         }
 
         let app = self
@@ -331,6 +348,8 @@ impl NocaManager {
                     "browser".to_string()
                 } else if action.starts_with("social_") {
                     "social".to_string()
+                } else if action.starts_with("screen_") {
+                    "screen".to_string()
                 } else {
                     "app".to_string()
                 }
@@ -383,9 +402,20 @@ impl NocaManager {
         let obs_before = self.last_obs_id();
 
         // Dispatch observe shortcuts cleanly
-        if matches!(action.as_str(), "observe" | "observe_ui" | "browser_observe" | "social_observe") {
+        if matches!(
+            action.as_str(),
+            "observe" | "observe_ui" | "browser_observe" | "social_observe" | "screen_observe"
+        ) {
             let q = merged.get("query").and_then(|v| v.as_str());
-            let res = self.observe(db, &target_surface, q).await?;
+            let res = if target_surface == "screen" || action == "screen_observe" {
+                let want_img = merged
+                    .get("capture_image")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                screen::observe_desktop_screen(q, want_img)?
+            } else {
+                self.observe(db, &target_surface, q).await?
+            };
             let entry = NocaAuditEntry {
                 id: Uuid::new_v4().to_string(),
                 timestamp: Utc::now().to_rfc3339(),
@@ -406,6 +436,69 @@ impl NocaManager {
             self.record_audit(entry.clone());
             self.emit_audit(&entry).await;
             return Ok(res);
+        }
+
+        // Controller 3: Full-Screen OS Desktop Click-Anything Controller (Pure Win32 SendInput · 0 MB VRAM)!
+        if target_surface == "screen" || action.starts_with("screen_") {
+            let screen_action = action.strip_prefix("screen_").unwrap_or(&action).to_string();
+            let merged_clone = merged.clone();
+            let screen_res = tokio::task::spawn_blocking(move || {
+                screen::execute_screen_action(&screen_action, &merged_clone)
+            })
+            .await
+            .map_err(|e| format!("Screen action worker failed: {e}"))?;
+
+            let elapsed = started.elapsed().as_millis() as u64;
+            return match screen_res {
+                Ok(mut val) => {
+                    let evidence = val
+                        .get("evidence")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("Screen action executed.")
+                        .to_string();
+                    if let Some(obj) = val.as_object_mut() {
+                        obj.insert("duration_ms".to_string(), json!(elapsed));
+                    }
+                    let entry = NocaAuditEntry {
+                        id: Uuid::new_v4().to_string(),
+                        timestamp: Utc::now().to_rfc3339(),
+                        source: source.to_string(),
+                        surface: "screen".to_string(),
+                        action,
+                        target_label: val
+                            .get("matched_label")
+                            .and_then(|v| v.as_str())
+                            .map(str::to_string)
+                            .unwrap_or_else(|| describe_target(&merged)),
+                        obs_id_before: obs_before,
+                        obs_id_after: self.last_obs_id(),
+                        ok: true,
+                        evidence,
+                        duration_ms: elapsed,
+                    };
+                    self.record_audit(entry.clone());
+                    self.emit_audit(&entry).await;
+                    Ok(val)
+                }
+                Err(err) => {
+                    let entry = NocaAuditEntry {
+                        id: Uuid::new_v4().to_string(),
+                        timestamp: Utc::now().to_rfc3339(),
+                        source: source.to_string(),
+                        surface: "screen".to_string(),
+                        action,
+                        target_label: describe_target(&merged),
+                        obs_id_before: obs_before,
+                        obs_id_after: self.last_obs_id(),
+                        ok: false,
+                        evidence: err.clone(),
+                        duration_ms: elapsed,
+                    };
+                    self.record_audit(entry.clone());
+                    self.emit_audit(&entry).await;
+                    Err(err)
+                }
+            };
         }
 
         let app = self
@@ -869,7 +962,7 @@ pub fn enforce_noca_policy(
 ) -> Result<(), String> {
     let is_read_only = matches!(
         action,
-        "observe" | "observe_ui" | "browser_observe" | "social_observe" | "wait"
+        "observe" | "observe_ui" | "browser_observe" | "social_observe" | "screen_observe" | "wait"
     );
 
     if surface == "browser" && !cfg.allow_browser_control {
@@ -877,6 +970,9 @@ pub fn enforce_noca_policy(
     }
     if surface == "social" && !cfg.allow_social_control {
         return Err("Policy blocked: Social Space WebView control is disabled in NOCA settings.".to_string());
+    }
+    if (surface == "screen" || action.starts_with("screen_")) && !cfg.allow_screen_control {
+        return Err("Policy blocked: Full-Screen OS control is disabled in NOCA settings.".to_string());
     }
 
     // Hard credential safety: never target password fields or credit card / secret inputs via selector/label
@@ -1042,7 +1138,13 @@ pub fn build_webview_noca_act_js(
       }}
       if (best) return best;
     }}
-    if (typeof args.x === "number" && typeof args.y === "number") return document.elementFromPoint(args.x, args.y);
+    if (typeof args.x === "number" && typeof args.y === "number") {{
+      const vw = window.innerWidth || 1280, vh = window.innerHeight || 800;
+      const cs = String(args.coord_space || "").toLowerCase();
+      const px = cs === "normalized" || cs === "1000" ? (args.x / 1000) * vw : (args.x <= 1 && args.y <= 1 && (args.x > 0 || args.y > 0) ? args.x * vw : args.x);
+      const py = cs === "normalized" || cs === "1000" ? (args.y / 1000) * vh : (args.x <= 1 && args.y <= 1 && (args.x > 0 || args.y > 0) ? args.y * vh : args.y);
+      return document.elementFromPoint(Math.round(px), Math.round(py));
+    }}
     return null;
   }}
   try {{

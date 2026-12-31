@@ -48,7 +48,13 @@ const CATEGORIES = [
 
 const SOURCE_TYPES = [
   { id: "rss_atom", label: "RSS / Atom / YouTube / Google News", placeholder: "https://news.google.com/rss/search?q=your+niche" },
-  { id: "reddit_json", label: "Reddit Subreddit (JSON)", placeholder: "technology (without r/)" },
+  { id: "huggingface_trending", label: "HuggingFace Daily Papers & Models", placeholder: "papers+models, papers, or models" },
+  { id: "wikipedia_spikes", label: "Wikipedia Global Traffic Spikes", placeholder: "en, es, fr, de, ja..." },
+  { id: "bluesky_trending", label: "Bluesky Live Social Trends", placeholder: "trending or keyword e.g. AI agents" },
+  { id: "mastodon_trending", label: "Mastodon / Fediverse Trending Links", placeholder: "mastodon.social, hachyderm.io..." },
+  { id: "lobsters_json", label: "Lobste.rs Systems & Engineering", placeholder: "hottest or tag e.g. rust, ai" },
+  { id: "arxiv_live", label: "arXiv Live Research Preprints", placeholder: "cs.AI+cs.LG, cs.CV, cs.CL..." },
+  { id: "reddit_json", label: "Reddit Subreddit (Rising + Hot + RSS)", placeholder: "technology (without r/)" },
   { id: "hackernews_api", label: "Hacker News API", placeholder: "front_page or topic e.g. AI agents" },
   { id: "github_trending", label: "GitHub Rising Repos", placeholder: "ai OR rust OR video" },
   { id: "google_trends_rss", label: "Google Trends Daily RSS", placeholder: "US, GB, PH, CA, AU, JP..." },

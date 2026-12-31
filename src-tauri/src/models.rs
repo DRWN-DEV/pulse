@@ -1876,6 +1876,9 @@ pub struct NocaConfig {
     pub allow_browser_control: bool,
     #[serde(default = "default_noca_true")]
     pub allow_social_control: bool,
+    /// Allow Pulse-NOCA to observe visible OS windows/screen and click/type anywhere on screen (`SendInput`)
+    #[serde(default = "default_noca_true")]
+    pub allow_screen_control: bool,
     #[serde(default = "default_noca_batch_steps")]
     pub max_batch_steps: u32,
 }
@@ -1887,6 +1890,7 @@ impl Default for NocaConfig {
             highlight_actions: true,
             allow_browser_control: true,
             allow_social_control: true,
+            allow_screen_control: true,
             max_batch_steps: default_noca_batch_steps(),
         }
     }

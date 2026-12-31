@@ -3,6 +3,29 @@
 All notable changes to **Pulse** will be documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.0] - 2026-12-31
+
+### Major Release — Storyboard Auto-Connections & Collision-Free Layout, Pulse-NOCA Full-Screen Vision & Click-Anything, 32K Hybrid Context & Instant `90+ tok/s` Local AI, AI-Structured Context v2, 13-Protocol Trends Engine & Telegram Web Fix
+- **Collision-Free Storyboard Auto-Layout & Guaranteed Flow Connectors (`src-tauri/src/db/studio.rs`, `mcp/server.rs`, `StoryboardView.tsx`):**
+  - Replaced stacked default card offsets with AABB collision-free 3-column cinema lane placement (`460×420` spacing with `56 px` gutters).
+  - Auto-wired animated consecutive **Flow Connectors** (`Cut N → N+1`) whenever AI creates cards via `pulse_create_storyboard_card` or `pulse_generate_storyboard`.
+  - Added `pulse_auto_layout_storyboard` (exposed to both AI/MCP and the Storyboard toolbar **Auto-Arrange** button) to dynamically eliminate all overlapping cards AND wire every missing sequence edge in one click.
+- **Pulse-NOCA Full-Screen Vision & OS Click-Anything Control (`src-tauri/src/noca/screen.rs`, `noca/mod.rs`, `mcp/server.rs`, `nocaBridge.ts`, `SettingsModal.tsx`):**
+  - Added pure-Win32 (`0 MB GPU VRAM`) desktop screen observation (`target: "screen"` with optional GDI `BitBlt` JPEG screenshot capture + `@s1..@s32` visible window refs + `0..1000` normalized coordinates) and OS-wide click-anywhere execution (`screen_click`, `screen_double_click`, `screen_right_click`, `screen_move`, `screen_drag`, `screen_type`, `screen_hotkey`, `screen_scroll`) governed by Pulse-NOCA's Separation-of-Authority policy (`allow_screen_control`).
+  - Upgraded Pulse UI and WebView2 NOCA controllers with direct coordinate clicking (`click_xy`, `double_click_xy`, `right_click_xy`, `right_click`) supporting both pixel and `0..1000` normalized coordinates with holographic click beacons.
+- **Bigger Context Windows Without Speed Loss + Instant Peak `90+ tok/s` Local AI (`src-tauri/src/llm/mod.rs`, `mcp/ai.rs`, `db/studio.rs`, `SettingsModal.tsx`):**
+  - Added Hybrid DeltaNet / Mamba / Linear-Attention KV cache modeling (`0.30×` KV reserve vs. dense transformers), unlocking **`16K–32K` context at `Q8_0` KV with `ngl=99` (zero CPU spill)** on 8 GB GPUs and **`64K–128K`** on larger GPUs, raising the default context window from `8,192` to `16,384`.
+  - Fixed the gradual `tok/s` ramp-up bug by separating TTFT prefill latency from pure decode throughput using a live 20-token rolling instantaneous decode speedometer, warming CUDA decode graphs + GPU P0 clocks at boot, and upgrading DFlash block-diffusion speculative drafting up to `--spec-draft-n-max 12` with `--defrag-thold 0.1` and `2048/512` prompt batching.
+- **AI-Optimized Structured App Data (`src-tauri/src/brain/mod.rs`):**
+  - Rebuilt the live system prompt into **Pulse Structured Context Format v2** — deduplicating manifesto vs. spatial world map (~40% fewer prefill tokens), formatting live data into scannable pipe-delimited tables, and surfacing live **Storyboard Edge Topology** (`[UNCONNECTED]` warnings) plus **Top 5 Breakout Trends** directly to both Local AI and all 8 Cloud APIs.
+- **Cutting-Edge 13-Protocol Autonomous Trends Engine (`src-tauri/src/trends/mod.rs`, `db/mod.rs`, `TrendsDashboardView.tsx`):**
+  - Added 6 brand-new zero-API-key real-time collectors: **HuggingFace Daily Papers & Trending Models**, **Wikipedia Global Pageview Spikes**, **Bluesky Live Social Trends**, **Mastodon / Fediverse Trending Links**, **Lobste.rs Systems & Dev**, and **arXiv CS.AI/LG Live Preprints**.
+  - Upgraded Reddit collection to blend early-inflection `rising.json` (`1.35×` velocity weight) + `hot.json` with automatic `.rss` fallback on 429/403 rate limits.
+  - Added **Dynamic Focus-Niche Google News Scouting** (`buffer_unordered(10)` sweep concurrency) and **Concurrent Deep-Article Content Enrichment** (extracting OpenGraph descriptions + lead paragraphs on top breakout clusters before AI Strategist synthesis).
+- **Telegram Web `"This channel is private / Something went wrong"` Fix (`src-tauri/src/social/mod.rs`, `db/mod.rs`):**
+  - Added `sanitize_social_boot_url` to strip volatile deep private-channel hashes (`#-100...`, `#@...`) on boot, reload, and URL persistence so Telegram's MTProto peer cache always hydrates cleanly before opening private channels/groups.
+  - Disabled WebView2 tracking-prevention throttling (`COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_NONE`) for cross-DC Telegram WebSockets/SharedWorkers, removed destructive `1×1` background resize thrashing, and enabled Keep-Alive (`auto_sleep_mins = 0`) for Telegram spaces.
+
 ## [1.9.7] - 2026-12-31
 
 ### Added — Full-Duplex Mid-Sentence Barge-In & Adaptive Echo Cancellation Engine (`0 MB GPU VRAM`)

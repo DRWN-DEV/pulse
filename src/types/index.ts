@@ -1637,6 +1637,7 @@ export interface NocaConfig {
   highlight_actions: boolean;
   allow_browser_control: boolean;
   allow_social_control: boolean;
+  allow_screen_control?: boolean;
   max_batch_steps: number;
 }
 

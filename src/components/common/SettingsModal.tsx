@@ -1133,10 +1133,10 @@ export const SettingsModal: React.FC = () => {
                           >
                             <option value={4096}>4,096 (Compact)</option>
                             <option value={8192}>8,192 (Balanced)</option>
-                            <option value={16384}>16,384 (Long Context)</option>
-                            <option value={32768}>32,768 (Extended · 12GB+)</option>
-                            <option value={65536}>65,536 (Workstation · 24GB+)</option>
-                            <option value={131072}>131,072 (Max · 32GB+)</option>
+                            <option value={16384}>16,384 (Long Context · Recommended)</option>
+                            <option value={32768}>32,768 (Extended · Hybrid DeltaNet 8GB+)</option>
+                            <option value={65536}>65,536 (Deep Memory · 12GB+ / Hybrid)</option>
+                            <option value={131072}>131,072 (Max Context · 24GB+)</option>
                           </select>
                         </label>
 
@@ -2172,7 +2172,7 @@ export const SettingsModal: React.FC = () => {
                       </div>
 
                       {/* Controller Toggles */}
-                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                         {[
                           {
                             key: "highlight_actions" as const,
@@ -2189,6 +2189,11 @@ export const SettingsModal: React.FC = () => {
                             title: "Social Spaces Control",
                             desc: "Observe & interact inside active Social WebViews",
                           },
+                          {
+                            key: "allow_screen_control" as const,
+                            title: "Full-Screen OS Click-Anything",
+                            desc: "See visible desktop windows & click/type anywhere on screen (ESC aborts)",
+                          },
                         ].map((item) => (
                           <label
                             key={item.key}
@@ -2204,7 +2209,7 @@ export const SettingsModal: React.FC = () => {
                             </div>
                             <input
                               type="checkbox"
-                              checked={nocaStatus.config[item.key]}
+                              checked={Boolean(nocaStatus.config[item.key] ?? true)}
                               onChange={(e) =>
                                 void patchNocaConfig({ [item.key]: e.target.checked })
                               }
