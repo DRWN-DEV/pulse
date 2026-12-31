@@ -3,6 +3,15 @@
 All notable changes to **Pulse** will be documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.1] - 2026-12-31
+
+### Fixed — Ornith-1.5 & Local GPU Model Launch Reliability
+- **Removed Unsupported `--defrag-thold` CLI Flag (`src-tauri/src/llm/mod.rs`):**
+  - Removed `--defrag-thold 0.1` from `llama-server.exe` turbo launch arguments (`llama_server_turbo_args()`), which caused modern upstream `llama.cpp` CUDA 13.5+ binaries to exit immediately with `error: invalid argument: --defrag-thold`.
+- **Fixed Startup Race Condition in `LocalLlmManager::status()` (`src-tauri/src/llm/mod.rs`):**
+  - Stopped `status()` polling from reaping `rt.server` while `rt.state == "starting"`, which previously raced with `start_model_internal` and falsely aborted automatic turbo step-down (`2 → 1 → 0`) with `"Model start was cancelled"`.
+  - Hardened step-down to drop the exited child handle cleanly before reopening `llama-server.log`, fall back reliably on any immediate (`<=6s`) turbo startup crash, and added a regression unit test guarding against removed `llama.cpp` CLI flags.
+
 ## [2.0.0] - 2026-12-31
 
 ### Major Release — Storyboard Auto-Connections & Collision-Free Layout, Pulse-NOCA Full-Screen Vision & Click-Anything, 32K Hybrid Context & Instant `90+ tok/s` Local AI, AI-Structured Context v2, 13-Protocol Trends Engine & Telegram Web Fix

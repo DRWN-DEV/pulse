@@ -654,12 +654,17 @@ impl LocalLlmManager {
                 Ok(g) => g,
                 Err(p) => p.into_inner(),
             };
-            // Reap exited server process cleanly if it died
-            if let Some(srv) = rt.server.as_mut() {
-                if let Ok(Some(exit)) = srv.child.try_wait() {
-                    rt.state = "error".to_string();
-                    rt.last_error = Some(format!("llama-server exited unexpectedly ({exit})"));
-                    rt.server = None;
+            // Reap exited server process cleanly if it died AFTER startup completed.
+            // CRITICAL: Never reap while `rt.state == "starting"` — `start_model_internal`
+            // owns `srv.child` during boot & automatic turbo step-down (2 -> 1 -> 0); reaping
+            // here races with startup and falsely turns a recoverable step-down into "cancelled"!
+            if rt.state != "starting" {
+                if let Some(srv) = rt.server.as_mut() {
+                    if let Ok(Some(exit)) = srv.child.try_wait() {
+                        rt.state = "error".to_string();
+                        rt.last_error = Some(format!("llama-server exited unexpectedly ({exit})"));
+                        rt.server = None;
+                    }
                 }
             }
             let dls: Vec<LocalLlmDownloadProgress> = rt.download_progress.values().cloned().collect();
@@ -1569,24 +1574,9 @@ impl LocalLlmManager {
                 .stderr(Stdio::from(log_err));
 
             if turbo_level >= 1 {
-                // High-speed 2026 llama-server flags (verified against b13729+ without removed `--no-mmap`):
-                // - High Windows GPU/thread scheduling priority (--prio 2 / --prio-batch 2)
-                // - Native KV-shift prefix reuse & unified KV layout (--cache-reuse 256, --slot-prompt-similarity 0.4, --kv-unified)
-                // - Instant zero-warmup boot (--no-warmup)
-                cmd.args([
-                    "--prio",
-                    "2",
-                    "--prio-batch",
-                    "2",
-                    "--cache-reuse",
-                    "256",
-                    "--slot-prompt-similarity",
-                    "0.4",
-                    "--defrag-thold",
-                    "0.1",
-                    "--kv-unified",
-                    "--no-warmup",
-                ]);
+                // High-speed 2026 llama-server flags verified against BOTH upstream CUDA 13.5+ AND PrismML
+                // (never pass removed flags like `--defrag-thold` or `--no-mmap`!):
+                cmd.args(llama_server_turbo_args());
 
                 if turbo_level >= 2 {
                     if let Some((ref dflash_path, _)) = matched_dflash {
@@ -1650,6 +1640,7 @@ impl LocalLlmManager {
 
         let mut turbo_level: u8 = if matched_dflash.is_some() { 2 } else { 1 };
         let child = spawn_server_process(turbo_level)?;
+        let mut attempt_started_at = Instant::now();
         let initial_accel = if turbo_level == 2 {
             Some(format!("DFlash · {dflash_draft_max}x Draft"))
         } else {
@@ -1699,29 +1690,51 @@ impl LocalLlmManager {
                 }
             };
             if let Some((exit_str, tail)) = early_exit {
-                let lower_tail = tail.to_ascii_lowercase();
-                let should_step_down = turbo_level > 0
-                    && (lower_tail.contains("invalid argument")
-                        || lower_tail.contains("unknown")
-                        || lower_tail.contains("unrecognized")
-                        || (turbo_level == 2
-                            && (lower_tail.contains("draft")
-                                || lower_tail.contains("dflash")
-                                || lower_tail.contains("out of memory"))));
-                if should_step_down {
+                let elapsed_secs = attempt_started_at.elapsed().as_secs_f32();
+                if should_step_down_turbo_launch(turbo_level, &tail, elapsed_secs) {
                     turbo_level = turbo_level.saturating_sub(1);
-                    let fallback_child = spawn_server_process(turbo_level)?;
-                    if let Ok(mut rt) = self.runtime.lock() {
-                        if let Some(srv) = rt.server.as_mut() {
-                            srv.child = fallback_child;
-                            srv.spec_accelerator = match turbo_level {
-                                1 => Some("N-Gram Turbo".to_string()),
-                                _ => None,
-                            };
+                    // Drop the dead child handle cleanly before reopening `llama-server.log` on Windows
+                    let saved_meta = if let Ok(mut rt) = self.runtime.lock() {
+                        rt.server.take()
+                    } else {
+                        None
+                    };
+                    drop(saved_meta);
+                    match spawn_server_process(turbo_level) {
+                        Ok(fallback_child) => {
+                            attempt_started_at = Instant::now();
+                            if let Ok(mut rt) = self.runtime.lock() {
+                                rt.server = Some(RunningServer {
+                                    child: fallback_child,
+                                    model_id: model.id.clone(),
+                                    model_name: model.name.clone(),
+                                    backend: backend.clone(),
+                                    port,
+                                    ctx_size,
+                                    gpu_layers_used,
+                                    vision_projector: matched_mmproj.as_ref().and_then(|p| {
+                                        p.file_name().map(|n| n.to_string_lossy().to_string())
+                                    }),
+                                    spec_accelerator: match turbo_level {
+                                        1 => Some("N-Gram Turbo".to_string()),
+                                        _ => None,
+                                    },
+                                    started_at: Instant::now(),
+                                });
+                            }
+                            tokio::time::sleep(Duration::from_millis(300)).await;
+                            continue;
+                        }
+                        Err(spawn_err) => {
+                            if let Ok(mut rt) = self.runtime.lock() {
+                                rt.server = None;
+                                rt.state = "error".to_string();
+                                rt.last_error = Some(spawn_err.clone());
+                            }
+                            let _ = app.emit("pulse://llm-status-changed", ());
+                            return Err(spawn_err);
                         }
                     }
-                    tokio::time::sleep(Duration::from_millis(300)).await;
-                    continue;
                 }
                 if let Ok(mut rt) = self.runtime.lock() {
                     rt.server = None;
@@ -2711,6 +2724,36 @@ fn extract_flat_zip(zip_path: &Path, dest_dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
+fn llama_server_turbo_args() -> &'static [&'static str] {
+    &[
+        "--prio",
+        "2",
+        "--prio-batch",
+        "2",
+        "--cache-reuse",
+        "256",
+        "--slot-prompt-similarity",
+        "0.4",
+        "--kv-unified",
+        "--no-warmup",
+    ]
+}
+
+fn should_step_down_turbo_launch(turbo_level: u8, log_tail: &str, elapsed_secs: f32) -> bool {
+    if turbo_level == 0 {
+        return false;
+    }
+    let lower_tail = log_tail.to_ascii_lowercase();
+    elapsed_secs <= 6.0
+        || lower_tail.contains("invalid argument")
+        || lower_tail.contains("unknown")
+        || lower_tail.contains("unrecognized")
+        || (turbo_level == 2
+            && (lower_tail.contains("draft")
+                || lower_tail.contains("dflash")
+                || lower_tail.contains("out of memory")))
+}
+
 fn read_log_tail(path: &Path, max_chars: usize) -> String {
     let content = std::fs::read_to_string(path).unwrap_or_default();
     if content.len() <= max_chars {
@@ -3231,5 +3274,24 @@ mod tests {
         assert!(!plan.is_partial_offload);
         assert_eq!(plan.ctx_size, 32768);
         assert_eq!(plan.kv_quant, "q8_0");
+    }
+
+    #[test]
+    fn turbo_cli_args_exclude_removed_llama_cpp_flags_and_step_down_recovers() {
+        let args = llama_server_turbo_args();
+        for forbidden in ["--defrag-thold", "--no-mmap", "--draft-max", "--draft-n", "--draft"] {
+            assert!(
+                !args.contains(&forbidden),
+                "llama_server_turbo_args must never pass removed flag {forbidden}"
+            );
+        }
+        assert!(args.contains(&"--kv-unified"));
+        assert!(args.contains(&"--no-warmup"));
+
+        // Immediate startup crashes or flag rejections must step down 2 -> 1 -> 0, never loop at 0
+        assert!(should_step_down_turbo_launch(2, "error: invalid argument: --foo", 0.2));
+        assert!(should_step_down_turbo_launch(1, "", 0.4));
+        assert!(should_step_down_turbo_launch(2, "CUDA out of memory while loading draft", 12.0));
+        assert!(!should_step_down_turbo_launch(0, "error: invalid argument", 0.1));
     }
 }
