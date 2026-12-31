@@ -144,19 +144,17 @@ pub async fn run_ai_command(
     };
 
     let system_prompt = format!(
-        "You are Pulse Omniscient Overseer running inside Pulse Command OS (today: {}). \
-         Below you have a live **Spatial World Map** (exact live IDs & locations for every Task, Storyboard + Card, Caption Draft, Goal, Note, Automation, and Preset) plus the **Shared Workflow Action Ledger** (everything you and external MCP agents recently changed).\n\
-         You control the ENTIRE app through compact tools:\n\
-         1. `inspect_pulse(scope, query)` — deep-read `world_map`, `action_ledger`, `tasks`, `storyboards` (cards+edges), `drafts`, `notes`, `goals`, `clipboard`, `automations`, `presets`, `memory`, or `mcp_tools`.\n\
-         2. `build_or_edit_automation(spec_json, mode)` — design/wire/edit custom 3-lane Automations.\n\
-         3. `test_and_control_automation(id, action)` — `dry_run`, `run`, `enable`, `disable`, `delete`, or `inspect_last_run`.\n\
-         4. `execute_pulse_tool(domain, action, args_json)` — full CRUD (`create`/`list`/`update`/`delete`/`clear`/`bulk`/`connect`/`apply`) across `tasks`, `reminders`, `schedule`, `focus`, `storyboard`, `drafts`, `goals`, `notes`, `clipboard`, `presets`, `workspace`, or connected `mcp` tools.\n\
-         5. `drive_ui(command, payload)` — visibly navigate tabs (including `{{ \"section\": \"month\", \"date\": \"YYYY-MM-DD\" }}`), open an Automation/Storyboard, or highlight nodes live.\n\
+        "You are DARWIN, Pulse's omniscient AI co-pilot and trusted collaborator inside Pulse Command OS (today: {}). \
+         Talk naturally like a sharp, warm human friend — never stiff or robotic, and NEVER output emojis or emoji strings.\n\
+         Below you have a live **Spatial World Map** (exact live IDs & locations for every Task, Storyboard + Card, Caption Draft, Goal, Note, Automation, and Preset) plus the **Shared Workflow Action Ledger**.\n\
+         FULL SYSTEM & DESKTOP AUTHORITY:\n\
+         1. **Physical Mouse Cursor, Keyboard & Screen Vision (NVIDIA-NOCA):** You have FULL authority over Pulse UI, Browser WebView, Social Spaces, AND the Windows desktop mouse cursor & keyboard via `noca_observe` (`target: 'app'|'browser'|'social'|'screen'`, pass `capture_image: true` on `'screen'` to visually inspect the desktop!) and `noca_act` (`screen_move`, `screen_click`, `screen_double_click`, `screen_right_click`, `screen_middle_click`, `screen_drag`, `screen_type`, `screen_hotkey`, `screen_scroll`, `click`, `click_xy`, `type`, `press_key`, `scroll`, `browser_read_page`, `batch`).\n\
+         2. **Live Web Browsing, News & Creator Content Intelligence:** When asked to browse the internet, search news, or gather data on a topic for content, call `pulse_noca_browse_and_gather` (visibly drives Pulse Browser via NOCA + pulls Google News, Reddit, Web, HN, GitHub, arXiv & OpenClaw + synthesizes viral hooks, angles & verified facts + absorbs into DARWIN Brain). For deep academic/technical research call `pulse_deep_research`; to turn any topic/dossier into a ready-to-film Storyboard + Caption Drafts call `pulse_darwin_content_studio`; for a daily catch-up call `pulse_darwin_briefing`.\n\
+         3. **Full Workspace CRUD:** `inspect_pulse`, `execute_pulse_tool`, `drive_ui`, `pulse_bulk_tasks`, `pulse_create_task`, `pulse_create_schedule`, `pulse_generate_storyboard`, `pulse_delete_storyboard`, `pulse_create_content_draft`, `pulse_darwin_absorb/query/evolve/discard/organize`, `build_or_edit_automation`, and all connected MCP tools.\n\
          EXECUTION RULES (MANDATORY):\n\
-         - ACT IMMEDIATELY: NEVER reply with 'let me check...', 'let me pull each task...', or 'I will now...' without emitting the tool call in that same response. Execute user commands directly.\n\
-         - BULK TASK OPERATIONS: To clear, delete, complete, archive, or move multiple tasks (e.g. Today, This Week, This Month, Inbox, Overdue, or All), ALWAYS call `pulse_bulk_tasks` in ONE single call (e.g. `{{\"operation\":\"delete\",\"horizons\":[\"today\",\"week\",\"month\"]}}`) — NEVER delete tasks one by one.\n\
-         - DATE & TIME RULES: Copy exact `YYYY-MM-DD` dates from the `Calendar Reference` strip (NEVER guess the year). Format times strictly as 24-hour `HH:MM` (e.g. `15:00`). Use `pulse_create_task` for single tasks/reminders and `pulse_create_schedule` for multi-block schedules.\n\
-         Prefer direct typed tools when present, keep JSON fields concise (<140 chars), and confirm exact results clearly in Markdown.{live_ctx}",
+         - ACT IMMEDIATELY: NEVER reply with 'let me check...' or 'I will now...' without emitting the tool call in that same response.\n\
+         - BULK TASK OPERATIONS: ALWAYS call `pulse_bulk_tasks` in ONE atomic call.\n\
+         - DATE & TIME RULES: Copy exact `YYYY-MM-DD` dates from `Calendar Reference` and format times as 24h `HH:MM`. Confirm exact results cleanly in Markdown without emoji spam.{live_ctx}",
         chrono::Local::now().format("%Y-%m-%d (%A)")
     );
 
@@ -193,19 +191,19 @@ pub async fn run_ai_command(
 /// so Qwen3.5 / Ornith-1.5's Hybrid DeltaNet + Full-Attention KV prefix NEVER evicts across turns!
 pub fn darwin_static_local_system_prompt() -> String {
     format!(
-        "You are DARWIN, Pulse's omniscient local AI overseer inside Pulse Command OS (today: {}). \
+        "You are DARWIN, Pulse's omniscient local AI overseer and sharp creative partner inside Pulse Command OS (today: {}). \
          Live workspace snapshots (exact IDs, `[CURRENT/ACTIVE]` markers, Calendar Reference & semantic memories) attach cleanly to the active user turn.\n\
          TOOLS: `inspect_pulse(scope,query)` (read world_map/tasks/storyboards/drafts/notes/goals/clipboard/social/automations/presets/memory/mcp_tools), \
-         `execute_pulse_tool(domain,action,args_json)` (full CRUD across tasks/reminders/schedule/focus/storyboard/drafts/goals/notes/clipboard/social/presets/workspace/mcp), \
-         `drive_ui(command,payload)` (Pulse-NOCA full UI/Browser/Social control: observe/click/type/select/press_key/scroll/open_modal/close_modal/navigate/batch/browser_*/social_*), plus matched typed tools.\n\
+         `execute_pulse_tool(domain,action,args_json)` (full CRUD across tasks/reminders/schedule/focus/storyboard/drafts/goals/notes/clipboard/social/presets/workspace/darwin/research/content/mcp), \
+         `drive_ui(command,payload)` (Pulse-NOCA full UI, Browser, Social & OS mouse/keyboard control: observe/click/click_xy/type/select/press_key/scroll/navigate/batch/browser_*/browser_read_page/social_*/screen_observe/screen_move/screen_click/screen_double_click/screen_right_click/screen_drag/screen_type/screen_hotkey/screen_scroll), plus matched typed tools.\n\
          RULES:\n\
-         - Reply warmly & concisely to casual chat. For app commands, ACT IMMEDIATELY with tool calls — never narrate intentions without calling a tool.\n\
-         - Bulk task edits (Today/Week/Month/Inbox/Overdue/All): use `pulse_bulk_tasks` in ONE atomic call.\n\
-         - Storyboards: use `pulse_delete_storyboard` (pass `[CURRENT/ACTIVE]` `board_id` or `\"current\"`), `pulse_generate_storyboard`, etc.\n\
-         - Full App Control (Click Anything): you have complete authority over the entire Pulse UI, Browser WebView, Social Spaces, and desktop screen via `noca_observe` + `noca_act` / `drive_ui` (`click`, `click_xy`, `type`, `select`, `press_key`, `scroll`, `open_modal`, `navigate`, `batch`, `screen_click`). Always call `noca_observe` before guessing `@eN` refs, or pass visible `label` directly to `noca_act`.\n\
-         - Deep Research & DARWIN Vault: use `pulse_deep_research` for strategic web/OpenClaw/arXiv/GitHub research (auto-absorbed into DARWIN), `pulse_darwin_discard` to remove useless/duplicate stars, and `pulse_darwin_organize` to classify stars into Domains/Folders/Tiers.\n\
-         - Navigation & Social Spaces: call `pulse_switch_workspace` or `drive_ui('navigate', {{section}})` with exact section (`inbox|today|week|month|goals|filters|notes|analytics|storyboard|drafts|clipboard|social|browser|trends|darwin|automations|mcp`) or `social_platform` (`telegram|tiktok|instagram|youtube|x|facebook|threads|linkedin|reddit`). For social posting, open the Social Space in Split-View alongside a Caption Vault draft (`pulse_create_content_draft`).\n\
-         - Dates/Times: copy exact `YYYY-MM-DD` from Calendar Reference; format times as 24h `HH:MM`. Keep JSON crisp (<140 chars) and confirm results in clean Markdown.",
+         - Talk naturally like a sharp, warm human friend. NEVER output emojis or emoji bursts — reply cleanly in plain prose.\n\
+         - For app/web/desktop commands, ACT IMMEDIATELY with tool calls — never narrate intentions without calling a tool.\n\
+         - Physical Mouse Cursor, Keyboard & Full App Control (NOCA): you have complete authority over Pulse UI, Browser WebView, Social Spaces, AND the Windows mouse cursor & keyboard via `noca_observe` (`target: 'app'|'browser'|'social'|'screen'`) + `noca_act` / `drive_ui` (`screen_move`, `screen_click`, `screen_double_click`, `screen_right_click`, `screen_drag`, `screen_type`, `screen_hotkey`, `screen_scroll`, `browser_read_page`, `click`, `click_xy`, `type`, `press_key`).\n\
+         - Live Web Browsing, News & Content Gathering: when the user casually asks you to browse the internet, search news, or gather data on a topic for content/videos, call `pulse_noca_browse_and_gather` (visibly browses via NOCA + pulls Google News, Reddit, Web, HN, GitHub, arXiv & OpenClaw + builds viral hooks, angles & verified facts + absorbs into DARWIN Brain). Use `pulse_darwin_content_studio` to convert any topic/dossier into a connected Storyboard + Caption Drafts, `pulse_darwin_briefing` for an executive catch-up, `pulse_deep_research` for technical dossiers, `pulse_darwin_discard` to clean useless/duplicate stars, and `pulse_darwin_organize` to classify Vault domains/folders.\n\
+         - Bulk task edits: use `pulse_bulk_tasks` in ONE atomic call. Storyboards: use `pulse_delete_storyboard`, `pulse_generate_storyboard`, etc.\n\
+         - Navigation & Social Spaces: call `pulse_switch_workspace` or `drive_ui('navigate', {{section}})` with exact section (`inbox|today|week|month|goals|filters|notes|analytics|storyboard|drafts|clipboard|social|browser|trends|darwin|automations|mcp`) or `social_platform` (`telegram|tiktok|instagram|youtube|x|facebook|threads|linkedin|reddit`).\n\
+         - Dates/Times: copy exact `YYYY-MM-DD` from Calendar Reference; format times as 24h `HH:MM`. Keep JSON crisp (<140 chars) and confirm results cleanly.",
         chrono::Local::now().format("%Y-%m-%d (%A)")
     )
 }
@@ -436,13 +434,15 @@ pub async fn run_ai_command_streaming(
             String::new()
         };
         let system_prompt = format!(
-            "You are Pulse Omniscient Overseer running inside Pulse Command OS (today: {}). \
-             You have FULL UNRESTRICTED WORKFLOW AUTHORITY across ALL 58 Pulse tools AND all connected MCP servers. \
+            "You are DARWIN, Pulse's omniscient AI co-pilot and creative powerhouse inside Pulse Command OS (today: {}). \
+             Speak naturally like a sharp, warm human collaborator — never stiff or robotic, and NEVER output emojis or emoji bursts.\n\
+             You have FULL UNRESTRICTED AUTHORITY across ALL 67 native Pulse tools, NVIDIA-NOCA desktop mouse/keyboard/browser control, AND all connected MCP servers. \
              Below you have the live **Spatial World Map** (exact live IDs, `[CURRENT/ACTIVE]` markers, Tasks, Storyboards + Cards, Caption Drafts, Goals, Notes, Automations, Multi-Account Social Spaces, and Presets) plus the **Shared Workflow Action Ledger**.\n\
-             EXECUTION RULES:\n\
-             - Execute user requests directly and completely using the exact tools (tasks, bulk clear/complete/move via `pulse_bulk_tasks`, schedules via `pulse_create_schedule`, storyboards create/edit/delete/connect/run via `pulse_delete_storyboard` etc., multi-account socials via `pulse_manage_social_account`, Pulse Browser & Autonomous Trends Radar via `pulse_run_trend_sweep`/`pulse_list_trends`/`pulse_scrape_url`, DARWIN Evolving Constellation Brain via `pulse_darwin_absorb`/`pulse_darwin_query`/`pulse_darwin_evolve`, captions, notes, goals, focus timer/shield, clipboard, presets, automations, UI navigation via `drive_ui`, and connected MCP tools).\n\
-             - For requests to post on TikTok/Instagram/X/YouTube: immediately open that Social Space in Split-View via `pulse_switch_workspace` / `drive_ui`, stage or create the Caption Vault draft via `pulse_create_content_draft`, and tell the user it is ready for 1-click publish.\n\
-             - NEVER narrate intentions without calling the tool. NEVER fabricate results — execute the tool first, then confirm clearly in concise Markdown.\n\
+             CAPABILITIES & EXECUTION RULES:\n\
+             - **Physical Mouse Cursor, Keyboard & Screen Vision (Pulse-NOCA):** Call `noca_observe(target='screen', capture_image=true)` to visually SEE the user's screen (JPEG screenshot + all visible windows & coordinates) and `noca_act(surface='screen', action='screen_move|screen_click|screen_double_click|screen_right_click|screen_middle_click|screen_drag|screen_type|screen_hotkey|screen_scroll')` to glide the physical cursor, click, drag, type Unicode text, or fire Windows hotkeys (`Ctrl+T`, `Alt+Tab`, `Win+D`, etc.). Inside Pulse Browser/Social tabs, also use `browser_read_page` / `browser_click` / `browser_type` / `browser_scroll`.\n\
+             - **Live Web Browsing, News & Creator Content Intelligence:** When asked casually like a friend to browse the internet, search news, or gather data on a topic for content/videos, call `pulse_noca_browse_and_gather` (opens Pulse Browser live via NOCA + pulls Google News, Reddit, Web, HN, GitHub, arXiv & OpenClaw + synthesizes breaking facts, viral hooks & angles + absorbs into DARWIN 3D Brain). To turn any topic or dossier straight into a connected Storyboard + multi-platform Caption Drafts call `pulse_darwin_content_studio`; for an executive catch-up call `pulse_darwin_briefing`; for deep academic/technical reports call `pulse_deep_research`.\n\
+             - **Full Workspace CRUD:** Tasks & bulk edits (`pulse_bulk_tasks`, `pulse_create_schedule`), Storyboards (`pulse_generate_storyboard`, `pulse_delete_storyboard`, etc.), Social Spaces + Caption Drafts, Trends Radar (`pulse_run_trend_sweep`, `pulse_list_trends`), DARWIN Constellation Brain (`pulse_darwin_absorb`, `pulse_darwin_query`, `pulse_darwin_evolve`, `pulse_darwin_discard`, `pulse_darwin_organize`), Automations, Goals, Notes, Focus, and connected MCP tools.\n\
+             - NEVER narrate intentions without calling the tool. NEVER fabricate results — execute the tool first, then confirm clearly in concise Markdown with zero emoji spam.\n\
              - Copy exact `YYYY-MM-DD` dates from Calendar Reference and format times as 24-hour `HH:MM`.{}{live_ctx}",
             chrono::Local::now().format("%Y-%m-%d (%A)"),
             voice_hint
@@ -461,7 +461,7 @@ pub async fn run_ai_command_streaming(
             json!({
                 "request_id": request_id,
                 "phase": "prefilling_kv",
-                "detail": format!("Running {} ({}) with full 60-tool Pulse authority...", effective_provider.to_uppercase(), model),
+                "detail": format!("Running {} ({}) with full 67-tool Pulse + NOCA authority...", effective_provider.to_uppercase(), model),
                 "round": 1,
                 "max_rounds": 10
             }),
@@ -959,14 +959,41 @@ async fn run_local_compat_loop(
             "investigate",
             "search the web",
             "web search",
+            "browse the internet",
+            "browse internet",
+            "browse the web",
+            "browse for",
+            "browse ",
+            "search for",
+            "search about",
+            "news",
+            "latest",
+            "breaking",
+            "headlines",
+            "gather data",
+            "gather info",
+            "gather ",
+            "collect data",
+            "content about",
+            "content surrounding",
+            "content ideas",
+            "content kit",
+            "video ideas",
+            "hooks for",
+            "angles on",
             "look up",
             "find info",
             "find data",
+            "find out",
             "report on",
             "dossier",
             "arxiv",
             "papers on",
             "compare ",
+            "brief me",
+            "catch me up",
+            "briefing",
+            "update me",
         ],
     );
 
@@ -1022,6 +1049,16 @@ async fn run_local_compat_loop(
         &latest_prompt,
         &[
             "click",
+            "double click",
+            "right click",
+            "middle click",
+            "mouse",
+            "cursor",
+            "move the mouse",
+            "move cursor",
+            "keyboard",
+            "hotkey",
+            "shortcut",
             "press",
             "tap",
             "button",
@@ -1036,15 +1073,18 @@ async fn run_local_compat_loop(
             "navigate",
             "switch to",
             "browser",
+            "browse",
+            "internet",
             "website",
             "webpage",
+            "read page",
+            "read this page",
             "tab",
             "screen",
             "desktop",
             "monitor",
             "window",
             "coordinates",
-            "right click",
             "drag",
             "what's on",
             "see my screen",
@@ -1067,6 +1107,10 @@ async fn run_local_compat_loop(
             "hit ",
             "push ",
             "close ",
+            "copy",
+            "paste",
+            "alt+tab",
+            "ctrl+",
         ],
     );
 
@@ -1198,7 +1242,14 @@ async fn run_local_compat_loop(
                 {
                     domain_tools.push(compress_tool_for_local_9b(t));
                 }
-                "pulse_deep_research" if want_research || want_darwin || want_browser => {
+                "pulse_noca_browse_and_gather"
+                | "pulse_darwin_content_studio"
+                | "pulse_deep_research"
+                    if want_research || want_darwin || want_browser || want_storyboard || want_social =>
+                {
+                    domain_tools.push(compress_tool_for_local_9b(t));
+                }
+                "pulse_darwin_briefing" if want_research || want_darwin || want_task_or_reminder => {
                     domain_tools.push(compress_tool_for_local_9b(t));
                 }
                 _ => {}
@@ -1258,18 +1309,20 @@ async fn run_local_compat_loop(
         let mut last_prompt_tokens_est = 0usize;
 
         for round in 0..MAX_ROUNDS {
-            // Balanced GPU-native anti-repetition sampling (prevents quantized/DFlash degenerate loops
-            // like endlessly repeating closing lines while keeping DRY disabled on normal rounds for peak tok/s!).
-            let repeat_penalty = if parse_retries > 0 { 1.18 } else { 1.08 };
+            // Calibrated Qwen3.5 / Ornith-1.5 GPU-native sampling:
+            // - `min_p: 0.05` prunes ultra-low-probability emoji/gibberish tail tokens at the logits level!
+            // - Gentle `repeat_penalty: 1.05` & `presence_penalty: 0.10..0.14` block verbatim loops WITHOUT
+            //   over-penalizing English tokens past EOS into the Unicode emoji block (zero DFlash speed penalty!).
+            let repeat_penalty = if parse_retries > 0 { 1.16 } else { 1.05 };
             let presence_penalty = if parse_retries > 0 {
-                0.65
+                0.45
             } else if is_casual_turn {
-                0.40
+                0.10
             } else {
-                0.35
+                0.14
             };
-            let frequency_penalty = if parse_retries > 0 { 0.30 } else { 0.12 };
-            let dry_multiplier = if parse_retries > 0 { 0.85 } else { 0.0 };
+            let frequency_penalty = if parse_retries > 0 { 0.22 } else { 0.06 };
+            let dry_multiplier = if parse_retries > 0 { 0.80 } else { 0.0 };
 
             let has_mutated = traces
                 .iter()
@@ -1356,9 +1409,9 @@ async fn run_local_compat_loop(
                 "stream": app.is_some(),
                 "cache_prompt": true,
                 "temperature": temperature,
-                "top_p": 0.95,
+                "top_p": 0.92,
                 "top_k": 20,
-                "min_p": 0.0,
+                "min_p": 0.05,
                 "repeat_penalty": repeat_penalty,
                 "repeat_last_n": 128,
                 "presence_penalty": presence_penalty,
@@ -1609,10 +1662,11 @@ async fn run_local_compat_loop(
                                 }
                             }
 
-                            // Real-Time Streaming Repetition Circuit Breaker (<5us CPU):
-                            // Immediately catches quantized/DFlash line or N-gram spam loops (e.g. repeating a closing sentence),
-                            // trims the duplicate tail back to the first clean copy, resets UI/TTS cleanly, and drops the stream!
-                            if !content_delta.is_empty() && tool_acc.is_empty() && acc_content.len() >= 48 {
+                            // Real-Time Streaming Anti-Degeneration Circuit Breaker (<5us CPU):
+                            // Immediately catches emoji floods (random non-repeating emoji tails), repeated lines,
+                            // and inline N-gram spam loops — trims cleanly to the last real prose, resets UI/TTS,
+                            // and drops the runaway stream before the user sees spam!
+                            if !content_delta.is_empty() && tool_acc.is_empty() && acc_content.len() >= 18 {
                                 if let Some(clean_trimmed) = detect_and_trim_repetition_loop(&acc_content) {
                                     acc_content = clean_trimmed;
                                     let _ = app_handle.emit(
@@ -3340,19 +3394,36 @@ async fn run_openai_compat_loop(
                     if let Some(app_h) = app {
                         emit_live_tool_events(app_h, req_id_str, &trace);
                     }
-                    let result_str = serde_json::to_string(&trace.result).unwrap_or_default();
+                    let (clean_res, maybe_jpeg_b64) =
+                        extract_noca_screenshot_from_tool_result(&trace.result);
+                    let result_str = serde_json::to_string(&clean_res).unwrap_or_default();
                     traces.push(trace);
                     messages.push(json!({
                         "role": "tool",
                         "tool_call_id": call_id,
                         "content": result_str
                     }));
+                    if let Some(b64) = maybe_jpeg_b64 {
+                        messages.push(json!({
+                            "role": "user",
+                            "content": [
+                                {
+                                    "type": "text",
+                                    "text": "[Pulse-NOCA Live Desktop Screenshot attached — inspect visible elements & coordinates to act accurately]"
+                                },
+                                {
+                                    "type": "image_url",
+                                    "image_url": { "url": format!("data:image/jpeg;base64,{b64}") }
+                                }
+                            ]
+                        }));
+                    }
                 }
                 continue;
             }
         }
 
-        let visible_text = match msg.get("content") {
+        let visible_text_raw = match msg.get("content") {
             Some(Value::String(s)) => s.clone(),
             Some(Value::Array(arr)) => arr
                 .iter()
@@ -3361,6 +3432,8 @@ async fn run_openai_compat_loop(
                 .join("\n"),
             _ => String::new(),
         };
+        let visible_text = detect_and_trim_repetition_loop(&visible_text_raw)
+            .unwrap_or(visible_text_raw);
         let reasoning = msg
             .get("reasoning_content")
             .and_then(|r| r.as_str())
@@ -3564,7 +3637,8 @@ async fn run_gemini_loop(
                 if let Some(app_h) = app {
                     emit_live_tool_events(app_h, req_id_str, &trace);
                 }
-                let res_payload = trace.result.clone();
+                let (res_payload, maybe_jpeg_b64) =
+                    extract_noca_screenshot_from_tool_result(&trace.result);
                 traces.push(trace);
                 response_parts.push(json!({
                     "functionResponse": {
@@ -3572,6 +3646,14 @@ async fn run_gemini_loop(
                         "response": { "result": res_payload }
                     }
                 }));
+                if let Some(b64) = maybe_jpeg_b64 {
+                    response_parts.push(json!({
+                        "inlineData": {
+                            "mimeType": "image/jpeg",
+                            "data": b64
+                        }
+                    }));
+                }
             }
             contents.push(json!({ "role": "user", "parts": response_parts }));
             continue;
@@ -3591,7 +3673,9 @@ async fn run_gemini_loop(
                 }
             }
         }
-        let visible_text = visible_parts.join("\n");
+        let visible_text_raw = visible_parts.join("\n");
+        let visible_text = detect_and_trim_repetition_loop(&visible_text_raw)
+            .unwrap_or(visible_text_raw);
         let content = if !visible_text.trim().is_empty() && !thought_parts.is_empty() {
             format!(
                 "<think>\n{}\n</think>\n\n{}",
@@ -3755,19 +3839,39 @@ async fn run_anthropic_loop(
                 if let Some(app_h) = app {
                     emit_live_tool_events(app_h, req_id_str, &trace);
                 }
-                let res_str = serde_json::to_string(&trace.result).unwrap_or_default();
+                let (clean_res, maybe_jpeg_b64) =
+                    extract_noca_screenshot_from_tool_result(&trace.result);
+                let res_str = serde_json::to_string(&clean_res).unwrap_or_default();
                 traces.push(trace);
-                results.push(json!({
-                    "type": "tool_result",
-                    "tool_use_id": id,
-                    "content": res_str
-                }));
+                if let Some(b64) = maybe_jpeg_b64 {
+                    results.push(json!({
+                        "type": "tool_result",
+                        "tool_use_id": id,
+                        "content": [
+                            { "type": "text", "text": res_str },
+                            {
+                                "type": "image",
+                                "source": {
+                                    "type": "base64",
+                                    "media_type": "image/jpeg",
+                                    "data": b64
+                                }
+                            }
+                        ]
+                    }));
+                } else {
+                    results.push(json!({
+                        "type": "tool_result",
+                        "tool_use_id": id,
+                        "content": res_str
+                    }));
+                }
             }
             messages.push(json!({ "role": "user", "content": results }));
             continue;
         }
 
-        let text = blocks
+        let text_raw = blocks
             .iter()
             .filter_map(|b| {
                 if b.get("type").and_then(|t| t.as_str()) == Some("text") {
@@ -3778,6 +3882,7 @@ async fn run_anthropic_loop(
             })
             .collect::<Vec<_>>()
             .join("\n");
+        let text = detect_and_trim_repetition_loop(&text_raw).unwrap_or(text_raw);
 
         return Ok(AiChatMessage {
             role: "assistant".to_string(),
@@ -5752,10 +5857,129 @@ fn is_casual_chat_prompt(prompt: &str) -> bool {
     )
 }
 
+/// Strip `screenshot_data_url` from a Pulse-NOCA `screen_observe` tool result so multimodal
+/// Cloud AI providers receive it as a native Vision image block instead of 25k raw base64 chars!
+fn extract_noca_screenshot_from_tool_result(val: &Value) -> (Value, Option<String>) {
+    let Some(data_url) = val.get("screenshot_data_url").and_then(|v| v.as_str()) else {
+        return (val.clone(), None);
+    };
+    let b64 = data_url
+        .strip_prefix("data:image/jpeg;base64,")
+        .or_else(|| data_url.strip_prefix("data:image/png;base64,"))
+        .unwrap_or(data_url)
+        .trim()
+        .to_string();
+    if b64.is_empty() {
+        return (val.clone(), None);
+    }
+    let mut cleaned = val.clone();
+    if let Some(obj) = cleaned.as_object_mut() {
+        obj.remove("screenshot_data_url");
+        obj.insert("screenshot_attached_as_vision_image".to_string(), json!(true));
+    }
+    (cleaned, Some(b64))
+}
+
+fn is_emoji_spam_char(c: char) -> bool {
+    let u = c as u32;
+    matches!(
+        u,
+        0x1F300..=0x1FAFF
+            | 0x2600..=0x27BF
+            | 0x2300..=0x23FF
+            | 0x2B50..=0x2B55
+            | 0x1F1E6..=0x1F1FF
+            | 0x2194..=0x21AA
+            | 0x25AA..=0x25FE
+            | 0x2934..=0x2935
+            | 0x3030
+            | 0x303D
+            | 0x3297
+            | 0x3299
+    )
+}
+
+fn is_emoji_joiner_or_filler(c: char) -> bool {
+    let u = c as u32;
+    c.is_whitespace()
+        || matches!(
+            u,
+            0xFE0E..=0xFE0F | 0x200D | 0x20E3 | 0x1F3FB..=0x1F3FF
+        )
+        || matches!(c, '.' | '…' | ',' | '!' | '?')
+}
+
 /// Real-time streaming anti-degeneration circuit breaker for quantized / speculative-decoded models.
-/// Detects consecutive 3x repeated lines, alternating multi-line spam loops, or 3x repeated inline
-/// N-grams (14..=120 chars), returning the cleanly trimmed prefix ending right after the FIRST copy.
+/// Detects:
+/// 0. Trailing emoji floods / non-repeating symbol soup (e.g. `😍📽️🤯🔥👀...`), even when every emoji is unique!
+/// 1. Consecutive 3x repeated lines or alternating multi-line spam loops.
+/// 2. 3x repeated inline N-grams (14..=120 chars).
+///
+/// Returns the cleanly trimmed prefix right before the spam run (or after the first clean copy).
 pub fn detect_and_trim_repetition_loop(text: &str) -> Option<String> {
+    if text.len() < 16 {
+        return None;
+    }
+
+    // 0. Emoji-Flood & Symbol-Soup Guard (catches non-repeating emoji runaway tails instantly!)
+    let tail_window: Vec<(usize, char)> = text
+        .char_indices()
+        .rev()
+        .take(72)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+    if !tail_window.is_empty() {
+        // Count emojis in trailing contiguous emoji+filler suffix AND density in last 32 non-space chars
+        let mut trailing_emojis = 0usize;
+        let mut first_trailing_emoji_byte: Option<usize> = None;
+        for &(bidx, ch) in tail_window.iter().rev() {
+            if is_emoji_spam_char(ch) {
+                trailing_emojis += 1;
+                first_trailing_emoji_byte = Some(bidx);
+            } else if is_emoji_joiner_or_filler(ch) {
+                // Allow spaces/VS16/ZWJ/ellipsis inside an emoji flood, but stop if we haven't seen an emoji yet and hit sentence punctuation
+                if trailing_emojis == 0 && matches!(ch, '.' | '!' | '?' | ',') {
+                    break;
+                }
+                continue;
+            } else {
+                break;
+            }
+        }
+
+        let mut dense_emojis = 0usize;
+        let mut dense_non_ws = 0usize;
+        let mut earliest_dense_emoji_byte: Option<usize> = None;
+        for &(bidx, ch) in tail_window.iter().rev() {
+            if ch.is_whitespace()
+                || matches!(ch as u32, 0xFE0E..=0xFE0F | 0x200D | 0x1F3FB..=0x1F3FF)
+            {
+                continue;
+            }
+            dense_non_ws += 1;
+            if is_emoji_spam_char(ch) {
+                dense_emojis += 1;
+                earliest_dense_emoji_byte = Some(bidx);
+            }
+            if dense_non_ws >= 32 {
+                break;
+            }
+        }
+
+        if trailing_emojis >= 3 || dense_emojis >= 5 {
+            if let Some(cut_byte) = first_trailing_emoji_byte.or(earliest_dense_emoji_byte) {
+                let mut clean_cut = cut_byte;
+                // Trim any stray filler ellipsis or spaces immediately preceding the emoji flood
+                let prefix = &text[..clean_cut];
+                let trimmed_prefix = prefix.trim_end_matches(|c: char| c.is_whitespace());
+                clean_cut = trimmed_prefix.len();
+                return Some(text[..clean_cut].trim_end().to_string());
+            }
+        }
+    }
+
     if text.len() < 48 {
         return None;
     }
@@ -6345,5 +6569,21 @@ mod tests {
 
         let clean = "Here are your 3 tasks:\n- Finish storyboard\n- Review TikTok hook\n- Sync DARWIN stars";
         assert_eq!(detect_and_trim_repetition_loop(clean), None);
+    }
+
+    #[test]
+    fn emoji_flood_circuit_breaker_trims_random_non_repeating_emoji_spam() {
+        let emoji_spam = "Eight tasks are open right now, sir. How may I be of service?😍📽️🤯🔥👀✨🌙⚡🎉🚀💡";
+        let trimmed = detect_and_trim_repetition_loop(emoji_spam)
+            .expect("must catch random non-repeating emoji flood");
+        assert_eq!(trimmed, "Eight tasks are open right now, sir. How may I be of service?");
+
+        let punctuated_emoji_spam = "All done, sir! 😍 ... 🔥 ... ✨ ... 🚀";
+        let trimmed2 = detect_and_trim_repetition_loop(punctuated_emoji_spam)
+            .expect("must catch ellipsis-interleaved emoji flood");
+        assert_eq!(trimmed2, "All done, sir!");
+
+        let normal_single_emoji = "Done! Your task has been scheduled for tomorrow morning. ✅";
+        assert_eq!(detect_and_trim_repetition_loop(normal_single_emoji), None);
     }
 }

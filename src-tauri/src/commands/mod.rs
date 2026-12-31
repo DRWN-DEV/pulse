@@ -3650,3 +3650,83 @@ pub fn noca_clear_audit(app: AppHandle, state: State<'_, AppState>) -> NocaStatu
     let _ = app.emit("pulse://noca-status-changed", &st);
     st
 }
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn darwin_noca_browse_gather(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    topic: String,
+    focus: Option<String>,
+    open_live_browser: Option<bool>,
+    seed_url: Option<String>,
+    ai_engine: Option<String>,
+    depth: Option<String>,
+    absorb_darwin: Option<bool>,
+    create_content_kit: Option<bool>,
+) -> Result<Value, String> {
+    let (run, kit) = state
+        .research
+        .run_noca_browse_and_gather(
+            Some(&app),
+            &topic,
+            focus.as_deref().unwrap_or("news_content"),
+            open_live_browser.unwrap_or(true),
+            seed_url.as_deref(),
+            ai_engine.as_deref().unwrap_or("auto"),
+            depth.as_deref().unwrap_or("standard"),
+            absorb_darwin.unwrap_or(true),
+            create_content_kit.unwrap_or(false),
+        )
+        .await?;
+    Ok(json!({ "run": run, "content_kit": kit }))
+}
+
+#[tauri::command]
+pub async fn darwin_create_content_kit(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    run_id: Option<String>,
+    topic: Option<String>,
+    platforms: Option<Vec<String>>,
+) -> Result<Value, String> {
+    let mut final_topic = topic.unwrap_or_default().trim().to_string();
+    let mut brief = String::new();
+    let mut findings: Vec<String> = Vec::new();
+    let mut urls: Vec<String> = Vec::new();
+    if let Some(rid) = run_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if let Ok(runs) = state.db.list_research_runs(40) {
+            if let Some(found) = runs.into_iter().find(|r| r.id == rid) {
+                if final_topic.is_empty() {
+                    final_topic = found.query;
+                }
+                brief = found.report_md;
+                findings = found.key_findings;
+                urls = found.sources.into_iter().take(6).map(|s| s.url).collect();
+            }
+        }
+    }
+    let plat_list = platforms
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| vec!["tiktok".into(), "youtube".into(), "x".into()]);
+    let plat_refs: Vec<&str> = plat_list.iter().map(String::as_str).collect();
+    let res = state.research.build_content_kit_from_topic(
+        &final_topic,
+        &brief,
+        &findings,
+        &plat_refs,
+        &urls,
+    )?;
+    let _ = app.emit("pulse://storyboard-updated", Value::Null);
+    let _ = app.emit("pulse://external-data-mutated", Value::Null);
+    if let Some(bid) = res.get("storyboard_id").and_then(|v| v.as_str()) {
+        let _ = app.emit(
+            "pulse:copilot_ui",
+            json!({
+                "command": "open_storyboard",
+                "payload": { "board_id": bid }
+            }),
+        );
+    }
+    Ok(res)
+}

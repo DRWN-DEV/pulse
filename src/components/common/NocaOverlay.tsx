@@ -46,9 +46,29 @@ export const NocaOverlay: React.FC = () => {
 
     window.addEventListener("pulse:noca-beacon", onBeacon);
     window.addEventListener("pulse:noca-busy", onBusy);
+    let unlistenScreen: (() => void) | null = null;
+    void api
+      .onEvent<{ active: boolean; action: string; label?: string }>(
+        "pulse://noca-screen-action",
+        (ev) => {
+          if (ev.active) {
+            setBusyLabel(`${ev.action}${ev.label ? ` · ${ev.label}` : ""}`);
+            setPillVisible(true);
+            if (pillTimerRef.current) window.clearTimeout(pillTimerRef.current);
+          } else {
+            setBusyLabel(null);
+            if (pillTimerRef.current) window.clearTimeout(pillTimerRef.current);
+            pillTimerRef.current = window.setTimeout(() => setPillVisible(false), 1800);
+          }
+        }
+      )
+      .then((fn) => {
+        unlistenScreen = fn;
+      });
     return () => {
       window.removeEventListener("pulse:noca-beacon", onBeacon);
       window.removeEventListener("pulse:noca-busy", onBusy);
+      unlistenScreen?.();
       if (beaconTimerRef.current) window.clearTimeout(beaconTimerRef.current);
       if (pillTimerRef.current) window.clearTimeout(pillTimerRef.current);
     };

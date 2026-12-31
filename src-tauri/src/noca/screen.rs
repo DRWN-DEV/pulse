@@ -97,11 +97,15 @@ mod win_impl {
     use windows::Win32::UI::Input::KeyboardAndMouse::{
         SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYBD_EVENT_FLAGS,
         KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_LEFTDOWN,
-        MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP,
-        MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL, MOUSEINPUT, VIRTUAL_KEY, VK_BACK, VK_CONTROL,
-        VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_F1, VK_F10, VK_F11, VK_F12, VK_F2, VK_F3,
-        VK_F4, VK_F5, VK_F6, VK_F7, VK_F8, VK_F9, VK_HOME, VK_LEFT, VK_LWIN, VK_MENU, VK_NEXT,
-        VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
+        MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE,
+        MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL,
+        MOUSEINPUT, VIRTUAL_KEY, VK_BACK, VK_BROWSER_BACK, VK_BROWSER_FORWARD, VK_BROWSER_REFRESH,
+        VK_CAPITAL, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_F1, VK_F10, VK_F11,
+        VK_F12, VK_F2, VK_F3, VK_F4, VK_F5, VK_F6, VK_F7, VK_F8, VK_F9, VK_HOME, VK_INSERT,
+        VK_LEFT, VK_LWIN, VK_MEDIA_NEXT_TRACK, VK_MEDIA_PLAY_PAUSE, VK_MEDIA_PREV_TRACK, VK_MENU,
+        VK_NEXT, VK_NUMLOCK, VK_OEM_1, VK_OEM_2, VK_OEM_4, VK_OEM_6, VK_OEM_7, VK_OEM_COMMA,
+        VK_OEM_MINUS, VK_OEM_PERIOD, VK_OEM_PLUS, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SHIFT,
+        VK_SNAPSHOT, VK_SPACE, VK_TAB, VK_UP, VK_VOLUME_DOWN, VK_VOLUME_MUTE, VK_VOLUME_UP,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         EnumWindows, GetCursorPos, GetForegroundWindow, GetSystemMetrics, GetWindowRect,
@@ -372,6 +376,33 @@ mod win_impl {
         }
     }
 
+    fn glide_cursor_to(px: i32, py: i32, vx: i32, vy: i32, vw: i32, vh: i32, instant: bool) {
+        let mut cur = POINT::default();
+        let has_cur = unsafe { GetCursorPos(&mut cur).is_ok() };
+        let dist = if has_cur {
+            ((px - cur.x) as f64).hypot((py - cur.y) as f64)
+        } else {
+            0.0
+        };
+        if !instant && has_cur && dist >= 8.0 {
+            let steps = ((dist / 95.0).round() as i32).clamp(6, 14);
+            for step in 1..=steps {
+                let t = step as f64 / steps as f64;
+                // Smooth cubic ease-out so cursor visibly glides like a human co-pilot
+                let eased = 1.0 - (1.0 - t).powi(3);
+                let ix = cur.x + ((px - cur.x) as f64 * eased).round() as i32;
+                let iy = cur.y + ((py - cur.y) as f64 * eased).round() as i32;
+                let (ax, ay) = to_abs_mouse_coords(ix, iy, vx, vy, vw, vh);
+                send_mouse(ax, ay, 0, MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK);
+                std::thread::sleep(std::time::Duration::from_millis(7));
+            }
+        } else {
+            let (ax, ay) = to_abs_mouse_coords(px, py, vx, vy, vw, vh);
+            send_mouse(ax, ay, 0, MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK);
+            std::thread::sleep(std::time::Duration::from_millis(14));
+        }
+    }
+
     fn resolve_target_window(merged: &Value) -> Option<ScreenWindowSnap> {
         let raw_ref = merged.get("ref").and_then(|v| v.as_str()).map(str::trim).unwrap_or("");
         if raw_ref.starts_with("@s") {
@@ -418,8 +449,30 @@ mod win_impl {
             "right" | "arrowright" => VK_RIGHT,
             "home" => VK_HOME,
             "end" => VK_END,
+            "insert" | "ins" => VK_INSERT,
+            "printscreen" | "prtsc" | "snapshot" => VK_SNAPSHOT,
+            "capslock" | "caps" => VK_CAPITAL,
+            "numlock" => VK_NUMLOCK,
             "pageup" | "pgup" => VK_PRIOR,
             "pagedown" | "pgdn" => VK_NEXT,
+            "volumemute" | "mute" => VK_VOLUME_MUTE,
+            "volumeup" => VK_VOLUME_UP,
+            "volumedown" => VK_VOLUME_DOWN,
+            "mediaplaypause" | "playpause" => VK_MEDIA_PLAY_PAUSE,
+            "medianext" | "nexttrack" => VK_MEDIA_NEXT_TRACK,
+            "mediaprev" | "prevtrack" => VK_MEDIA_PREV_TRACK,
+            "browserback" => VK_BROWSER_BACK,
+            "browserforward" => VK_BROWSER_FORWARD,
+            "browserrefresh" => VK_BROWSER_REFRESH,
+            "-" | "minus" => VK_OEM_MINUS,
+            "=" | "plus" | "equal" => VK_OEM_PLUS,
+            "[" => VK_OEM_4,
+            "]" => VK_OEM_6,
+            ";" => VK_OEM_1,
+            "'" => VK_OEM_7,
+            "," | "comma" => VK_OEM_COMMA,
+            "." | "period" => VK_OEM_PERIOD,
+            "/" | "slash" => VK_OEM_2,
             "f1" => VK_F1,
             "f2" => VK_F2,
             "f3" => VK_F3,
@@ -494,7 +547,7 @@ mod win_impl {
         let coord_space = merged.get("coord_space").and_then(|v| v.as_str());
 
         match screen_action {
-            "click" | "double_click" | "right_click" | "move" => {
+            "click" | "double_click" | "right_click" | "middle_click" | "move" | "mouse_down" | "mouse_up" => {
                 let (px, py, target_desc) = if let (Some(x), Some(y)) = (
                     merged.get("x").and_then(|v| v.as_f64()),
                     merged.get("y").and_then(|v| v.as_f64()),
@@ -514,15 +567,26 @@ mod win_impl {
                     let ry = (win.y + win.h / 2 + oy).clamp(vy, vy + vh - 1);
                     (rx, ry, format!("{} ({rx}, {ry})", win.title))
                 } else {
-                    return Err("screen_click requires `(x, y)` coordinates or a visible window `ref` (`@s1`) / `title`.".to_string());
+                    return Err("screen action requires `(x, y)` coordinates or a visible window `ref` (`@s1`) / `title`.".to_string());
                 };
 
+                let instant = merged.get("instant").and_then(|v| v.as_bool()).unwrap_or(false);
+                glide_cursor_to(px, py, vx, vy, vw, vh, instant);
                 let (ax, ay) = to_abs_mouse_coords(px, py, vx, vy, vw, vh);
-                send_mouse(ax, ay, 0, MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK);
-                std::thread::sleep(std::time::Duration::from_millis(18));
 
                 match screen_action {
                     "move" => {}
+                    "mouse_down" => {
+                        send_mouse(ax, ay, 0, MOUSEEVENTF_LEFTDOWN | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK);
+                    }
+                    "mouse_up" => {
+                        send_mouse(ax, ay, 0, MOUSEEVENTF_LEFTUP | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK);
+                    }
+                    "middle_click" => {
+                        send_mouse(ax, ay, 0, MOUSEEVENTF_MIDDLEDOWN | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK);
+                        std::thread::sleep(std::time::Duration::from_millis(15));
+                        send_mouse(ax, ay, 0, MOUSEEVENTF_MIDDLEUP | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK);
+                    }
                     "right_click" => {
                         send_mouse(ax, ay, 0, MOUSEEVENTF_RIGHTDOWN | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK);
                         std::thread::sleep(std::time::Duration::from_millis(15));

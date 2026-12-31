@@ -794,6 +794,39 @@ export const api = {
     invoke<import("../types").DarwinOrganizeResult>("darwin_auto_organize"),
   darwinRunDeepResearch: (request: import("../types").DeepResearchRequest) =>
     invoke<import("../types").DeepResearchRun>("darwin_run_deep_research", { request }),
+  darwinNocaBrowseGather: (params: {
+    topic: string;
+    focus?: string;
+    openLiveBrowser?: boolean;
+    seedUrl?: string | null;
+    aiEngine?: string;
+    depth?: string;
+    absorbDarwin?: boolean;
+    createContentKit?: boolean;
+  }) =>
+    invoke<{ run: import("../types").DeepResearchRun; content_kit: Record<string, unknown> | null }>(
+      "darwin_noca_browse_gather",
+      {
+        topic: params.topic,
+        focus: params.focus ?? "news_content",
+        openLiveBrowser: params.openLiveBrowser ?? true,
+        seedUrl: params.seedUrl ?? null,
+        aiEngine: params.aiEngine ?? "auto",
+        depth: params.depth ?? "standard",
+        absorbDarwin: params.absorbDarwin ?? true,
+        createContentKit: params.createContentKit ?? false,
+      }
+    ),
+  darwinCreateContentKit: (params: {
+    runId?: string | null;
+    topic?: string | null;
+    platforms?: string[];
+  }) =>
+    invoke<Record<string, unknown>>("darwin_create_content_kit", {
+      runId: params.runId ?? null,
+      topic: params.topic ?? null,
+      platforms: params.platforms ?? ["tiktok", "youtube", "x"],
+    }),
   darwinListResearchRuns: (limit = 25) =>
     invoke<import("../types").DeepResearchRun[]>("darwin_list_research_runs", { limit }),
   darwinDeleteResearchRun: (id: string) =>

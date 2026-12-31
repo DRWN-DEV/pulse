@@ -2,10 +2,12 @@ import React, { useEffect, useState } from "react";
 import { motion } from "motion/react";
 import {
   BookOpen,
+  Clapperboard,
   Compass,
   ExternalLink,
   Globe,
   PlugZap,
+  Radar,
   RefreshCw,
   Search,
   Sparkles,
@@ -78,6 +80,8 @@ export const DarwinDeepResearchPanel: React.FC<DarwinDeepResearchPanelProps> = (
   const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
   const [ocStatus, setOcStatus] = useState<OpenClawStatus | null>(null);
   const [connectingOc, setConnectingOc] = useState(false);
+  const [liveBrowseNews, setLiveBrowseNews] = useState(false);
+  const [makingKit, setMakingKit] = useState(false);
 
   useEffect(() => {
     if (initialQuery && initialQuery.trim()) {
@@ -140,21 +144,33 @@ export const DarwinDeepResearchPanel: React.FC<DarwinDeepResearchPanelProps> = (
       sources_found: 0,
     });
     try {
-      const run = await api.darwinRunDeepResearch({
-        query: clean,
-        depth,
-        ai_engine: aiEngine,
-        research_mode: researchMode,
-        absorb_darwin: absorbDarwin,
-        domain,
-      });
+      const run = liveBrowseNews
+        ? (
+            await api.darwinNocaBrowseGather({
+              topic: clean,
+              focus: "news_content",
+              openLiveBrowser: true,
+              aiEngine,
+              depth,
+              absorbDarwin,
+              createContentKit: false,
+            })
+          ).run
+        : await api.darwinRunDeepResearch({
+            query: clean,
+            depth,
+            ai_engine: aiEngine,
+            research_mode: researchMode,
+            absorb_darwin: absorbDarwin,
+            domain,
+          });
       await loadHistory();
       setSelectedRunId(run.id);
       if (absorbDarwin) {
         await onRefreshDarwin();
       }
       onToast(
-        `Deep Research complete: ${run.sources.length} sources synthesized${
+        `${liveBrowseNews ? "Live NOCA News & Content Intel" : "Deep Research"} complete: ${run.sources.length} sources synthesized${
           run.absorbed_node_ids.length > 0
             ? ` & ${run.absorbed_node_ids.length} stars absorbed into DARWIN!`
             : "!"
@@ -165,6 +181,25 @@ export const DarwinDeepResearchPanel: React.FC<DarwinDeepResearchPanelProps> = (
       onToast(`Deep Research error: ${String(err)}`, "error");
     } finally {
       setRunning(false);
+    }
+  };
+
+  const handleTurnIntoContentKit = async (runId: string, topicTitle: string) => {
+    setMakingKit(true);
+    try {
+      const kit = await api.darwinCreateContentKit({
+        runId,
+        topic: topicTitle,
+        platforms: ["tiktok", "youtube", "x"],
+      });
+      onToast(
+        `Content Kit staged: Storyboard (${String(kit.cards_created ?? 5)} connected scenes) + ${String(kit.drafts_created ?? 3)} Caption Drafts!`,
+        "success"
+      );
+    } catch (err) {
+      onToast(`Failed to create Content Kit: ${String(err)}`, "error");
+    } finally {
+      setMakingKit(false);
     }
   };
 
@@ -342,6 +377,17 @@ export const DarwinDeepResearchPanel: React.FC<DarwinDeepResearchPanelProps> = (
             ))}
           </select>
 
+          <label className="inline-flex items-center gap-1.5 text-cyan-200 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={liveBrowseNews}
+              onChange={(e) => setLiveBrowseNews(e.target.checked)}
+              className="accent-cyan-400"
+            />
+            <Radar className="w-3 h-3 text-cyan-400" />
+            Live NOCA Browse + News &amp; Viral Hooks
+          </label>
+
           <label className="inline-flex items-center gap-1.5 text-slate-300 cursor-pointer ml-auto">
             <input
               type="checkbox"
@@ -468,24 +514,37 @@ export const DarwinDeepResearchPanel: React.FC<DarwinDeepResearchPanelProps> = (
                   <h2 className="text-[17px] font-bold text-slate-100">{activeRun.query}</h2>
                 </div>
 
-                {activeRun.master_node_id && (
-                  <GlareHover
-                    borderRadius="12px"
-                    glareColor="#a5f3fc"
-                    glareOpacity={0.35}
-                    variant="streak"
-                    className="shrink-0"
+                <div className="flex items-center gap-2 shrink-0 flex-wrap">
+                  <button
+                    type="button"
+                    disabled={makingKit}
+                    onClick={() => void handleTurnIntoContentKit(activeRun.id, activeRun.query)}
+                    className="h-8 px-3 rounded-xl border border-emerald-400/40 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25 text-[11px] font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                    title="Turn this dossier into a connected 5-scene Storyboard + TikTok/YouTube/X Caption Drafts"
                   >
-                    <button
-                      type="button"
-                      onClick={() => onIsolateStar(activeRun.master_node_id!)}
-                      className="holo-cta h-8 px-3 rounded-xl text-[11px] font-bold flex items-center gap-1.5 cursor-pointer"
+                    <Clapperboard className="w-3.5 h-3.5" />
+                    {makingKit ? "Building Kit..." : "→ Storyboard + Drafts"}
+                  </button>
+
+                  {activeRun.master_node_id && (
+                    <GlareHover
+                      borderRadius="12px"
+                      glareColor="#a5f3fc"
+                      glareOpacity={0.35}
+                      variant="streak"
+                      className="shrink-0"
                     >
-                      <Compass className="w-3.5 h-3.5" />
-                      Isolate Research Cluster in 3D
-                    </button>
-                  </GlareHover>
-                )}
+                      <button
+                        type="button"
+                        onClick={() => onIsolateStar(activeRun.master_node_id!)}
+                        className="holo-cta h-8 px-3 rounded-xl text-[11px] font-bold flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <Compass className="w-3.5 h-3.5" />
+                        Isolate Research Cluster in 3D
+                      </button>
+                    </GlareHover>
+                  )}
+                </div>
               </div>
 
               {/* Sub-Queries Used */}

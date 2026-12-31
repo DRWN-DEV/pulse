@@ -25,7 +25,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tower_http::cors::CorsLayer;
 use uuid::Uuid;
 
-pub const BUILT_IN_TOOL_COUNT: usize = 64;
+pub const BUILT_IN_TOOL_COUNT: usize = 67;
 
 #[derive(Clone)]
 struct HttpServerState {
@@ -759,7 +759,7 @@ pub fn builtin_tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "pulse_deep_research",
-            "description": "Run DARWIN Strategic Deep Research (with native multi-source web/arXiv/GitHub/HN/Wikipedia search + OpenClaw agent bridge when installed + Local GPU or Cloud AI API synthesis) and automatically absorb the verified dossier & evidence stars into DARWIN's 3D Constellation Brain.",
+            "description": "Run DARWIN Strategic Deep Research (with native multi-source web/Google News/Reddit/arXiv/GitHub/HN/Wikipedia search + OpenClaw agent bridge when installed + Local GPU or Cloud AI API synthesis) and automatically absorb the verified dossier & evidence stars into DARWIN's 3D Constellation Brain.",
             "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false },
             "inputSchema": {
                 "type": "object",
@@ -773,6 +773,51 @@ pub fn builtin_tool_definitions() -> Vec<Value> {
                     "folder": { "type": "string", "description": "Target Knowledge Vault folder" }
                 },
                 "required": ["query"]
+            }
+        }),
+        json!({
+            "name": "pulse_noca_browse_and_gather",
+            "description": "Live Visual Pulse-NOCA Web Browsing + Breaking News & Creator Content Intelligence Gathering. Visibly opens Pulse Browser via NOCA to read live web/news results, concurrently sweeps Google News RSS, Reddit discussions, DuckDuckGo, HN, Wikipedia & OpenClaw, synthesizes verified facts + viral content hooks + audience pain points, absorbs everything into DARWIN 3D Brain, and can optionally build a ready-to-film Storyboard + Caption Drafts in one call.",
+            "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false },
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "topic": { "type": "string", "description": "News topic, niche, event, or content subject to browse & gather data on" },
+                    "focus": { "type": "string", "enum": ["news_content", "news", "research", "competitor"], "description": "Intelligence angle (default 'news_content' — breaking facts + viral hooks + angles)" },
+                    "open_live_browser": { "type": "boolean", "description": "Visibly open Pulse Browser & extract live DOM via NOCA (default true)" },
+                    "seed_url": { "type": "string", "description": "Optional specific URL to visit in Pulse Browser first" },
+                    "depth": { "type": "string", "enum": ["quick", "standard", "deep"], "description": "Gathering depth (default standard)" },
+                    "ai_engine": { "type": "string", "description": "Engine: auto, local, gemini, anthropic, openai, openrouter, deepseek, groq, ollama" },
+                    "absorb_darwin": { "type": "boolean", "description": "Absorb gathered news & content pack into DARWIN 3D Brain (default true)" },
+                    "create_content_kit": { "type": "boolean", "description": "Also auto-create a connected Storyboard + multi-platform Caption Drafts from the gathered news (default false)" }
+                },
+                "required": ["topic"]
+            }
+        }),
+        json!({
+            "name": "pulse_darwin_content_studio",
+            "description": "Turn any topic, breaking news brief, or saved DARWIN Deep Research dossier (`run_id`) into a complete ready-to-produce Creator Content Kit: a connected non-overlapping 5-scene Storyboard (Hook -> Proof -> Twist -> Visual B-Roll -> CTA) PLUS staged TikTok, YouTube & X Caption Drafts.",
+            "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false },
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "topic": { "type": "string", "description": "Topic or title for the content production kit (optional if run_id is given)" },
+                    "run_id": { "type": "string", "description": "Optional saved DARWIN Research/Browse dossier ID to turn into Storyboard + Drafts" },
+                    "brief": { "type": "string", "description": "Optional custom notes/facts to weave into the Storyboard & Captions" },
+                    "platforms": { "type": "array", "items": { "type": "string" }, "description": "Target platforms e.g. ['tiktok','youtube','x','instagram'] (default ['tiktok','youtube','x'])" },
+                    "open_storyboard": { "type": "boolean", "description": "Visibly open the newly created Storyboard in Pulse Studio (default true)" }
+                }
+            }
+        }),
+        json!({
+            "name": "pulse_darwin_briefing",
+            "description": "Generate DARWIN's Omniscient Executive Command Briefing combining live Today/Overdue priorities, Focus telemetry, top rising Trends Radar breakouts, recent Research/News dossiers, DARWIN Constellation knowledge health & duplicate clutter count, and Automation status.",
+            "annotations": { "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true },
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "include_cleanup_audit": { "type": "boolean", "description": "Include DARWIN duplicate/noise star audit summary (default true)" }
+                }
             }
         }),
         json!({
@@ -868,7 +913,7 @@ pub fn builtin_tool_definitions() -> Vec<Value> {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "command": { "type": "string", "description": "observe|click|click_xy|double_click|right_click|type|select|press_key|scroll|navigate|open_modal|close_modal|batch|browser_*|social_*|screen_observe|screen_click|screen_double_click|screen_right_click|screen_drag|screen_type|screen_hotkey|screen_scroll" },
+                    "command": { "type": "string", "description": "observe|click|click_xy|double_click|right_click|type|select|press_key|scroll|navigate|open_modal|close_modal|batch|browser_*|browser_read_page|social_*|social_read_page|screen_observe|screen_move|screen_click|screen_double_click|screen_right_click|screen_middle_click|screen_drag|screen_type|screen_hotkey|screen_scroll" },
                     "payload": { "type": "object", "description": "Params e.g. { label:'Settings' }, { ref:'@e4' }, { x:500, y:300, coord_space:'normalized' }, { section:'storyboard' }, { title:'Chrome' }, { key:'Ctrl+C' }" }
                 },
                 "required": ["command"]
@@ -889,12 +934,12 @@ pub fn builtin_tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "noca_act",
-            "description": "Pulse-NOCA Executor: perform observation-bound actions across Pulse UI, Browser/Social WebViews, OR anywhere on the visible desktop screen (`screen_click`, `screen_double_click`, `screen_right_click`, `screen_drag`, `screen_type`, `screen_hotkey`, `screen_scroll`, `click_xy`).",
+            "description": "Pulse-NOCA Executor: perform observation-bound actions across Pulse UI, Browser/Social WebViews (`browser_read_page`, `browser_click`, `browser_type`, `browser_scroll`), OR physical Windows mouse cursor & keyboard anywhere on the desktop screen (`screen_move`, `screen_click`, `screen_double_click`, `screen_right_click`, `screen_middle_click`, `screen_drag`, `screen_type`, `screen_hotkey`, `screen_scroll`, `click_xy`).",
             "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false },
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "action": { "type": "string", "description": "click|click_xy|double_click|right_click|type|select|press_key|scroll|navigate|open_modal|close_modal|wait|batch|browser_*|social_*|screen_observe|screen_click|screen_double_click|screen_right_click|screen_drag|screen_type|screen_hotkey|screen_scroll" },
+                    "action": { "type": "string", "description": "click|click_xy|double_click|right_click|type|select|press_key|scroll|navigate|open_modal|close_modal|wait|batch|browser_observe|browser_read_page|browser_click|browser_type|browser_scroll|social_*|screen_observe|screen_move|screen_click|screen_double_click|screen_right_click|screen_middle_click|screen_drag|screen_type|screen_hotkey|screen_scroll" },
                     "surface": { "type": "string", "description": "'app' (default), 'browser', 'social', or 'screen'" },
                     "ref": { "type": "string", "description": "Element/window handle from noca_observe e.g. '@e5', '@w3', or '@s1'" },
                     "label": { "type": "string", "description": "Visible button/tab/input/window title (works even without prior observe)" },
@@ -2841,10 +2886,49 @@ pub fn execute_builtin_tool(db: &Database, name: &str, args: &Value) -> Result<V
                 Ok(json!({ "ok": true, "note": "Run inside live Pulse app to auto-organize all stars." }))
             }
         }
-        "pulse_deep_research" => Ok(json!({
+        "pulse_deep_research" | "pulse_noca_browse_and_gather" => Ok(json!({
             "ok": false,
-            "note": "Start the live Pulse desktop app to run full async Deep Research & OpenClaw acquisition."
+            "note": "Start the live Pulse desktop app to run full async Deep Research, Live NOCA Browsing & OpenClaw acquisition."
         })),
+        "pulse_darwin_content_studio" => Ok(json!({
+            "ok": false,
+            "note": "Start the live Pulse desktop app to generate a DARWIN Content Production Kit."
+        })),
+        "pulse_darwin_briefing" => {
+            let analytics = db.get_analytics().ok();
+            let tasks = db.list_tasks().unwrap_or_default();
+            let open_tasks: Vec<Value> = tasks
+                .iter()
+                .filter(|t| t.status != "done" && t.status != "archived")
+                .take(10)
+                .map(|t| json!({ "id": t.id, "title": t.title, "horizon": t.horizon, "priority": t.priority, "due_date": t.due_date }))
+                .collect();
+            let trends = db.list_trend_clusters(6).unwrap_or_default();
+            let top_trends: Vec<Value> = trends
+                .iter()
+                .map(|c| json!({ "topic": c.topic, "stage": c.stage, "momentum": c.momentum_score, "convergence": c.convergence_count }))
+                .collect();
+            let recent_research = db.list_research_runs(5).unwrap_or_default();
+            let research_briefs: Vec<Value> = recent_research
+                .iter()
+                .map(|r| json!({ "id": r.id, "query": r.query, "sources": r.sources.len(), "summary": r.executive_summary }))
+                .collect();
+            let active_stars = db.list_darwin_nodes().unwrap_or_default();
+            let discarded_stars = db.count_discarded_darwin_nodes();
+            Ok(json!({
+                "ok": true,
+                "date": chrono::Local::now().format("%Y-%m-%d (%A)").to_string(),
+                "analytics": analytics,
+                "open_tasks_count": tasks.iter().filter(|t| t.status != "done" && t.status != "archived").count(),
+                "priority_tasks": open_tasks,
+                "top_breakout_trends": top_trends,
+                "recent_research_dossiers": research_briefs,
+                "darwin_brain": {
+                    "active_stars": active_stars.len(),
+                    "trash_count": discarded_stars
+                }
+            }))
+        }
         "inspect_pulse" => {
             let scope = args.get("scope").and_then(|v| v.as_str()).unwrap_or("tasks");
             let query = args.get("query").and_then(|v| v.as_str()).unwrap_or("");
@@ -4729,6 +4813,188 @@ pub async fn execute_live_cognitive_tool(
             }
             Some(res)
         }
+        "pulse_noca_browse_and_gather" => {
+            let research = mcp.research_engine().await?;
+            let topic = args
+                .get("topic")
+                .or_else(|| args.get("query"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let focus = args
+                .get("focus")
+                .and_then(|v| v.as_str())
+                .unwrap_or("news_content");
+            let open_live_browser = args
+                .get("open_live_browser")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true);
+            let seed_url = args.get("seed_url").and_then(|v| v.as_str());
+            let ai_engine = args
+                .get("ai_engine")
+                .and_then(|v| v.as_str())
+                .unwrap_or("auto");
+            let depth = args
+                .get("depth")
+                .and_then(|v| v.as_str())
+                .unwrap_or("standard");
+            let absorb_darwin = args
+                .get("absorb_darwin")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true);
+            let create_content_kit = args
+                .get("create_content_kit")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+
+            let res = research
+                .run_noca_browse_and_gather(
+                    None,
+                    &topic,
+                    focus,
+                    open_live_browser,
+                    seed_url,
+                    ai_engine,
+                    depth,
+                    absorb_darwin,
+                    create_content_kit,
+                )
+                .await
+                .map(|(run, kit)| {
+                    json!({
+                        "ok": true,
+                        "id": run.id,
+                        "topic": run.query,
+                        "depth": run.depth,
+                        "engine_used": run.engine_used,
+                        "openclaw_used": run.openclaw_used,
+                        "sources_count": run.sources.len(),
+                        "absorbed_stars": run.absorbed_node_ids.len(),
+                        "master_node_id": run.master_node_id,
+                        "executive_summary": run.executive_summary,
+                        "key_findings": run.key_findings,
+                        "top_sources": run.sources.iter().take(6).map(|s| json!({
+                            "title": s.title,
+                            "provider": s.provider,
+                            "url": s.url,
+                            "snippet": s.snippet
+                        })).collect::<Vec<_>>(),
+                        "report_preview": run.report_md.chars().take(2200).collect::<String>(),
+                        "content_kit": kit
+                    })
+                });
+            if res.is_ok() {
+                mcp.emit_event("pulse://research-updated", Value::Null).await;
+                mcp.emit_event("pulse://darwin-updated", Value::Null).await;
+                mcp.emit_event("pulse://storyboard-updated", Value::Null).await;
+                mcp.emit_event("pulse://external-data-mutated", Value::Null).await;
+            }
+            Some(res)
+        }
+        "pulse_darwin_content_studio" => {
+            let research = mcp.research_engine().await?;
+            let run_id = args.get("run_id").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty());
+            let mut topic = args
+                .get("topic")
+                .or_else(|| args.get("query"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let mut brief = args
+                .get("brief")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let mut findings: Vec<String> = Vec::new();
+            let mut urls: Vec<String> = Vec::new();
+
+            if let Some(rid) = run_id {
+                if let Ok(runs) = db.list_research_runs(40) {
+                    if let Some(found) = runs.into_iter().find(|r| r.id == rid) {
+                        if topic.is_empty() {
+                            topic = found.query.clone();
+                        }
+                        if brief.is_empty() {
+                            brief = found.report_md.clone();
+                        }
+                        findings = found.key_findings;
+                        urls = found.sources.into_iter().take(6).map(|s| s.url).collect();
+                    }
+                }
+            } else if topic.is_empty() {
+                // Default to most recent research run if neither topic nor run_id was specified
+                if let Ok(runs) = db.list_research_runs(1) {
+                    if let Some(latest) = runs.into_iter().next() {
+                        topic = latest.query;
+                        brief = latest.report_md;
+                        findings = latest.key_findings;
+                        urls = latest.sources.into_iter().take(6).map(|s| s.url).collect();
+                    }
+                }
+            }
+
+            let plat_strings: Vec<String> = args
+                .get("platforms")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|x| x.as_str().map(str::to_string))
+                        .collect()
+                })
+                .filter(|v: &Vec<String>| !v.is_empty())
+                .unwrap_or_else(|| vec!["tiktok".into(), "youtube".into(), "x".into()]);
+            let plat_refs: Vec<&str> = plat_strings.iter().map(String::as_str).collect();
+            let open_board = args
+                .get("open_storyboard")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true);
+
+            let res = research.build_content_kit_from_topic(
+                &topic,
+                &brief,
+                &findings,
+                &plat_refs,
+                &urls,
+            );
+            if let Ok(ref val) = res {
+                mcp.emit_event("pulse://storyboard-updated", Value::Null).await;
+                mcp.emit_event("pulse://external-data-mutated", Value::Null).await;
+                if open_board {
+                    if let Some(bid) = val.get("storyboard_id").and_then(|v| v.as_str()) {
+                        mcp.emit_event(
+                            "pulse:copilot_ui",
+                            json!({
+                                "command": "open_storyboard",
+                                "payload": { "board_id": bid }
+                            }),
+                        )
+                        .await;
+                    }
+                }
+            }
+            Some(res)
+        }
+        "pulse_darwin_briefing" => {
+            let mut base = execute_builtin_tool(db, "pulse_darwin_briefing", args);
+            if let (Ok(ref mut val), Some(darwin)) = (&mut base, mcp.darwin_manager().await) {
+                let want_audit = args
+                    .get("include_cleanup_audit")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(true);
+                if want_audit {
+                    if let Ok(audit) = darwin.find_cleanup_candidates() {
+                        if let Some(obj) = val.as_object_mut() {
+                            obj.insert(
+                                "cleanup_candidates_count".to_string(),
+                                json!(audit.total_candidates),
+                            );
+                        }
+                    }
+                }
+            }
+            Some(base)
+        }
         "inspect_pulse" => {
             let scope = args.get("scope").and_then(|v| v.as_str()).unwrap_or("manifesto");
             let query = args.get("query").and_then(|v| v.as_str()).unwrap_or("");
@@ -5306,8 +5572,11 @@ fn map_gateway_tool(domain: &str, action: &str) -> String {
         ("darwin" | "brain" | "constellation" | "knowledge", "evolve" | "dream" | "synthesize") => "pulse_darwin_evolve",
         ("darwin" | "brain" | "constellation" | "knowledge", "discard" | "delete" | "prune" | "clean" | "cleanup" | "deduplicate") => "pulse_darwin_discard",
         ("darwin" | "brain" | "constellation" | "knowledge", "organize" | "classify" | "sort" | "folder" | "move") => "pulse_darwin_organize",
+        ("darwin" | "brain" | "constellation" | "knowledge", "briefing" | "summary" | "status" | "catch_up") => "pulse_darwin_briefing",
         ("darwin" | "brain" | "constellation" | "knowledge", _) => "pulse_darwin_query",
+        ("research" | "deep_research" | "openclaw" | "news" | "browse", "browse" | "gather" | "news" | "browse_and_gather") => "pulse_noca_browse_and_gather",
         ("research" | "deep_research" | "openclaw", _) => "pulse_deep_research",
+        ("content" | "creator" | "content_studio", _) => "pulse_darwin_content_studio",
         ("social" | "social_accounts" | "accounts", "list" | "get" | "create" | "add" | "new" | "update" | "edit" | "rename" | "delete" | "remove") => "pulse_manage_social_account",
         ("workspace" | "social", _) => "pulse_switch_workspace",
         _ => return a,

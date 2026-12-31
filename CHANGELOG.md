@@ -3,6 +3,22 @@
 All notable changes to **Pulse** will be documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.2.0] - 2027-01-01
+
+### Added & Fixed — Emoji-Flood Guard, Full OS Mouse/Keyboard + Multimodal Vision NOCA, Live Web/News Gathering & DARWIN Content Studio
+- **Eliminated Local AI Random Emoji Spam (`src-tauri/src/mcp/ai.rs`, `src-tauri/src/voice/text.rs`):**
+  - Fixed the sampling root cause (`min_p: 0.05` instead of `0.0`, calibrated `repeat_penalty: 1.05` / `presence_penalty: 0.10–0.14` / `frequency_penalty: 0.06` so quantized Qwen3.5/Ornith-1.5 never drifts past `<|im_end|>` into unseen Unicode emoji blocks while retaining peak DFlash throughput).
+  - Upgraded `detect_and_trim_repetition_loop` with a `<5 µs` **Emoji-Flood & Symbol-Soup Circuit Breaker** that catches even non-repeating random emoji tails (`>= 3` consecutive emojis or `>= 5` in 32 chars) across both Local GPU streams and Cloud API responses, trimming cleanly back to the last prose sentence and resetting UI/TTS.
+- **Full Physical Mouse Cursor, Keyboard & Multimodal Screen Vision for Local AI + All Cloud AI API Keys (`src-tauri/src/noca/screen.rs`, `noca/mod.rs`, `mcp/ai.rs`, `NocaOverlay.tsx`):**
+  - Upgraded Win32 `SendInput` OS control with smooth human-like eased cursor glide (`glide_cursor_to`), `screen_move`, `screen_click`, `screen_double_click`, `screen_right_click`, `screen_middle_click`, `screen_mouse_down`/`up`, `screen_drag`, `screen_type`, `screen_hotkey` (extended media, nav, F1–F12, Win/Alt/Ctrl keys), `screen_scroll`, and live `pulse://noca-screen-action` kill-switch overlay feedback.
+  - Added **native Multimodal Vision screenshot injection** for **Gemini (`inlineData`)**, **Claude (`image` tool_result)**, and **OpenAI/OpenRouter (`image_url`)** whenever `noca_observe(target="screen", capture_image=true)` runs — Cloud API keys can now literally SEE your desktop pixel-for-pixel before clicking or typing.
+  - Added `browser_read_page` / `social_read_page` live WebView2 DOM article extraction inside Pulse-NOCA.
+- **DARWIN Powerhouse Capabilities — Live NOCA Web Browsing, Breaking News & Creator Content Studio (`src-tauri/src/research/mod.rs`, `mcp/server.rs`, `DarwinDeepResearchPanel.tsx`):**
+  - Added **Google News RSS** + **Reddit Discussions** zero-API-key collectors to DARWIN's concurrent multi-source research engine.
+  - **Tool #65 (`pulse_noca_browse_and_gather`):** Ask DARWIN casually like a friend to browse the internet and gather news/data on any topic — visibly opens Pulse Browser via NOCA, extracts live rendered pages + Google News + Reddit + Web + HN + Wikipedia + OpenClaw, synthesizes verified facts, viral hooks, contrarian angles & audience pain points, and absorbs them directly into DARWIN's 3D Constellation (`Content & News` domain).
+  - **Tool #66 (`pulse_darwin_content_studio`):** 1-shot or 1-click conversion of any topic or research dossier into a connected non-overlapping 5-scene **Storyboard** + staged **TikTok / YouTube / X Caption Drafts**.
+  - **Tool #67 (`pulse_darwin_briefing`):** Omniscient Executive Command Briefing aggregating live tasks, Focus metrics, Trends Radar breakouts, recent Research dossiers, DARWIN Brain stats & duplicate cleanup audit.
+
 ## [2.1.1] - 2026-12-31
 
 ### Overhauled — Studio-Grade Futuristic Animation Engine (Magic UI + React Bits + GSAP 3.15 + Chromium GPU View Transitions)

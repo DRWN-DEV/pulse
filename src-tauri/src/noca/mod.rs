@@ -441,12 +441,28 @@ impl NocaManager {
         // Controller 3: Full-Screen OS Desktop Click-Anything Controller (Pure Win32 SendInput · 0 MB VRAM)!
         if target_surface == "screen" || action.starts_with("screen_") {
             let screen_action = action.strip_prefix("screen_").unwrap_or(&action).to_string();
+            if let Some(app_h) = self.app_handle.read().await.clone() {
+                let _ = app_h.emit(
+                    "pulse://noca-screen-action",
+                    json!({
+                        "active": true,
+                        "action": format!("screen_{screen_action}"),
+                        "label": describe_target(&merged),
+                    }),
+                );
+            }
             let merged_clone = merged.clone();
             let screen_res = tokio::task::spawn_blocking(move || {
                 screen::execute_screen_action(&screen_action, &merged_clone)
             })
             .await
             .map_err(|e| format!("Screen action worker failed: {e}"))?;
+            if let Some(app_h) = self.app_handle.read().await.clone() {
+                let _ = app_h.emit(
+                    "pulse://noca-screen-action",
+                    json!({ "active": false, "action": action, "label": describe_target(&merged) }),
+                );
+            }
 
             let elapsed = started.elapsed().as_millis() as u64;
             return match screen_res {
@@ -962,7 +978,15 @@ pub fn enforce_noca_policy(
 ) -> Result<(), String> {
     let is_read_only = matches!(
         action,
-        "observe" | "observe_ui" | "browser_observe" | "social_observe" | "screen_observe" | "wait"
+        "observe"
+            | "observe_ui"
+            | "browser_observe"
+            | "social_observe"
+            | "screen_observe"
+            | "browser_read_page"
+            | "social_read_page"
+            | "read_page"
+            | "wait"
     );
 
     if surface == "browser" && !cfg.allow_browser_control {
@@ -1149,6 +1173,44 @@ pub fn build_webview_noca_act_js(
   }}
   try {{
     const obsBefore = window.__pulseNocaObsId || null;
+    if (act === "read_page") {{
+      const root = document.querySelector("article") || document.querySelector("main") || document.body;
+      const clone = root ? root.cloneNode(true) : null;
+      if (clone) {{
+        clone.querySelectorAll("script,style,noscript,svg,nav,footer,aside,iframe").forEach((n) => n.remove());
+      }}
+      const mainText = (clone ? clone.innerText : (document.body ? document.body.innerText : "") || "")
+        .replace(/\n{{3,}}/g, "\n\n")
+        .replace(/[ \t]{{2,}}/g, " ")
+        .trim()
+        .slice(0, 4500);
+      const headings = Array.from(document.querySelectorAll("h1,h2,h3"))
+        .map((h) => (h.innerText || "").replace(/\s+/g, " ").trim())
+        .filter((t) => t.length >= 4)
+        .slice(0, 14);
+      const links = Array.from(document.querySelectorAll("a[href]"))
+        .map((a) => ({{
+          text: (a.innerText || a.getAttribute("aria-label") || "").replace(/\s+/g, " ").trim().slice(0, 90),
+          href: a.href || ""
+        }}))
+        .filter((l) => l.text.length >= 12 && /^https?:\/\//i.test(l.href))
+        .slice(0, 16);
+      const metaDesc = (document.querySelector('meta[name="description"]')?.getAttribute("content") || "").slice(0, 320);
+      post({{
+        ok: true,
+        surface,
+        action: "read_page",
+        obs_id_before: obsBefore,
+        url: location.href,
+        title: document.title,
+        meta_description: metaDesc,
+        headings,
+        links,
+        main_text: mainText,
+        evidence: "Extracted " + mainText.length + " chars & " + links.length + " links from " + document.title.slice(0, 60)
+      }}, null);
+      return;
+    }}
     if (act === "scroll") {{
       const dir = String(args.direction || "down").toLowerCase();
       const amt = Number(args.amount || 520);

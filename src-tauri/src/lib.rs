@@ -494,6 +494,8 @@ pub fn run() {
             commands::darwin_cleanup_audit,
             commands::darwin_auto_organize,
             commands::darwin_run_deep_research,
+            commands::darwin_noca_browse_gather,
+            commands::darwin_create_content_kit,
             commands::darwin_list_research_runs,
             commands::darwin_delete_research_run,
             commands::darwin_openclaw_status,
