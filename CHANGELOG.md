@@ -3,6 +3,15 @@
 All notable changes to **Pulse** will be documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.2] - 2026-12-31
+
+### Fixed — Clean DARWIN Greeting Context & No False "Tool Calling Disabled" Note
+- **Removed `tool_choice: "none"` on Casual Local Greetings (`src-tauri/src/mcp/ai.rs`):**
+  - Added `local_round_tool_choice(...)` so casual greetings keep the 3 pre-warmed core tools attached with default tool selection (preserving GPU KV cache warmth) without causing `llama-server` to inject an internal *"tool calling is disabled for this response"* prompt note that models could echo in character.
+  - Kept `tool_choice: "none"` strictly for post-execution final summary rounds and left `darwin_local_prewarm_payload()` unchanged.
+- **Added Compact Local Clock Context on Casual Greetings (`src-tauri/src/mcp/ai.rs`):**
+  - Added `build_casual_clock_context()` and attached a single-line local timestamp and time-of-day period (`morning` / `afternoon` / `evening` / `night`) to the active user turn on casual greetings so DARWIN greets accurately instead of defaulting to "good morning" in the evening.
+
 ## [2.0.1] - 2026-12-31
 
 ### Fixed — Ornith-1.5 & Local GPU Model Launch Reliability

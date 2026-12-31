@@ -7,7 +7,7 @@ use crate::mcp::server::{
 use crate::mcp::McpManager;
 use crate::models::{AiChatMessage, AiChatRequest, AiToolCallTrace};
 use crate::system::load_provider_api_key;
-use chrono::Utc;
+use chrono::{Local, Timelike, Utc};
 use futures_util::StreamExt;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -23,6 +23,42 @@ struct DispatchTool {
     raw_name: String,
     description: String,
     schema: Value,
+}
+
+fn build_casual_clock_context() -> String {
+    let now = Local::now();
+    let period = match now.hour() {
+        5..=11 => "morning",
+        12..=16 => "afternoon",
+        17..=21 => "evening",
+        _ => "night",
+    };
+    format!(
+        "CURRENT LOCAL TIME: {} ({}, {})",
+        now.format("%Y-%m-%d %H:%M"),
+        now.format("%A"),
+        period
+    )
+}
+
+fn local_round_tool_choice(
+    is_casual_turn: bool,
+    allow_tools_this_round: bool,
+    requires_mutation: bool,
+    has_mutated: bool,
+    disable_tool_choice_required: bool,
+) -> Option<&'static str> {
+    if is_casual_turn {
+        // Keep the 3 pre-warmed core tools attached with default ("auto") so GPU KV stays hot
+        // AND llama-server never injects "tool calling is disabled for this response"!
+        None
+    } else if !allow_tools_this_round {
+        Some("none")
+    } else if requires_mutation && !has_mutated && !disable_tool_choice_required {
+        Some("required")
+    } else {
+        None
+    }
 }
 
 pub async fn run_ai_command(
@@ -341,7 +377,9 @@ pub async fn run_ai_command_streaming(
             // Always keep the EXACT same KV-cache-invariant static system prefix (even on casual greetings!)
             // so `llama-server` slot 0 never evicts DARWIN's pre-warmed Hybrid DeltaNet + KV prefix!
             let static_system_prompt = darwin_static_local_system_prompt();
-            let dynamic_live_ctx = if casual_chat || !llm_cfg.inject_live_tasks {
+            let dynamic_live_ctx = if casual_chat {
+                Some(build_casual_clock_context())
+            } else if !llm_cfg.inject_live_tasks {
                 None
             } else {
                 let raw = if let Some(brain) = mcp.brain_manager().await {
@@ -1005,7 +1043,8 @@ async fn run_local_compat_loop(
     // Priority-ordered deterministic tool selection:
     // ALWAYS keep the exact 3 Core Meta-Tools (`inspect_pulse`, `execute_pulse_tool`, `drive_ui`) in FIXED order
     // at indices 0..3 (matching `darwin_local_prewarm_payload`!) so GPU KV prefix stays 100% warm!
-    // On casual greetings, send ONLY those 3 pre-warmed core tools with `tool_choice: "none"` -> 99% KV cache hit!
+    // On casual greetings, keep ONLY those 3 pre-warmed core tools attached with default tool_choice
+    // (never `tool_choice: "none"`) -> 99% KV cache hit with zero "tool calling is disabled" meta-chatter!
     let mut core_tools: Vec<Value> = darwin_local_core_tool_specs();
     let mut domain_tools: Vec<Value> = Vec::new();
     if !is_casual_turn {
@@ -1288,15 +1327,19 @@ async fn run_local_compat_loop(
                 let think_cap = (effective_max_tokens / 2).clamp(384, 1024);
                 body["reasoning_budget"] = json!(think_cap);
             }
-            // KV-CACHE PRESERVATION: ALWAYS keep `body["tools"]` attached across rounds & casual turns
-            // and toggle `tool_choice: "none"` instead of removing `tools` (removing `tools` mutates token ~15
-            // and forces a 100% cold re-prefill of the entire conversation!).
+            // KV-CACHE PRESERVATION: ALWAYS keep `body["tools"]` attached across rounds & casual turns.
+            // Casual turns omit `tool_choice` so llama-server never injects "tool calling is disabled for this response";
+            // post-execution final rounds keep `tool_choice: "none"` to prevent looping tool calls.
             if !round_tool_specs.is_empty() {
                 body["tools"] = json!(round_tool_specs);
-                if !allow_tools_this_round {
-                    body["tool_choice"] = json!("none");
-                } else if requires_mutation && !has_mutated && !disable_tool_choice_required {
-                    body["tool_choice"] = json!("required");
+                if let Some(choice) = local_round_tool_choice(
+                    is_casual_turn,
+                    allow_tools_this_round,
+                    requires_mutation,
+                    has_mutated,
+                    disable_tool_choice_required,
+                ) {
+                    body["tool_choice"] = json!(choice);
                 }
             }
 
@@ -6055,5 +6098,26 @@ mod tests {
         assert!(sec_desc.contains("darwin"), "Compressed section desc dropped 'darwin': {sec_desc}");
 
         let _ = std::fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn casual_greeting_omits_tool_choice_none_and_provides_local_clock() {
+        assert_eq!(local_round_tool_choice(true, false, false, false, false), None);
+        assert_eq!(local_round_tool_choice(false, false, false, false, false), Some("none"));
+        assert_eq!(local_round_tool_choice(false, true, true, false, false), Some("required"));
+        assert_eq!(local_round_tool_choice(false, true, true, true, false), None);
+        assert_eq!(local_round_tool_choice(false, true, true, false, true), None);
+
+        let clock = build_casual_clock_context();
+        assert!(
+            clock.starts_with("CURRENT LOCAL TIME: "),
+            "Unexpected clock prefix: {clock}"
+        );
+        assert!(
+            ["morning", "afternoon", "evening", "night"]
+                .iter()
+                .any(|p| clock.contains(p)),
+            "Clock context missing time-of-day period: {clock}"
+        );
     }
 }
