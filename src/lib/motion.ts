@@ -95,22 +95,17 @@ export const drawerVariants = {
 };
 
 export const pageVariants = {
-  initial: { opacity: 0, y: 14, scale: 0.964, rotateX: 2.2, rotateY: -2.2 },
+  initial: { opacity: 0, y: 8, scale: 0.992 },
   animate: {
     opacity: 1,
     y: 0,
     scale: 1,
-    rotateX: 0,
-    rotateY: 0,
     transition: springs.page,
   },
   exit: {
     opacity: 0,
-    y: -8,
-    scale: 1.022,
-    rotateX: -1.6,
-    rotateY: 1.8,
-    transition: { duration: 0.14, ease: easings.outExpo },
+    scale: 0.995,
+    transition: { duration: 0.12, ease: easings.outExpo },
   },
 };
 

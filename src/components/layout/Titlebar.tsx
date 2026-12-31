@@ -26,6 +26,7 @@ import { api } from "../../lib/tauri";
 import { useDarwinChat } from "../../store/DarwinChatContext";
 import { useFocusTimer, usePulse } from "../../store/PulseContext";
 import { MicSelectorPopover } from "../common/MicSelectorPopover";
+import { GlareHover, HyperText } from "../fx";
 import { RemindersRadar } from "../productivity/RemindersRadar";
 
 const TitlebarDarwinBeacon: React.FC<{ inDarwin: boolean; generation: number; onJump: () => void }> = ({
@@ -352,23 +353,37 @@ export const Titlebar: React.FC = () => {
               />
               <span>{chamberMeta.label}</span>
               <span className="opacity-35">/</span>
-              <span className="truncate max-w-[140px] text-cyan-100">{viewTitle}</span>
+              <HyperText
+                as="span"
+                duration={340}
+                className="truncate max-w-[140px] text-cyan-100"
+              >
+                {viewTitle}
+              </HyperText>
             </span>
           </div>
         )}
 
         {/* Quick-Jump Trends Radar shortcut right beside active chamber */}
         {section !== "trends" && (
-          <button
-            type="button"
-            data-noca-label="Open Trends Radar"
-            onClick={() => setSection("trends")}
-            className="holo-nav-fx hidden xl:inline-flex items-center gap-1 h-6 px-2 rounded-full border border-cyan-500/20 bg-cyan-500/8 text-[10.5px] font-medium text-cyan-200/90 hover:border-cyan-400/50 cursor-pointer shrink-0"
-            title="Jump directly to Autonomous Trends Radar (Y)"
+          <GlareHover
+            borderRadius="9999px"
+            glareColor="#22d3ee"
+            glareOpacity={0.34}
+            variant="streak"
+            className="hidden xl:inline-flex shrink-0"
           >
-            <Radar className="w-3 h-3 text-cyan-400" />
-            Radar
-          </button>
+            <button
+              type="button"
+              data-noca-label="Open Trends Radar"
+              onClick={() => setSection("trends")}
+              className="holo-nav-fx inline-flex items-center gap-1 h-6 px-2.5 rounded-full border border-cyan-500/25 bg-cyan-500/10 text-[10.5px] font-medium text-cyan-200/95 hover:border-cyan-400/55 cursor-pointer"
+              title="Jump directly to Autonomous Trends Radar (Y)"
+            >
+              <Radar className="w-3 h-3 text-cyan-400" />
+              Radar
+            </button>
+          </GlareHover>
         )}
       </div>
 

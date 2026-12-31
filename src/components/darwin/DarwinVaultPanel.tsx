@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from "react";
+import { useAutoAnimate } from "@formkit/auto-animate/react";
 import { AnimatePresence, motion } from "motion/react";
 import {
   Archive,
@@ -19,6 +20,7 @@ import {
 } from "lucide-react";
 import { springs } from "../../lib/motion";
 import { api } from "../../lib/tauri";
+import { SpotlightCard } from "../fx";
 import type {
   DarwinCleanupReport,
   DarwinDomainSummary,
@@ -76,6 +78,7 @@ export const DarwinVaultPanel: React.FC<DarwinVaultPanelProps> = ({
   const [busy, setBusy] = useState(false);
   const [bulkDomain, setBulkDomain] = useState("Strategy & Goals");
   const [bulkTier, setBulkTier] = useState("core");
+  const [vaultListRef] = useAutoAnimate<HTMLDivElement>({ duration: 220, easing: "ease-out" });
 
   const degreeMap = useMemo(() => {
     const m = new Map<string, number>();
@@ -616,7 +619,7 @@ export const DarwinVaultPanel: React.FC<DarwinVaultPanelProps> = ({
         </AnimatePresence>
 
         {/* STRUCTURED KNOWLEDGE LIST */}
-        <div className="flex-1 overflow-y-auto p-3.5 space-y-2">
+        <div ref={vaultListRef} className="flex-1 overflow-y-auto p-3.5 space-y-2">
           {activeList.length === 0 ? (
             <div className="h-52 flex flex-col items-center justify-center text-center gap-2 text-slate-400">
               <Archive className="w-8 h-8 opacity-40" />
@@ -641,13 +644,15 @@ export const DarwinVaultPanel: React.FC<DarwinVaultPanelProps> = ({
               const deg = degreeMap.get(star.id) ?? 0;
 
               return (
-                <div
+                <SpotlightCard
                   key={star.id}
-                  className={`holo-card-fx p-3 rounded-2xl border flex items-start gap-3 transition-all ${
-                    checked
-                      ? "border-cyan-400/55 bg-cyan-950/25"
-                      : "border-cyan-500/15 bg-slate-950/65 hover:border-cyan-400/35"
-                  }`}
+                  spotlightColor={kindMeta.color}
+                  intensity={0.12}
+                  borderGlow={0.55}
+                  proximity={56}
+                  surfaceColor={checked ? "rgba(8, 51, 68, 0.34)" : "rgba(2, 6, 23, 0.68)"}
+                  borderColor={checked ? "rgba(34, 211, 238, 0.52)" : "rgba(34, 211, 238, 0.16)"}
+                  className="p-3 rounded-2xl flex items-start gap-3"
                 >
                   <button
                     type="button"
@@ -768,7 +773,7 @@ export const DarwinVaultPanel: React.FC<DarwinVaultPanelProps> = ({
                       </>
                     )}
                   </div>
-                </div>
+                </SpotlightCard>
               );
             })
           )}

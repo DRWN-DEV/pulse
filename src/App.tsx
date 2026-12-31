@@ -2,7 +2,7 @@ import React, { Suspense, lazy, useEffect, useRef } from "react";
 import { AnimatePresence, MotionConfig, motion } from "motion/react";
 import { ArrowRight, Dna, Mic, MicOff, Radio, Square, VolumeX, X } from "lucide-react";
 import { ErrorBoundary } from "./components/common/ErrorBoundary";
-import { CinematicStageFx } from "./components/common/CinematicStageFx";
+import { BorderBeam, ClickSpark, GsapStage } from "./components/fx";
 import { MicSelectorPopover } from "./components/common/MicSelectorPopover";
 import { NocaOverlay } from "./components/common/NocaOverlay";
 import { ToastContainer } from "./components/common/ToastContainer";
@@ -10,7 +10,7 @@ import { LeftRail } from "./components/layout/LeftRail";
 import { StatusDeck } from "./components/layout/StatusDeck";
 import { Titlebar } from "./components/layout/Titlebar";
 import { TodayView } from "./components/productivity/TodayView";
-import { pageVariants, springs } from "./lib/motion";
+import { springs } from "./lib/motion";
 import { api } from "./lib/tauri";
 import { DarwinChatProvider, useDarwinChat } from "./store/DarwinChatContext";
 import { PulseProvider, usePulse } from "./store/PulseContext";
@@ -571,8 +571,21 @@ const PulseShell: React.FC = () => {
       reducedMotion={settings.motion_intensity === "reduced" ? "always" : "user"}
       transition={springs.snappy}
     >
-      <div
-        className="h-screen w-screen flex flex-col overflow-hidden relative"
+      <ClickSpark
+        sparkColor={["#22d3ee", "#2dd4bf", "#34d399"]}
+        shape="streak"
+        sparkCount={7}
+        sparkSize={10}
+        sparkRadius={22}
+        sparkWidth={1.6}
+        duration={320}
+        glow={0.55}
+        disabled={
+          settings.motion_intensity !== "hyper" ||
+          section === "social" ||
+          section === "browser"
+        }
+        className="h-screen w-screen flex flex-col overflow-hidden"
         style={{ backgroundColor: "var(--bg-shell)", color: "var(--text-primary)" }}
       >
         {/* Subtle restrained ambient canopy glow */}
@@ -584,39 +597,50 @@ const PulseShell: React.FC = () => {
             <LeftRail />
             {/* Inset Framed Holographic Glass Stage — clear spatial separation between chrome & work */}
             <div className="flex-1 min-w-0 min-h-0 pr-2.5 pb-2 pt-1 flex">
-              <main className="pulse-stage pulse-stage-3d flex-1 min-w-0 min-h-0 rounded-2xl overflow-hidden relative">
+              <main
+                className="pulse-stage flex-1 min-w-0 min-h-0 rounded-2xl overflow-hidden relative"
+                style={{
+                  viewTransitionName:
+                    section === "social" || section === "browser"
+                      ? undefined
+                      : "pulse-stage",
+                }}
+              >
                 {/* 4-Corner Luminous Holographic Glass Reticle Accents (pointer-events-none, zero WebView impact) */}
                 <span className="pointer-events-none absolute top-0 left-0 w-3.5 h-3.5 border-t-[1.5px] border-l-[1.5px] border-cyan-400/55 rounded-tl-2xl z-30" />
                 <span className="pointer-events-none absolute top-0 right-0 w-3.5 h-3.5 border-t-[1.5px] border-r-[1.5px] border-cyan-400/55 rounded-tr-2xl z-30" />
                 <span className="pointer-events-none absolute bottom-0 left-0 w-3.5 h-3.5 border-b-[1.5px] border-l-[1.5px] border-cyan-400/40 rounded-bl-2xl z-30" />
                 <span className="pointer-events-none absolute bottom-0 right-0 w-3.5 h-3.5 border-b-[1.5px] border-r-[1.5px] border-cyan-400/40 rounded-br-2xl z-30" />
 
-                {/* GPU-Lightweight Crystalline Fragmentation & Rebuild Transition Engine (0% idle CPU) */}
-                <CinematicStageFx
-                  transitionKey={viewKey}
-                  disabled={
-                    settings.motion_intensity === "reduced" ||
-                    section === "social" ||
-                    section === "browser"
-                  }
-                />
+                {/* Official Magic UI BorderBeam: pure GPU offset-path neon plasma beam around active workspace */}
+                {settings.motion_intensity === "hyper" &&
+                  section !== "social" &&
+                  section !== "browser" && (
+                    <BorderBeam
+                      size={220}
+                      duration={11}
+                      borderWidth={1.5}
+                      colorFrom="#22d3ee"
+                      colorTo="#10b981"
+                      className="z-30 opacity-75"
+                    />
+                  )}
 
                 {/* Top Floating "DARWIN Active" Clickable Popup whenever DARWIN is working/speaking while on other tabs */}
                 <DarwinActiveTopBanner />
 
                 <ErrorBoundary resetKey={viewKey} label="Workspace">
-                  <AnimatePresence mode="popLayout" initial={false}>
-                    <motion.div
-                      key={viewKey}
-                      variants={pageVariants}
-                      initial="initial"
-                      animate="animate"
-                      exit="exit"
-                      className="absolute inset-0 h-full w-full"
-                    >
-                      <Suspense fallback={<ViewFallback />}>{renderMain()}</Suspense>
-                    </motion.div>
-                  </AnimatePresence>
+                  <GsapStage
+                    stageKey={section}
+                    disabled={
+                      settings.motion_intensity === "reduced" ||
+                      section === "social" ||
+                      section === "browser"
+                    }
+                    className="absolute inset-0 h-full w-full"
+                  >
+                    <Suspense fallback={<ViewFallback />}>{renderMain()}</Suspense>
+                  </GsapStage>
                 </ErrorBoundary>
               </main>
             </div>
@@ -672,7 +696,7 @@ const PulseShell: React.FC = () => {
         </Suspense>
         <NocaOverlay />
         <ToastContainer />
-      </div>
+      </ClickSpark>
     </MotionConfig>
   );
 };

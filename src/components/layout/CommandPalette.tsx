@@ -27,6 +27,7 @@ import {
 } from "lucide-react";
 import { formatShortDate, formatTimeHHMM } from "../../lib/dates";
 import { backdropVariants, modalVariants } from "../../lib/motion";
+import { BorderBeam } from "../fx";
 import { api } from "../../lib/tauri";
 import { usePulse } from "../../store/PulseContext";
 import type { GlobalSearchResult, ParsedQuickCapture } from "../../types";
@@ -262,7 +263,7 @@ export const CommandPalette: React.FC = () => {
             initial="initial"
             animate="animate"
             exit="exit"
-            className="w-full max-w-2xl rounded-2xl border overflow-hidden aurora-rim"
+            className="relative w-full max-w-2xl rounded-2xl border overflow-hidden aurora-rim"
             style={{
               backgroundColor: "var(--bg-elevated)",
               borderColor: "var(--border-strong)",
@@ -270,6 +271,13 @@ export const CommandPalette: React.FC = () => {
             }}
             onClick={(e) => e.stopPropagation()}
           >
+            <BorderBeam
+              size={180}
+              duration={7}
+              borderWidth={1.5}
+              colorFrom="#22d3ee"
+              colorTo="#10b981"
+            />
         {/* Natural Language Input Header */}
         <form
           onSubmit={handleCaptureSubmit}

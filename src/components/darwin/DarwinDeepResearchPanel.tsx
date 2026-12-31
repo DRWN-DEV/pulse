@@ -20,6 +20,7 @@ import type {
   OpenClawStatus,
 } from "../../types";
 import { MarkdownRenderer } from "../common/MarkdownRenderer";
+import { BorderBeam, BorderGlow, GlareHover, HyperText, MagicCard } from "../fx";
 
 interface DarwinDeepResearchPanelProps {
   initialQuery?: string;
@@ -202,7 +203,12 @@ export const DarwinDeepResearchPanel: React.FC<DarwinDeepResearchPanelProps> = (
             </div>
             <div>
               <div className="text-[12.5px] font-bold text-slate-100 flex items-center gap-2">
-                DARWIN Deep Research · OpenClaw + Native Rust Web Engine
+                <HyperText as="span" duration={420}>
+                  DARWIN Deep Research
+                </HyperText>
+                <span className="text-cyan-400/75 font-mono text-[10.5px] font-semibold">
+                  · OpenClaw + Native Rust Engine
+                </span>
               </div>
               <div className="text-[10px] text-slate-400">
                 Strategic multi-vector search (Web · arXiv · GitHub · Hacker News · Wikipedia · OpenClaw) → Local GPU / Cloud API Synthesis → 3D Constellation Absorption
@@ -263,15 +269,22 @@ export const DarwinDeepResearchPanel: React.FC<DarwinDeepResearchPanelProps> = (
               className="flex-1 bg-transparent text-[12.5px] text-slate-100 outline-none placeholder:text-slate-500"
             />
           </div>
-          <button
-            type="submit"
-            data-noca-label="Launch Deep Research"
-            disabled={running || !query.trim()}
-            className="holo-cta h-10 px-4 rounded-xl text-[12px] font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-45 shrink-0"
+          <GlareHover
+            borderRadius="12px"
+            glareColor="#a5f3fc"
+            glareOpacity={0.38}
+            variant="streak"
           >
-            <RefreshCw className={`w-3.5 h-3.5 ${running ? "animate-spin" : ""}`} />
-            {running ? "Researching..." : "Deep Research"}
-          </button>
+            <button
+              type="submit"
+              data-noca-label="Launch Deep Research"
+              disabled={running || !query.trim()}
+              className="holo-cta h-10 px-4 rounded-xl text-[12px] font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-45 shrink-0"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${running ? "animate-spin" : ""}`} />
+              {running ? "Researching..." : "Deep Research"}
+            </button>
+          </GlareHover>
         </div>
 
         {/* Strategy Options Strip */}
@@ -346,8 +359,9 @@ export const DarwinDeepResearchPanel: React.FC<DarwinDeepResearchPanelProps> = (
             initial={{ opacity: 0, y: -4 }}
             animate={{ opacity: 1, y: 0 }}
             transition={springs.snappy}
-            className="p-2.5 rounded-xl border border-cyan-400/35 bg-cyan-950/30 space-y-1.5"
+            className="relative overflow-hidden p-2.5 rounded-xl border border-cyan-400/35 bg-cyan-950/30 space-y-1.5"
           >
+            <BorderBeam size={120} duration={4.5} colorFrom="#22d3ee" colorTo="#34d399" />
             <div className="flex items-center justify-between text-[11px]">
               <span className="text-cyan-200 font-semibold flex items-center gap-1.5">
                 <Sparkles className="w-3.5 h-3.5 text-cyan-400 animate-pulse" />
@@ -455,14 +469,22 @@ export const DarwinDeepResearchPanel: React.FC<DarwinDeepResearchPanelProps> = (
                 </div>
 
                 {activeRun.master_node_id && (
-                  <button
-                    type="button"
-                    onClick={() => onIsolateStar(activeRun.master_node_id!)}
-                    className="holo-cta h-8 px-3 rounded-xl text-[11px] font-bold flex items-center gap-1.5 cursor-pointer shrink-0"
+                  <GlareHover
+                    borderRadius="12px"
+                    glareColor="#a5f3fc"
+                    glareOpacity={0.35}
+                    variant="streak"
+                    className="shrink-0"
                   >
-                    <Compass className="w-3.5 h-3.5" />
-                    Isolate Research Cluster in 3D
-                  </button>
+                    <button
+                      type="button"
+                      onClick={() => onIsolateStar(activeRun.master_node_id!)}
+                      className="holo-cta h-8 px-3 rounded-xl text-[11px] font-bold flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Compass className="w-3.5 h-3.5" />
+                      Isolate Research Cluster in 3D
+                    </button>
+                  </GlareHover>
                 )}
               </div>
 
@@ -481,10 +503,18 @@ export const DarwinDeepResearchPanel: React.FC<DarwinDeepResearchPanelProps> = (
                 </div>
               )}
 
-              {/* Synthesized Intelligence Report */}
-              <div className="p-4 rounded-2xl border border-cyan-500/20 bg-slate-950/75 text-[12.5px] leading-relaxed text-slate-200">
+              {/* Synthesized Intelligence Report with Official React Bits BorderGlow */}
+              <BorderGlow
+                borderRadius={16}
+                glowColor="188 94 56"
+                colors={["#22d3ee", "#2dd4bf", "#10b981"]}
+                backgroundColor="rgba(2, 10, 22, 0.84)"
+                glowIntensity={0.62}
+                animated
+                contentClassName="p-4 text-[12.5px] leading-relaxed text-slate-200"
+              >
                 <MarkdownRenderer content={activeRun.report_md} />
-              </div>
+              </BorderGlow>
 
               {/* Verified Source Citations Grid */}
               <div className="space-y-2">
@@ -493,9 +523,15 @@ export const DarwinDeepResearchPanel: React.FC<DarwinDeepResearchPanelProps> = (
                 </div>
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
                   {activeRun.sources.map((src, idx) => (
-                    <div
+                    <MagicCard
                       key={`${src.url}-${idx}`}
-                      className="holo-card-fx p-3 rounded-xl border border-cyan-500/15 bg-slate-950/70 space-y-1.5"
+                      gradientFrom="#22d3ee"
+                      gradientTo="#10b981"
+                      gradientColor="rgba(34, 211, 238, 0.12)"
+                      surfaceBg="rgba(2, 6, 23, 0.78)"
+                      borderBase="rgba(34, 211, 238, 0.18)"
+                      className="rounded-xl"
+                      innerClassName="p-3 space-y-1.5"
                     >
                       <div className="flex items-start justify-between gap-2">
                         <div className="min-w-0 flex-1">
@@ -526,7 +562,7 @@ export const DarwinDeepResearchPanel: React.FC<DarwinDeepResearchPanelProps> = (
                       <div className="text-[9.5px] font-mono text-slate-500 truncate">
                         {src.url}
                       </div>
-                    </div>
+                    </MagicCard>
                   ))}
                 </div>
               </div>

@@ -3,6 +3,19 @@
 All notable changes to **Pulse** will be documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.1.1] - 2026-12-31
+
+### Overhauled — Studio-Grade Futuristic Animation Engine (Magic UI + React Bits + GSAP 3.15 + Chromium GPU View Transitions)
+- **Removed Hand-Coded Canvas Overlay:** Deleted the custom 2D shard overlay (`CinematicStageFx.tsx`), wobbly 3D stage tilt (`pageVariants`), and basic CSS card hover hacks.
+- **Native Chromium GPU View Transitions (`src/lib/viewTransition.ts`, `src/styles/index.css`, `src/store/PulseContext.tsx`):**
+  - Scoped `document.startViewTransition()` strictly to `view-transition-name: pulse-stage` so workspace switches animate real GPU-rasterized textures (holographic depth aperture in `Cinematic FX` mode, clean Apple/Linear depth dissolve in `Sleek Snappy` mode, instant in `Reduced`, auto-bypassed for native WebView2 Social/Browser tabs).
+  - Wired official **Magic UI `AnimatedThemeToggler`** hexagonal GPU View Transition into `LeftRail` Dark/Light mode switching.
+- **Official Open-Source Futuristic Components & Engines (`src/components/fx/`):**
+  - Installed **`gsap` 3.15.1**, **`@gsap/react`**, **`@formkit/auto-animate`**, **`clsx`**, and **`tailwind-merge`**.
+  - Integrated official **Magic UI** components (MIT): **`BorderBeam`** (active workspace stage frame, Command Palette, live Focus Timer, live Deep Research progress), **`MagicCard`** (cursor-tracking radial gradient & neon border on Trends Radar clusters, Deep Research citations, Goals OKRs), **`HyperText`** (HUD cipher decode on Titlebar view breadcrumb & view headers), **`NumberTicker`** (spring-animated telemetry KPIs), **`ShineBorder`**, and **`BlurFade`**.
+  - Integrated official **React Bits** components (MIT + Commons Clause, 0% idle CPU auto-sleep): **`ClickSpark`** (localized streak micro-spark bursts on UI clicks), **`SpotlightCard`** (15-stop Gaussian spotlight + proximity border rim + click flare on DARWIN Knowledge Vault stars, Analytics KPIs, Trends KPIs, Focus Timer), **`BorderGlow`** (multi-layer conic neon edge glow on Deep Research dossiers), and **`GlareHover`** (33-stop specular glass reflection on primary futuristic CTAs).
+  - Integrated **`GsapStage`** (GSAP 3.15 `useGSAP` stagger entrance choreography) and **`@formkit/auto-animate`** (`useAutoAnimate`) across Trends Radar, DARWIN Vault, and Goals grids.
+
 ## [2.1.0] - 2026-12-31
 
 ### Added & Fixed — DARWIN Deep Research (OpenClaw), Star Isolation, Vault Hygiene, Active Duck-and-Verify Voice & Cinematic 3D UX

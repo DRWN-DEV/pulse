@@ -612,9 +612,9 @@ export const SettingsModal: React.FC = () => {
                       <div className="grid grid-cols-3 gap-2">
                         {(
                           [
-                            { id: "hyper", label: "Fluid Springs", desc: "Calibrated spring physics & shared pills" },
-                            { id: "snappy", label: "Snappy", desc: "Crisp tight transitions, minimal travel" },
-                            { id: "reduced", label: "Reduced", desc: "Instant transitions & zero spring motion" },
+                            { id: "hyper", label: "Cinematic FX", desc: "GPU View Transitions, BorderBeams, Spotlights & Sparks" },
+                            { id: "snappy", label: "Sleek Snappy", desc: "Clean GPU depth dissolve & cursor spotlights" },
+                            { id: "reduced", label: "Reduced", desc: "Instant transitions & zero animation FX" },
                           ] as const
                         ).map((m) => (
                           <motion.button

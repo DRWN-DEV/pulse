@@ -18,6 +18,7 @@ import { springs } from "../../lib/motion";
 import { useFocusTimer, usePulse } from "../../store/PulseContext";
 import { AutoGrowTextarea } from "../common/AutoGrowTextarea";
 import { DarwinNexusFlow } from "../common/DarwinNexusFlow";
+import { BorderBeam, SpotlightCard } from "../fx";
 import { TaskRow } from "./TaskRow";
 
 const HOURS = Array.from({ length: 14 }, (_, i) => i + 8); // 08:00 -> 21:00
@@ -327,16 +328,26 @@ export const TodayView: React.FC = () => {
         {/* Right: Integrated Focus Timer + Time-Blocking Schedule */}
         <div className="xl:col-span-5 space-y-4">
           {/* Deep Work Focus Timer Card */}
-          <div
-            className={`rounded-2xl border p-4 space-y-3.5 transition-colors ${
-              timer.running ? "aurora-rim" : ""
-            }`}
+          <SpotlightCard
+            data-gsap-stagger
+            spotlightColor={timer.running ? "#10b981" : "#22d3ee"}
+            intensity={0.13}
+            borderGlow={0.58}
+            proximity={72}
+            className={`rounded-2xl p-4 space-y-3.5 ${timer.running ? "aurora-rim" : ""}`}
             style={{
-              backgroundColor: "var(--bg-surface)",
-              borderColor: timer.running ? "var(--accent-border)" : "var(--border-subtle)",
               boxShadow: "var(--shadow-card)",
             }}
           >
+            {timer.running && (
+              <BorderBeam
+                size={140}
+                duration={5}
+                borderWidth={1.5}
+                colorFrom="#22d3ee"
+                colorTo="#10b981"
+              />
+            )}
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-1">
                 {(
@@ -469,10 +480,11 @@ export const TodayView: React.FC = () => {
                 </span>
               )}
             </div>
-          </div>
+          </SpotlightCard>
 
           {/* Time-Blocking Schedule */}
           <div
+            data-gsap-stagger
             className="rounded-2xl border p-4 space-y-2.5"
             style={{
               backgroundColor: "var(--bg-surface)",

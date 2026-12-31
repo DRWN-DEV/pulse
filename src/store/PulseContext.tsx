@@ -16,6 +16,7 @@ import {
   shiftTimeHHMM,
   todayISO,
 } from "../lib/dates";
+import { runStageViewTransition } from "../lib/viewTransition";
 import {
   playCompletionChime,
   playFocusDoneBell,
@@ -686,13 +687,22 @@ export const PulseProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   }, []);
 
   const setSection = useCallback((next: AppSection) => {
-    setSectionRaw(next);
+    const prev = sectionRef.current;
+    const involvesNativeWebview =
+      prev === "social" || prev === "browser" || next === "social" || next === "browser";
     if (next !== "social") {
       void api.hideAllSocial(true);
     }
     if (next !== "browser") {
       void api.browserHideAll();
     }
+    if (prev === next || involvesNativeWebview) {
+      setSectionRaw(next);
+      return;
+    }
+    runStageViewTransition(() => {
+      setSectionRaw(next);
+    });
   }, []);
 
   const selectSocialAccount = useCallback((id: string) => {

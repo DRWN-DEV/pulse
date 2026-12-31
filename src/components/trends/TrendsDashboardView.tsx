@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from "react";
+import { useAutoAnimate } from "@formkit/auto-animate/react";
 import { AnimatePresence, motion } from "motion/react";
 import {
   Activity,
@@ -35,6 +36,7 @@ import { api } from "../../lib/tauri";
 import { usePulse } from "../../store/PulseContext";
 import type { TrendCluster, TrendSettings, TrendSignal, TrendSource } from "../../types";
 import { HoloSelect, type HoloSelectOption } from "../common/HoloSelect";
+import { GlareHover, HyperText, MagicCard, NumberTicker, SpotlightCard } from "../fx";
 
 const CATEGORIES = [
   { id: "all", label: "All Trends" },
@@ -131,6 +133,7 @@ export const TrendsDashboardView: React.FC = () => {
   const [synthesizingId, setSynthesizingId] = useState<string | null>(null);
   const [synthesizingAll, setSynthesizingAll] = useState(false);
   const [absorbingAll, setAbsorbingAll] = useState(false);
+  const [clusterGridRef] = useAutoAnimate<HTMLDivElement>({ duration: 240, easing: "ease-out" });
   const [platformFilter, setPlatformFilter] = useState<string>("all");
   const [newNiche, setNewNiche] = useState("");
 
@@ -477,7 +480,11 @@ export const TrendsDashboardView: React.FC = () => {
           </div>
           <div className="min-w-0">
             <div className="flex items-center gap-2">
-              <h1 className="text-[15.5px] font-bold tracking-tight">Autonomous Trends Radar</h1>
+              <h1 className="text-[15.5px] font-bold tracking-tight">
+                <HyperText as="span" duration={420}>
+                  Autonomous Trends Radar
+                </HyperText>
+              </h1>
               <span
                 className="text-[10px] font-mono px-2 py-0.5 rounded-full border"
                 style={{
@@ -559,16 +566,23 @@ export const TrendsDashboardView: React.FC = () => {
             {synthesizingAll ? "Synthesizing..." : "AI Synthesize"}
           </button>
 
-          <button
-            type="button"
-            data-noca-label="Run Trend Sweep"
-            disabled={trendsSweeping}
-            onClick={() => void handleRunSweep()}
-            className="holo-cta h-8 px-3.5 rounded-xl text-[11.5px] font-semibold flex items-center gap-1.5 cursor-pointer transition-all disabled:opacity-60"
+          <GlareHover
+            borderRadius="12px"
+            glareColor="#a5f3fc"
+            glareOpacity={0.38}
+            variant="streak"
           >
-            <RefreshCw className={`w-3.5 h-3.5 ${trendsSweeping ? "animate-spin" : ""}`} />
-            {trendsSweeping ? "Sweeping Sources..." : "Run Trend Sweep"}
-          </button>
+            <button
+              type="button"
+              data-noca-label="Run Trend Sweep"
+              disabled={trendsSweeping}
+              onClick={() => void handleRunSweep()}
+              className="holo-cta h-8 px-3.5 rounded-xl text-[11.5px] font-semibold flex items-center gap-1.5 cursor-pointer transition-all disabled:opacity-60"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${trendsSweeping ? "animate-spin" : ""}`} />
+              {trendsSweeping ? "Sweeping Sources..." : "Run Trend Sweep"}
+            </button>
+          </GlareHover>
         </div>
       </div>
 
@@ -581,6 +595,7 @@ export const TrendsDashboardView: React.FC = () => {
             {[
               {
                 label: "Signals (24h)",
+                numValue: trendDashboard?.total_signals_24h ?? 0,
                 value: (trendDashboard?.total_signals_24h ?? 0).toLocaleString(),
                 sub: `${signals.length} in 48h window`,
                 color: "#22D3EE",
@@ -588,6 +603,7 @@ export const TrendsDashboardView: React.FC = () => {
               },
               {
                 label: "Breakout Spikes",
+                numValue: trendDashboard?.breakout_count ?? 0,
                 value: (trendDashboard?.breakout_count ?? 0).toLocaleString(),
                 sub: "High-velocity topics",
                 color: "#FB7185",
@@ -595,6 +611,7 @@ export const TrendsDashboardView: React.FC = () => {
               },
               {
                 label: "Convergences",
+                numValue: trendDashboard?.convergence_count ?? 0,
                 value: (trendDashboard?.convergence_count ?? 0).toLocaleString(),
                 sub: "2+ platforms agree",
                 color: "#34D399",
@@ -602,6 +619,7 @@ export const TrendsDashboardView: React.FC = () => {
               },
               {
                 label: "Active Collectors",
+                numValue: null as number | null,
                 value: `${sources.filter((s) => s.enabled).length}/${sources.length}`,
                 sub: trendDashboard?.last_sweep_at
                   ? `Last ${trendDashboard.last_sweep_at.slice(11, 16)} UTC`
@@ -610,10 +628,14 @@ export const TrendsDashboardView: React.FC = () => {
                 icon: <Radio className="w-4 h-4" />,
               },
             ].map((kpi) => (
-              <div
+              <SpotlightCard
                 key={kpi.label}
-                className="p-3.5 rounded-2xl border flex flex-col justify-between gap-2"
-                style={{ backgroundColor: "var(--bg-surface)", borderColor: "var(--border-subtle)" }}
+                data-gsap-stagger
+                spotlightColor={kpi.color}
+                intensity={0.14}
+                borderGlow={0.55}
+                proximity={64}
+                className="p-3.5 rounded-2xl flex flex-col justify-between gap-2"
               >
                 <div className="flex items-center justify-between">
                   <span className="text-[10.5px] font-medium" style={{ color: "var(--text-muted)" }}>
@@ -623,13 +645,13 @@ export const TrendsDashboardView: React.FC = () => {
                 </div>
                 <div>
                   <div className="text-2xl font-bold font-mono leading-none" style={{ color: kpi.color }}>
-                    {kpi.value}
+                    {kpi.numValue !== null ? <NumberTicker value={kpi.numValue} /> : kpi.value}
                   </div>
                   <div className="text-[10px] mt-1 truncate" style={{ color: "var(--text-muted)" }}>
                     {kpi.sub}
                   </div>
                 </div>
-              </div>
+              </SpotlightCard>
             ))}
           </div>
 
@@ -1005,7 +1027,7 @@ export const TrendsDashboardView: React.FC = () => {
                 </button>
               </div>
             ) : (
-              <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5">
+              <div ref={clusterGridRef} className="grid grid-cols-1 lg:grid-cols-2 gap-3.5">
                 {filteredClusters.map((cluster) => {
                   const st = stageStyle(cluster.stage);
                   const isSynthBusy = synthesizingId === cluster.id;
@@ -1013,10 +1035,15 @@ export const TrendsDashboardView: React.FC = () => {
                   const leadExcerpt =
                     evidenceSignals.find((s) => s.summary && s.summary.trim().length > 35)?.summary ?? "";
                   return (
-                    <div
+                    <MagicCard
                       key={cluster.id}
-                      className="holo-card-fx p-4 rounded-2xl border flex flex-col justify-between gap-3 transition-all hover:border-cyan-500/45"
-                      style={{ backgroundColor: "var(--bg-surface)", borderColor: "var(--border-subtle)" }}
+                      data-gsap-stagger
+                      gradientFrom={st.text}
+                      gradientTo="#22d3ee"
+                      gradientColor="rgba(34, 211, 238, 0.11)"
+                      gradientSize={260}
+                      className="rounded-2xl"
+                      innerClassName="p-4 flex flex-col justify-between gap-3"
                     >
                       <div className="space-y-2.5">
                         {/* Top Header: Stage + Convergence + Sparkline */}
@@ -1351,7 +1378,7 @@ export const TrendsDashboardView: React.FC = () => {
                           Ask AI
                         </button>
                       </div>
-                    </div>
+                    </MagicCard>
                   );
                 })}
               </div>

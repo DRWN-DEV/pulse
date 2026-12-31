@@ -43,6 +43,7 @@ import {
   Zap,
 } from "lucide-react";
 import { CHAMBERS, chamberForSection, getChamberMeta, type PulseChamber } from "../../lib/chambers";
+import { AnimatedThemeToggler } from "../fx";
 import { addDaysISO, isOverdue, normalizeDateISO, todayISO } from "../../lib/dates";
 import { springs } from "../../lib/motion";
 import { api } from "../../lib/tauri";
@@ -662,22 +663,16 @@ export const LeftRail: React.FC = () => {
             )}
           </button>
 
-          <button
-            type="button"
-            onClick={() =>
-              void updateSettings({ theme: settings.theme === "dark" ? "light" : "dark" })
-            }
+          <AnimatedThemeToggler
+            theme={settings.theme === "light" ? "light" : "dark"}
+            variant="hexagon"
+            duration={440}
+            onThemeChange={(nextTheme) => void updateSettings({ theme: nextTheme })}
             className="w-9 h-9 rounded-xl flex items-center justify-center hover:bg-white/5 cursor-pointer transition-colors"
             style={{ color: "var(--text-muted)" }}
-            title="Switch Dark / Light theme"
+            title="Switch Dark / Light theme (Hexagonal GPU View Transition)"
             aria-label="Toggle Dark or Light theme"
-          >
-            {settings.theme === "dark" ? (
-              <Sun className="w-4 h-4" />
-            ) : (
-              <Moon className="w-4 h-4" />
-            )}
-          </button>
+          />
 
           <button
             type="button"

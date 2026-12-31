@@ -653,54 +653,110 @@ code,
 }
 
 /* ============================================================
-   CINEMATIC 3D STAGE PERSPECTIVE & FUTURISTIC HOLO HOVER FX
-   (100% GPU-composited transform + opacity — zero idle CPU cost)
+   OFFICIAL MAGIC UI SHINE & CHROMIUM GPU VIEW TRANSITIONS
+   (100% GPU compositor animations — zero fake canvas overlays)
    ============================================================ */
-.pulse-stage-3d {
-  perspective: 1400px;
-  transform-style: preserve-3d;
+@keyframes shine {
+  0% {
+    background-position: 0% 0%;
+  }
+  50% {
+    background-position: 100% 100%;
+  }
+  100% {
+    background-position: 0% 0%;
+  }
 }
 
-.holo-card-fx {
-  position: relative;
-  overflow: hidden;
-  will-change: transform;
-  transition:
-    transform 210ms cubic-bezier(0.16, 1, 0.3, 1),
-    border-color 200ms ease,
-    box-shadow 220ms cubic-bezier(0.16, 1, 0.3, 1);
+.animate-shine {
+  animation: shine var(--duration, 10s) infinite linear;
 }
 
-.holo-card-fx::before {
-  content: "";
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  background: linear-gradient(
-    115deg,
-    transparent 20%,
-    rgba(34, 211, 238, 0.09) 46%,
-    rgba(52, 211, 153, 0.08) 54%,
-    transparent 78%
-  );
-  transform: translateX(-125%);
-  transition: transform 540ms cubic-bezier(0.16, 1, 0.3, 1);
+/* Official Magic UI Theme Toggler GPU View Transition (root-level hexagonal iris) */
+html[data-pulse-theme-vt="active"]::view-transition-old(root),
+html[data-pulse-theme-vt="active"]::view-transition-new(root) {
+  animation: none;
+  mix-blend-mode: normal;
 }
 
-.holo-card-fx:hover {
-  transform: translateY(-2px) scale(1.004);
-  box-shadow:
-    0 12px 32px -12px rgba(0, 8, 18, 0.75),
-    0 0 20px -8px rgba(34, 211, 238, 0.28),
-    inset 0 1px 0 rgba(103, 232, 249, 0.22);
+html[data-pulse-theme-vt="active"]::view-transition-new(root) {
+  clip-path: var(--pulse-theme-vt-clip-from, circle(0% at 50% 50%));
 }
 
-.holo-card-fx:hover::before {
-  transform: translateX(125%);
+/* Scoped Workspace Stage GPU View Transition (chrome stays rock-solid; only .pulse-stage morphs) */
+html[data-pulse-stage-vt]::view-transition-old(root),
+html[data-pulse-stage-vt]::view-transition-new(root) {
+  animation: none;
+  mix-blend-mode: normal;
 }
 
-.holo-card-fx:active {
-  transform: translateY(0) scale(0.994);
+@keyframes pulse-stage-vt-out-hyper {
+  0% {
+    opacity: 1;
+    transform: scale(1);
+    filter: blur(0px) brightness(1);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(0.974);
+    filter: blur(6px) brightness(0.76);
+  }
+}
+
+@keyframes pulse-stage-vt-in-hyper {
+  0% {
+    opacity: 0;
+    transform: scale(1.016);
+    filter: blur(7px) brightness(1.16);
+    clip-path: inset(3.5% 2.5% 3.5% 2.5% round 20px);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+    filter: blur(0px) brightness(1);
+    clip-path: inset(0% 0% 0% 0% round 16px);
+  }
+}
+
+@keyframes pulse-stage-vt-out-snappy {
+  0% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(0.988);
+    filter: blur(2px);
+  }
+}
+
+@keyframes pulse-stage-vt-in-snappy {
+  0% {
+    opacity: 0;
+    transform: scale(1.008);
+    filter: blur(2px);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+    filter: blur(0px);
+  }
+}
+
+html[data-pulse-stage-vt="hyper"]::view-transition-old(pulse-stage) {
+  animation: pulse-stage-vt-out-hyper 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+html[data-pulse-stage-vt="hyper"]::view-transition-new(pulse-stage) {
+  animation: pulse-stage-vt-in-hyper 310ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+html[data-pulse-stage-vt="snappy"]::view-transition-old(pulse-stage) {
+  animation: pulse-stage-vt-out-snappy 150ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+html[data-pulse-stage-vt="snappy"]::view-transition-new(pulse-stage) {
+  animation: pulse-stage-vt-in-snappy 190ms cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
 .holo-nav-fx {
@@ -720,13 +776,11 @@ code,
   transform: scale(0.96);
 }
 
-[data-motion="reduced"] .holo-card-fx:hover,
-[data-motion="reduced"] .holo-card-fx:active,
 [data-motion="reduced"] .holo-nav-fx:hover,
 [data-motion="reduced"] .holo-nav-fx:active {
   transform: none;
 }
 
-[data-motion="reduced"] .holo-card-fx::before {
-  display: none;
+[data-motion="reduced"] .animate-shine {
+  animation: none !important;
 }

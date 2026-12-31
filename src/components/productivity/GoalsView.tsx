@@ -1,9 +1,11 @@
 import React, { useState } from "react";
+import { useAutoAnimate } from "@formkit/auto-animate/react";
 import { AnimatePresence, motion } from "motion/react";
 import { CheckCircle2, Plus, Target, Trash2 } from "lucide-react";
 import { springs } from "../../lib/motion";
 import { api } from "../../lib/tauri";
 import { usePulse } from "../../store/PulseContext";
+import { MagicCard } from "../fx";
 
 const COLORS = ["#6366F1", "#10B981", "#F43F5E", "#F59E0B", "#06B6D4", "#A855F7"];
 
@@ -17,6 +19,7 @@ export const GoalsView: React.FC = () => {
   const [targetVal, setTargetVal] = useState(100);
   const [unit, setUnit] = useState("%");
   const [color, setColor] = useState(COLORS[0]);
+  const [goalsGridRef] = useAutoAnimate<HTMLDivElement>({ duration: 240, easing: "ease-out" });
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -158,20 +161,19 @@ export const GoalsView: React.FC = () => {
         )}
       </AnimatePresence>
 
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+      <div ref={goalsGridRef} className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         {goals.map((g) => {
           const linked = tasks.filter((t) => t.goal_id === g.id);
           return (
-            <motion.div
+            <MagicCard
               key={g.id}
-              layout="position"
-              transition={springs.layout}
-              className="rounded-2xl border p-4 space-y-3 flex flex-col surface-card"
-              style={{
-                backgroundColor: "var(--bg-surface)",
-                borderColor: "var(--border-subtle)",
-                boxShadow: "var(--shadow-card)",
-              }}
+              data-gsap-stagger
+              gradientFrom={g.color}
+              gradientTo="#22d3ee"
+              gradientColor={`${g.color}1f`}
+              gradientSize={260}
+              className="rounded-2xl"
+              innerClassName="p-4 space-y-3 flex flex-col"
             >
               <div className="flex items-start justify-between gap-3">
                 <div className="space-y-1">
@@ -270,7 +272,7 @@ export const GoalsView: React.FC = () => {
                   ))}
                 </div>
               )}
-            </motion.div>
+            </MagicCard>
           );
         })}
       </div>

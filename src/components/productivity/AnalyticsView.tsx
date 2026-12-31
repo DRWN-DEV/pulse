@@ -1,6 +1,7 @@
 import React from "react";
 import { AlertCircle, BarChart3, CheckCircle2, Clock, Workflow } from "lucide-react";
 import { usePulse } from "../../store/PulseContext";
+import { HyperText, NumberTicker, SpotlightCard } from "../fx";
 
 export const AnalyticsView: React.FC = () => {
   const { analytics, automations, automationStatus } = usePulse();
@@ -22,26 +23,42 @@ export const AnalyticsView: React.FC = () => {
   const kpis = [
     {
       label: "Completed This Week",
+      numValue: analytics.completed_this_week,
+      decimals: 0,
+      suffix: "",
       value: String(analytics.completed_this_week),
       sub: `${analytics.completed_today} today · ${analytics.completed_this_month} month`,
+      color: "#34D399",
       icon: <CheckCircle2 className="w-4 h-4 text-emerald-400" />,
     },
     {
       label: "Focus Hours (7d)",
+      numValue: Number((analytics.focus_mins_week / 60).toFixed(1)),
+      decimals: 1,
+      suffix: "h",
       value: `${(analytics.focus_mins_week / 60).toFixed(1)}h`,
       sub: `${analytics.focus_mins_today} mins logged today`,
+      color: "#818CF8",
       icon: <Clock className="w-4 h-4 text-indigo-400" />,
     },
     {
       label: "Active Automations",
+      numValue: null as number | null,
+      decimals: 0,
+      suffix: "",
       value: `${enabledFlows}/${automations.length}`,
       sub: `${totalRuns} total Rust workflow run(s)`,
+      color: "#FBBF24",
       icon: <Workflow className="w-4 h-4 text-amber-400" />,
     },
     {
       label: "Overdue Queue",
+      numValue: analytics.overdue_count,
+      decimals: 0,
+      suffix: "",
       value: String(analytics.overdue_count),
       sub: analytics.overdue_count === 0 ? "Completely clear!" : "Review in Today / Rollover",
+      color: "#FB7185",
       icon: <AlertCircle className="w-4 h-4 text-rose-400" />,
     },
   ];
@@ -51,7 +68,9 @@ export const AnalyticsView: React.FC = () => {
       <div>
         <h1 className="text-xl font-semibold tracking-tight flex items-center gap-2">
           <BarChart3 className="w-5 h-5" style={{ color: "var(--accent)" }} />
-          Productivity Analytics
+          <HyperText as="span" duration={420}>
+            Productivity Analytics
+          </HyperText>
         </h1>
         <p className="text-xs mt-0.5" style={{ color: "var(--text-muted)" }}>
           Real-time SQLite WAL rollups across multi-horizon tasks, focus sessions, tags, and automated workflows.
@@ -61,20 +80,33 @@ export const AnalyticsView: React.FC = () => {
       {/* KPI Row */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
         {kpis.map((k) => (
-          <div
+          <SpotlightCard
             key={k.label}
-            className="rounded-2xl border p-4 space-y-1.5"
-            style={{ backgroundColor: "var(--bg-surface)", borderColor: "var(--border-subtle)" }}
+            data-gsap-stagger
+            spotlightColor={k.color}
+            intensity={0.14}
+            borderGlow={0.55}
+            proximity={64}
+            className="rounded-2xl p-4 space-y-1.5"
           >
             <div className="flex items-center justify-between text-xs" style={{ color: "var(--text-muted)" }}>
               <span>{k.label}</span>
               {k.icon}
             </div>
-            <div className="text-2xl font-bold font-mono tracking-tight">{k.value}</div>
+            <div className="text-2xl font-bold font-mono tracking-tight">
+              {k.numValue !== null ? (
+                <>
+                  <NumberTicker value={k.numValue} decimalPlaces={k.decimals} />
+                  {k.suffix}
+                </>
+              ) : (
+                k.value
+              )}
+            </div>
             <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>
               {k.sub}
             </div>
-          </div>
+          </SpotlightCard>
         ))}
       </div>
 
