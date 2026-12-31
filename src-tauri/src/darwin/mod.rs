@@ -4,8 +4,9 @@ use crate::llm::LocalLlmManager;
 use crate::mcp::ai::run_intelligence_prompt;
 use crate::mcp::McpManager;
 use crate::models::{
-    DarwinAbsorbInput, DarwinAskRequest, DarwinAskResponse, DarwinConstellation,
-    DarwinEvolutionEvent, DarwinGraphPayload, DarwinNode, DarwinUpdateNodeInput, TrendCluster,
+    DarwinAbsorbInput, DarwinAskRequest, DarwinAskResponse, DarwinCleanupCandidate,
+    DarwinCleanupReport, DarwinConstellation, DarwinDiscardResult, DarwinEvolutionEvent,
+    DarwinGraphPayload, DarwinNode, DarwinOrganizeResult, DarwinUpdateNodeInput, TrendCluster,
 };
 use chrono::Utc;
 use regex::Regex;
@@ -104,7 +105,7 @@ impl DarwinManager {
             content,
             "",
             &concepts,
-            if kind == "synthesis" { 0.92 } else { 0.76 },
+            if kind == "synthesis" || kind == "research" { 0.92 } else { 0.76 },
             0.96,
             gen,
             input.pinned.unwrap_or(false),
@@ -112,6 +113,31 @@ impl DarwinManager {
             y,
             &emb,
         )?;
+
+        let (auto_dom, auto_folder, auto_tier, auto_q) = classify_star_taxonomy(
+            &kind,
+            &final_title,
+            content,
+            &concepts,
+            node.importance,
+            node.pinned,
+            0,
+        );
+        let final_dom = input
+            .domain
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(auto_dom);
+        let final_folder = input
+            .folder
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(auto_folder);
+        let final_tier = input
+            .tier
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(auto_tier);
+        let _ = self
+            .db
+            .update_darwin_taxonomy(&node.id, &final_dom, &final_folder, &final_tier, auto_q);
 
         self.link_star_to_galaxy(&node, &emb)?;
         let _ = self.rebuild_constellations(gen);
@@ -226,6 +252,23 @@ impl DarwinManager {
                 y,
                 &emb,
             ) {
+                let folder = match c.category.as_str() {
+                    "ai_tech" => "AI & Tech",
+                    "viral_creator" => "Viral & Creator",
+                    "dev_oss" => "Dev & OSS",
+                    "business" => "Business & Launches",
+                    "news" => "World & Tech News",
+                    _ => "Breakout Signals",
+                };
+                let q = (0.55 + (c.momentum_score / 250.0) + (c.convergence_count as f64 * 0.05))
+                    .clamp(0.45, 0.98);
+                let _ = self.db.update_darwin_taxonomy(
+                    &node.id,
+                    "Trends & Signals",
+                    folder,
+                    "research",
+                    q,
+                );
                 let _ = self.link_star_to_galaxy(&node, &emb);
                 if created {
                     added += 1;
@@ -996,6 +1039,214 @@ impl DarwinManager {
     }
 
     /// Organizes stars into luminous named Constellations around semantic themes and celestial sectors.
+    /// Soft-discard (send to Trash) or permanently delete one or many DARWIN stars.
+    pub fn discard_nodes(
+        &self,
+        app: Option<&AppHandle>,
+        ids: &[String],
+        permanent: bool,
+    ) -> Result<DarwinDiscardResult, String> {
+        let count = self.db.discard_darwin_nodes(ids, permanent)?;
+        let gen = self.db.get_darwin_generation();
+        let _ = self.rebuild_constellations(gen);
+        if let Some(a) = app {
+            let _ = a.emit("pulse://darwin-updated", ());
+            let _ = a.emit("pulse://external-data-mutated", ());
+        }
+        Ok(DarwinDiscardResult {
+            discarded_count: count,
+            permanent,
+        })
+    }
+
+    /// Restore previously soft-discarded stars from DARWIN Trash back into the live constellation.
+    pub fn restore_nodes(
+        &self,
+        app: Option<&AppHandle>,
+        ids: &[String],
+    ) -> Result<i64, String> {
+        let count = self.db.restore_darwin_nodes(ids)?;
+        let gen = self.db.get_darwin_generation();
+        let _ = self.rebuild_constellations(gen);
+        if let Some(a) = app {
+            let _ = a.emit("pulse://darwin-updated", ());
+            let _ = a.emit("pulse://external-data-mutated", ());
+        }
+        Ok(count)
+    }
+
+    /// Permanently empty DARWIN Trash.
+    pub fn purge_trash(&self, app: Option<&AppHandle>) -> Result<i64, String> {
+        let count = self.db.purge_discarded_darwin_nodes()?;
+        if let Some(a) = app {
+            let _ = a.emit("pulse://darwin-updated", ());
+            let _ = a.emit("pulse://external-data-mutated", ());
+        }
+        Ok(count)
+    }
+
+    /// Structurally organize every star across DARWIN's Knowledge Vault into clean Domains, Folders,
+    /// Tiers (`core` | `research` | `inbox` | `archived`), and updated signal-to-noise quality scores.
+    pub fn auto_organize_vault(
+        &self,
+        app: Option<&AppHandle>,
+    ) -> Result<DarwinOrganizeResult, String> {
+        let nodes = self.db.list_darwin_nodes()?;
+        let edges = self.db.list_darwin_edges()?;
+        let mut degree: HashMap<&str, usize> = HashMap::new();
+        for e in &edges {
+            *degree.entry(e.source_id.as_str()).or_insert(0) += 1;
+            *degree.entry(e.target_id.as_str()).or_insert(0) += 1;
+        }
+        let mut domains: HashSet<String> = HashSet::new();
+        let mut organized = 0i64;
+        for n in &nodes {
+            let deg = degree.get(n.id.as_str()).copied().unwrap_or(0);
+            let (dom, folder, tier, q) = classify_star_taxonomy(
+                &n.kind,
+                &n.title,
+                &n.content,
+                &n.concepts,
+                n.importance,
+                n.pinned,
+                deg,
+            );
+            // Respect user-pinned/customized non-default domains while refreshing folder/quality
+            let final_dom = if n.pinned && !n.domain.trim().is_empty() && n.domain != "General" {
+                n.domain.clone()
+            } else {
+                dom
+            };
+            let final_folder = if n.pinned && !n.folder.trim().is_empty() && n.folder != "Inbox" {
+                n.folder.clone()
+            } else {
+                folder
+            };
+            let final_tier = if n.pinned { "core".to_string() } else { tier };
+            self.db
+                .update_darwin_taxonomy(&n.id, &final_dom, &final_folder, &final_tier, q)?;
+            domains.insert(final_dom);
+            organized += 1;
+        }
+        let gen = self.db.get_darwin_generation();
+        let _ = self.rebuild_constellations(gen);
+        if let Some(a) = app {
+            let _ = a.emit("pulse://darwin-updated", ());
+        }
+        Ok(DarwinOrganizeResult {
+            organized_count: organized,
+            domains_count: domains.len() as i64,
+        })
+    }
+
+    /// Audit the Knowledge Vault for near-duplicate stars (e.g. "Wash my car" vs "Wash the car")
+    /// and low-signal/ephemeral clutter ready for 1-click discard.
+    pub fn find_cleanup_candidates(&self) -> Result<DarwinCleanupReport, String> {
+        let nodes = self.db.list_darwin_nodes()?;
+        let edges = self.db.list_darwin_edges()?;
+        let mut degree: HashMap<&str, usize> = HashMap::new();
+        for e in &edges {
+            *degree.entry(e.source_id.as_str()).or_insert(0) += 1;
+            *degree.entry(e.target_id.as_str()).or_insert(0) += 1;
+        }
+
+        // Order best/canonical stars first (pinned -> richest content -> highest connectivity)
+        let mut ranked: Vec<&DarwinNode> = nodes.iter().collect();
+        ranked.sort_by(|a, b| {
+            let sa = (if a.pinned { 100.0 } else { 0.0 })
+                + a.importance * 10.0
+                + (a.content.len().min(600) as f64) * 0.01
+                + (*degree.get(a.id.as_str()).unwrap_or(&0) as f64) * 0.5;
+            let sb = (if b.pinned { 100.0 } else { 0.0 })
+                + b.importance * 10.0
+                + (b.content.len().min(600) as f64) * 0.01
+                + (*degree.get(b.id.as_str()).unwrap_or(&0) as f64) * 0.5;
+            sb.partial_cmp(&sa).unwrap_or(std::cmp::Ordering::Equal)
+        });
+
+        let mut duplicates: Vec<DarwinCleanupCandidate> = Vec::new();
+        let mut dup_ids: HashSet<String> = HashSet::new();
+        let mut canonical_tokens: Vec<(&DarwinNode, HashSet<String>, String)> = Vec::new();
+
+        for n in &ranked {
+            let toks = normalize_title_tokens(&n.title);
+            let norm_str = toks.iter().cloned().collect::<Vec<_>>().join(" ");
+            let mut matched_canon: Option<&DarwinNode> = None;
+            if !n.pinned && !toks.is_empty() {
+                for (canon, c_toks, c_norm) in &canonical_tokens {
+                    if canon.id == n.id {
+                        continue;
+                    }
+                    let sim = token_jaccard(&toks, c_toks);
+                    let same_stem = !norm_str.is_empty() && norm_str == *c_norm;
+                    if same_stem || (toks.len() >= 2 && sim >= 0.72) {
+                        matched_canon = Some(*canon);
+                        break;
+                    }
+                }
+            }
+            if let Some(canon) = matched_canon {
+                dup_ids.insert(n.id.clone());
+                duplicates.push(DarwinCleanupCandidate {
+                    node_id: n.id.clone(),
+                    title: n.title.clone(),
+                    kind: n.kind.clone(),
+                    domain: n.domain.clone(),
+                    quality_score: n.quality_score,
+                    reason: format!("Near-duplicate of \"{}\"", canon.title),
+                    duplicate_of_id: Some(canon.id.clone()),
+                    duplicate_of_title: Some(canon.title.clone()),
+                });
+            } else {
+                canonical_tokens.push((*n, toks, norm_str));
+            }
+        }
+
+        let mut low_signal: Vec<DarwinCleanupCandidate> = Vec::new();
+        for n in &nodes {
+            if n.pinned || dup_ids.contains(&n.id) || n.kind == "synthesis" || n.kind == "research" {
+                continue;
+            }
+            let deg = degree.get(n.id.as_str()).copied().unwrap_or(0);
+            let (_, _, _, q) = classify_star_taxonomy(
+                &n.kind,
+                &n.title,
+                &n.content,
+                &n.concepts,
+                n.importance,
+                n.pinned,
+                deg,
+            );
+            let tiny_ephemeral = n.kind == "task" && n.content.trim().len() < 40 && deg <= 2;
+            if q < 0.38 || tiny_ephemeral || (n.content.trim().len() < 24 && deg == 0) {
+                let reason = if tiny_ephemeral {
+                    "Short ephemeral task clutter (low long-term memory value)".to_string()
+                } else if deg == 0 && n.content.trim().len() < 24 {
+                    "Isolated stub with minimal content & 0 synapses".to_string()
+                } else {
+                    format!("Low signal-to-noise score ({}%)", (q * 100.0).round() as i64)
+                };
+                low_signal.push(DarwinCleanupCandidate {
+                    node_id: n.id.clone(),
+                    title: n.title.clone(),
+                    kind: n.kind.clone(),
+                    domain: n.domain.clone(),
+                    quality_score: q,
+                    reason,
+                    duplicate_of_id: None,
+                    duplicate_of_title: None,
+                });
+            }
+        }
+
+        let total = (duplicates.len() + low_signal.len()) as i64;
+        Ok(DarwinCleanupReport {
+            duplicates,
+            low_signal,
+            total_candidates: total,
+        })
+    }
+
     pub fn rebuild_constellations(&self, gen: i64) -> Result<Vec<DarwinConstellation>, String> {
         let nodes = self.db.list_darwin_nodes()?;
         if nodes.is_empty() {
@@ -1267,6 +1518,132 @@ fn capitalize_words(s: &str) -> String {
         .join(" ")
 }
 
+/// Deterministic structural Knowledge Vault classifier for massive-scale organization.
+/// Returns `(domain, folder, tier, quality_score)`.
+pub fn classify_star_taxonomy(
+    kind: &str,
+    title: &str,
+    content: &str,
+    concepts: &[String],
+    importance: f64,
+    pinned: bool,
+    degree: usize,
+) -> (String, String, String, f64) {
+    let lc = format!("{} {} {}", title, content, concepts.join(" ")).to_ascii_lowercase();
+    let has = |terms: &[&str]| terms.iter().any(|t| lc.contains(t));
+
+    let (domain, folder) = match kind {
+        "research" => (
+            "Deep Research".to_string(),
+            if has(&["ai", "llm", "model", "agent", "gpu", "cuda", "neural"]) {
+                "AI & Frontier Tech".to_string()
+            } else if has(&["market", "growth", "business", "startup", "viral", "creator"]) {
+                "Market & Growth".to_string()
+            } else {
+                "Research Reports".to_string()
+            },
+        ),
+        "trend" => (
+            "Trends & Signals".to_string(),
+            if has(&["ai", "llm", "agent", "model", "gpu"]) {
+                "AI & Tech".to_string()
+            } else if has(&["rust", "github", "code", "open source", "api", "linux"]) {
+                "Dev & OSS".to_string()
+            } else if has(&["tiktok", "youtube", "reel", "viral", "creator", "social"]) {
+                "Viral & Creator".to_string()
+            } else {
+                "Breakout Signals".to_string()
+            },
+        ),
+        "storyboard" | "capture" => (
+            "Creative Studio".to_string(),
+            if kind == "storyboard" {
+                "Storyboards & Reels".to_string()
+            } else {
+                "Captions & Clips".to_string()
+            },
+        ),
+        "goal" => ("Strategy & Goals".to_string(), "OKRs & Milestones".to_string()),
+        "task" => (
+            "Daily Operations".to_string(),
+            if has(&["video", "reel", "script", "tiktok", "post", "content"]) {
+                "Content Production".to_string()
+            } else if has(&["code", "rust", "bug", "deploy", "build", "api"]) {
+                "Engineering Tasks".to_string()
+            } else {
+                "Action Queue".to_string()
+            },
+        ),
+        "synthesis" => ("Strategy & Goals".to_string(), "DARWIN Syntheses".to_string()),
+        _ => {
+            if has(&["rust", "typescript", "tauri", "mcp", "cuda", "sqlite", "api", "code", "agent", "llm"]) {
+                ("Engineering & Code".to_string(), "Architecture & Systems".to_string())
+            } else if has(&["tiktok", "instagram", "youtube", "reel", "hook", "script", "storyboard"]) {
+                ("Creative Studio".to_string(), "Content Ideas".to_string())
+            } else if has(&["goal", "strategy", "launch", "roadmap", "plan", "revenue"]) {
+                ("Strategy & Goals".to_string(), "Strategic Briefs".to_string())
+            } else if kind == "note" {
+                ("Personal Notes".to_string(), "Scratchpad Vault".to_string())
+            } else {
+                ("General".to_string(), "Inbox".to_string())
+            }
+        }
+    };
+
+    let content_len = content.trim().len();
+    let mut quality = 0.25 + importance.clamp(0.0, 1.0) * 0.28;
+    if content_len >= 240 {
+        quality += 0.24;
+    } else if content_len >= 80 {
+        quality += 0.14;
+    } else if content_len < 24 {
+        quality -= 0.14;
+    }
+    quality += (degree.min(6) as f64) * 0.04;
+    if pinned || kind == "synthesis" || kind == "research" {
+        quality += 0.18;
+    }
+    if kind == "task" && content_len < 40 {
+        quality -= 0.18;
+    }
+    quality = quality.clamp(0.08, 1.0);
+
+    let tier = if pinned || kind == "synthesis" || kind == "goal" || quality >= 0.80 {
+        "core".to_string()
+    } else if kind == "research" || kind == "trend" {
+        "research".to_string()
+    } else if quality < 0.35 {
+        "archived".to_string()
+    } else {
+        "inbox".to_string()
+    };
+
+    (domain, folder, tier, (quality * 100.0).round() / 100.0)
+}
+
+fn normalize_title_tokens(title: &str) -> HashSet<String> {
+    const TINY_NOISE: &[&str] = &["the", "a", "an", "my", "our", "your", "to", "for", "of", "in", "on", "at", "is", "it"];
+    title
+        .to_ascii_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| w.len() >= 2 && !TINY_NOISE.contains(w))
+        .map(str::to_string)
+        .collect()
+}
+
+fn token_jaccard(a: &HashSet<String>, b: &HashSet<String>) -> f64 {
+    if a.is_empty() || b.is_empty() {
+        return 0.0;
+    }
+    let inter = a.intersection(b).count() as f64;
+    let union = a.union(b).count() as f64;
+    if union <= 0.0 {
+        0.0
+    } else {
+        inter / union
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1293,6 +1670,9 @@ mod tests {
                         pinned: Some(true),
                         run_ai_enrich: Some(false),
                         ai_engine: None,
+                        domain: None,
+                        folder: None,
+                        tier: None,
                     },
                 )
                 .await
@@ -1309,6 +1689,9 @@ mod tests {
                         pinned: Some(false),
                         run_ai_enrich: Some(false),
                         ai_engine: None,
+                        domain: None,
+                        folder: None,
+                        tier: None,
                     },
                 )
                 .await
@@ -1344,6 +1727,64 @@ mod tests {
             assert!(resp.activated_node_ids.contains(&n1.id));
             assert!(resp.activated_node_ids.contains(&n2.id));
             assert!(!resp.activated_edge_ids.is_empty());
+
+            // Verify duplicate/noise detection ("Wash my car" vs "Wash the car") + soft-discard + restore!
+            let car1 = darwin
+                .absorb_thought(
+                    None,
+                    DarwinAbsorbInput {
+                        title: "Wash my car".into(),
+                        content: "Quick errand".into(),
+                        kind: Some("task".into()),
+                        concepts: None,
+                        pinned: Some(false),
+                        run_ai_enrich: Some(false),
+                        ai_engine: None,
+                        domain: None,
+                        folder: None,
+                        tier: None,
+                    },
+                )
+                .await
+                .expect("absorb car1");
+            let car2 = darwin
+                .absorb_thought(
+                    None,
+                    DarwinAbsorbInput {
+                        title: "Wash the car".into(),
+                        content: "".into(),
+                        kind: Some("task".into()),
+                        concepts: None,
+                        pinned: Some(false),
+                        run_ai_enrich: Some(false),
+                        ai_engine: None,
+                        domain: None,
+                        folder: None,
+                        tier: None,
+                    },
+                )
+                .await
+                .expect("absorb car2");
+            let audit = darwin.find_cleanup_candidates().expect("cleanup audit");
+            assert!(
+                audit.duplicates.iter().any(|d| d.node_id == car2.id || d.node_id == car1.id),
+                "Expected Wash my car / Wash the car flagged as duplicate: {:?}",
+                audit.duplicates
+            );
+            let disc = darwin
+                .discard_nodes(None, std::slice::from_ref(&car2.id), false)
+                .expect("soft discard");
+            assert_eq!(disc.discarded_count, 1);
+            let graph_after = darwin.get_graph().expect("graph after discard");
+            assert_eq!(graph_after.discarded_count, 1);
+            assert!(!graph_after.nodes.iter().any(|n| n.id == car2.id));
+            let restored = darwin
+                .restore_nodes(None, std::slice::from_ref(&car2.id))
+                .expect("restore");
+            assert_eq!(restored, 1);
+            let org = darwin.auto_organize_vault(None).expect("organize vault");
+            assert!(org.organized_count >= 4);
+            assert!(org.domains_count >= 2);
         });
 
         let _ = std::fs::remove_dir_all(&dir);

@@ -10,12 +10,15 @@ import {
   Dna,
   Download,
   FileText,
+  FolderTree,
+  Globe,
   Headphones,
   History,
   Link2,
   ListTodo,
   Mic,
   MicOff,
+  Orbit,
   Pin,
   Plus,
   Radio,
@@ -54,6 +57,8 @@ import { MicSelectorPopover } from "../common/MicSelectorPopover";
 import { SandboxedWidgetFrame } from "../common/SandboxedWidgetFrame";
 import { AiTelemetryCockpit } from "../llm/AiTelemetryCockpit";
 import { ConstellationCanvas, DARWIN_KIND_COLORS } from "./ConstellationCanvas";
+import { DarwinDeepResearchPanel } from "./DarwinDeepResearchPanel";
+import { DarwinVaultPanel } from "./DarwinVaultPanel";
 
 const LocalLlmView = lazy(() =>
   import("../llm/LocalLlmView").then((m) => ({ default: m.LocalLlmView }))
@@ -178,6 +183,7 @@ export const DarwinBrainView: React.FC = () => {
     darwinGraph,
     refreshDarwin,
     setSection,
+    openBrowserUrl,
     openCalendarOnDate,
     handoffToTask,
     publishFlowThread,
@@ -231,10 +237,25 @@ export const DarwinBrainView: React.FC = () => {
   } = useDarwinChat();
 
   // 3D Constellation Local View State
+  const [stageMode, setStageMode] = useState<"galaxy" | "vault" | "research">("galaxy");
+  const [researchSeedQuery, setResearchSeedQuery] = useState("");
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [constellationFilter, setConstellationFilter] = useState<string>("all");
   const [searchTerm, setSearchTerm] = useState("");
   const [showAbsorbBar, setShowAbsorbBar] = useState(false);
+
+  // Listen for cross-app Deep Research triggers (e.g. from Trends Radar!)
+  useEffect(() => {
+    const onDeepResearch = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ query?: string }>).detail;
+      if (detail?.query) {
+        setResearchSeedQuery(detail.query);
+      }
+      setStageMode("research");
+    };
+    window.addEventListener("pulse:darwin-deep-research", onDeepResearch);
+    return () => window.removeEventListener("pulse:darwin-deep-research", onDeepResearch);
+  }, []);
 
   // Instant Cosmic Absorb form
   const [absTitle, setAbsTitle] = useState("");
@@ -614,8 +635,10 @@ export const DarwinBrainView: React.FC = () => {
 
   return (
     <div className="h-full w-full flex overflow-hidden relative" style={{ backgroundColor: "#03060E" }}>
-      {/* LEFT STAGE: FULL-BLEED 3D FLOATING LIVING CONSTELLATIONS */}
-      <div className="flex-1 min-w-0 h-full relative overflow-hidden">
+      {/* LEFT STAGE: FULL-BLEED 3D CONSTELLATIONS · STRUCTURED KNOWLEDGE VAULT · DEEP RESEARCH */}
+      <div className="flex-1 min-w-0 h-full relative overflow-hidden flex flex-col">
+        {stageMode === "galaxy" ? (
+        <div className="flex-1 min-h-0 relative overflow-hidden">
         <ConstellationCanvas
           nodes={filteredNodes}
           edges={filteredEdges}
@@ -629,6 +652,16 @@ export const DarwinBrainView: React.FC = () => {
           voiceVisualRef={voiceVisualRef}
           onSelectNode={handleSelectNode}
           onPinNodePosition={handlePinNodePosition}
+          onDiscardNode={async (nid) => {
+            try {
+              await api.darwinDiscardNodes([nid], false);
+              setSelectedNodeId(null);
+              await refreshDarwin();
+              pushToast("Moved star to DARWIN Trash (recoverable in Knowledge Vault)", "info");
+            } catch (err) {
+              pushToast(`Discard failed: ${String(err)}`, "error");
+            }
+          }}
         />
 
         {/* FLOATING HOLOGRAPHIC VOICE LINK HUD (Bottom-Center of 3D Constellation, 0 MB GPU VRAM) */}
@@ -849,14 +882,39 @@ export const DarwinBrainView: React.FC = () => {
 
         {/* UNIFIED NON-OVERLAPPING TOP GALAXY CONTROL BAR */}
         <div className="absolute top-3 left-3 right-3 z-10 flex items-center justify-between gap-2 flex-wrap pointer-events-none">
-          {/* Left: Search & Sector Filter */}
+          {/* Left: Stage Mode Switcher (3D Galaxy | Vault | Deep Research) + Search & Sector Filter */}
           <div
-            className="pointer-events-auto flex items-center gap-1.5 p-1 rounded-2xl border backdrop-blur-xl shadow-lg max-w-full"
+            className="pointer-events-auto flex items-center gap-1.5 p-1 rounded-2xl border backdrop-blur-xl shadow-lg max-w-full flex-wrap"
             style={{
-              backgroundColor: "rgba(5, 9, 20, 0.84)",
-              borderColor: "rgba(148, 163, 184, 0.18)",
+              backgroundColor: "rgba(5, 9, 20, 0.86)",
+              borderColor: "rgba(34, 211, 238, 0.22)",
             }}
           >
+            <div className="inline-flex items-center gap-0.5 bg-slate-950/75 p-0.5 rounded-xl border border-cyan-500/15">
+              {(
+                [
+                  { id: "galaxy" as const, label: "3D Galaxy", icon: <Orbit className="w-3 h-3" /> },
+                  { id: "vault" as const, label: "Vault", icon: <FolderTree className="w-3 h-3" /> },
+                  { id: "research" as const, label: "Deep Research", icon: <Globe className="w-3 h-3" /> },
+                ] as const
+              ).map((m) => (
+                <button
+                  key={m.id}
+                  type="button"
+                  data-noca-label={`DARWIN ${m.label}`}
+                  onClick={() => setStageMode(m.id)}
+                  className={`h-6 px-2 rounded-lg text-[10.5px] font-semibold flex items-center gap-1 cursor-pointer transition-all ${
+                    stageMode === m.id
+                      ? "bg-cyan-500/22 text-cyan-200 border border-cyan-400/40"
+                      : "text-slate-400 hover:text-slate-200 border border-transparent"
+                  }`}
+                >
+                  {m.icon}
+                  {m.label}
+                </button>
+              ))}
+            </div>
+            <span className="h-4 w-[1px] bg-cyan-400/20 shrink-0" />
             <div className="flex items-center gap-1.5 px-2 h-7">
               <Search className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
               <input
@@ -1068,18 +1126,19 @@ export const DarwinBrainView: React.FC = () => {
                   </button>
                   <button
                     type="button"
+                    data-noca-label="Discard Star"
                     onClick={async () => {
                       try {
-                        await api.darwinDeleteNode(selectedNode.id);
+                        await api.darwinDiscardNodes([selectedNode.id], false);
                         setSelectedNodeId(null);
                         await refreshDarwin();
-                        pushToast("Deleted star", "info");
+                        pushToast("Discarded star to DARWIN Trash (recoverable in Vault)", "info");
                       } catch (err) {
-                        pushToast(`Could not delete star: ${String(err)}`, "error");
+                        pushToast(`Could not discard star: ${String(err)}`, "error");
                       }
                     }}
                     className="p-1 rounded-lg hover:bg-rose-500/15 text-slate-400 hover:text-rose-400 cursor-pointer"
-                    title="Delete star"
+                    title="Discard useless star to DARWIN Trash"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
                   </button>
@@ -1282,6 +1341,74 @@ export const DarwinBrainView: React.FC = () => {
             </motion.div>
           )}
         </AnimatePresence>
+        </div>
+        ) : (
+        <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+          {/* Sleek Mode Switcher Bar for Vault & Deep Research views */}
+          <div className="px-3.5 py-2 border-b border-cyan-500/18 bg-[#050a16] flex items-center justify-between gap-2 shrink-0">
+            <div className="inline-flex items-center gap-0.5 bg-slate-950/90 p-0.5 rounded-xl border border-cyan-500/20">
+              {(
+                [
+                  { id: "galaxy" as const, label: "3D Galaxy", icon: <Orbit className="w-3 h-3" /> },
+                  { id: "vault" as const, label: "Knowledge Vault", icon: <FolderTree className="w-3 h-3" /> },
+                  { id: "research" as const, label: "Deep Research · OpenClaw", icon: <Globe className="w-3 h-3" /> },
+                ] as const
+              ).map((m) => (
+                <button
+                  key={m.id}
+                  type="button"
+                  data-noca-label={`DARWIN ${m.label}`}
+                  onClick={() => setStageMode(m.id)}
+                  className={`h-7 px-2.5 rounded-lg text-[11px] font-semibold flex items-center gap-1.5 cursor-pointer transition-all ${
+                    stageMode === m.id
+                      ? "bg-cyan-500/22 text-cyan-200 border border-cyan-400/40"
+                      : "text-slate-400 hover:text-slate-200 border border-transparent"
+                  }`}
+                >
+                  {m.icon}
+                  {m.label}
+                </button>
+              ))}
+            </div>
+            <span className="text-[10px] font-mono text-slate-400">
+              {nodes.length} stars · {darwinGraph?.domains?.length ?? 0} domains ·{" "}
+              {darwinGraph?.discarded_count ?? 0} trash
+            </span>
+          </div>
+
+          <div className="flex-1 min-h-0 overflow-hidden">
+            {stageMode === "vault" ? (
+              <DarwinVaultPanel
+                nodes={nodes}
+                edges={edges}
+                domains={darwinGraph?.domains ?? []}
+                discardedCount={darwinGraph?.discarded_count ?? 0}
+                onIsolateIn3D={(nid) => {
+                  setStageMode("galaxy");
+                  setSelectedNodeId(nid);
+                  setFlyToNodeId(nid);
+                }}
+                onRefresh={refreshDarwin}
+                onToast={pushToast}
+              />
+            ) : (
+              <DarwinDeepResearchPanel
+                initialQuery={researchSeedQuery}
+                defaultAiEngine={settings.ai_provider === "local" ? "auto" : settings.ai_provider}
+                onIsolateStar={(nid) => {
+                  setStageMode("galaxy");
+                  setSelectedNodeId(nid);
+                  setFlyToNodeId(nid);
+                  setActivatedNodeIds([nid]);
+                }}
+                onOpenBrowserUrl={(url) => void openBrowserUrl(url)}
+                onRefreshDarwin={refreshDarwin}
+                onToast={pushToast}
+              />
+            )}
+          </div>
+        </div>
+        )}
       </div>
 
       {/* LIVING VERTICAL SYNAPSE CONDUIT BRIDGE (Connects 3D Galaxy directly into DARWIN Chat) */}

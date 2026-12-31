@@ -21,12 +21,13 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 const REF_SAMPLE_RATE: u32 = 16_000;
-const REF_RING_CAPACITY: usize = 6_400; // 400 ms @ 16 kHz
+const REF_RING_CAPACITY: usize = 9_600; // 600 ms @ 16 kHz (covers Realtek/USB/Bluetooth WASAPI buffers!)
 const AEC_TAPS: usize = 192; // 12 ms dense filter centered around auto-locked acoustic lag
-const MAX_LAG_SAMPLES: usize = 2_880; // 180 ms max desktop WASAPI + air acoustic delay
+const MAX_LAG_SAMPLES: usize = 5_120; // 320 ms max desktop/BT acoustic delay
 const LAG_SEARCH_STEP: usize = 16; // 1 ms coarse search stride
+const ENV_RING_CAPACITY: usize = 14; // 280 ms loudness-envelope correlation window
 
-/// Shared time-aligned 16 kHz far-end speaker playback monitor.
+/// Shared time-aligned 16 kHz far-end speaker playback monitor + click-free atomic ducking gain.
 /// Fed directly from `DuplexGatedSource::next()` as the OS DAC consumes audio.
 #[derive(Clone)]
 pub struct FarEndPlaybackRef {
@@ -34,6 +35,9 @@ pub struct FarEndPlaybackRef {
     far_rms_bits: Arc<AtomicU32>,
     far_recent_peak_bits: Arc<AtomicU32>,
     active_sources: Arc<AtomicU32>,
+    /// Target real-time ducking gain `[0.10..=1.0]` used by `ActiveDuckProbe` to physically prove
+    /// whether mic audio on open speakers is DARWIN's own speaker echo vs real human speech!
+    duck_gain_bits: Arc<AtomicU32>,
 }
 
 impl Default for FarEndPlaybackRef {
@@ -49,7 +53,18 @@ impl FarEndPlaybackRef {
             far_rms_bits: Arc::new(AtomicU32::new(0.0f32.to_bits())),
             far_recent_peak_bits: Arc::new(AtomicU32::new(0.0f32.to_bits())),
             active_sources: Arc::new(AtomicU32::new(0)),
+            duck_gain_bits: Arc::new(AtomicU32::new(1.0f32.to_bits())),
         }
+    }
+
+    pub fn set_duck_gain(&self, gain: f32) {
+        self.duck_gain_bits
+            .store(gain.clamp(0.10, 1.0).to_bits(), Ordering::Relaxed);
+    }
+
+    #[inline]
+    pub fn duck_gain(&self) -> f32 {
+        f32::from_bits(self.duck_gain_bits.load(Ordering::Relaxed)).clamp(0.10, 1.0)
     }
 
     pub fn push_16k_block(&self, block: &[f32]) {
@@ -85,6 +100,8 @@ impl FarEndPlaybackRef {
             .store(0.0f32.to_bits(), Ordering::Relaxed);
         self.far_recent_peak_bits
             .store(0.0f32.to_bits(), Ordering::Relaxed);
+        self.duck_gain_bits
+            .store(1.0f32.to_bits(), Ordering::Relaxed);
         if let Ok(mut ring) = self.ring.lock() {
             ring.clear();
         }
@@ -144,6 +161,8 @@ where
     fade_total: usize,
     fade_pos: Option<usize>,
     done: bool,
+    current_duck: f32,
+    duck_step: f32,
     // Lightweight linear downsampler (src_rate -> 16 kHz) for real-time far-end AEC reference
     ds_step: f64,
     ds_phase: f64,
@@ -167,6 +186,9 @@ where
         let src_rate = inner.sample_rate().max(8_000);
         // 5 ms cosine fade-out (e.g. 120 samples @ 24 kHz) — sub-10ms stop with zero click!
         let fade_total = ((src_rate as usize * 5) / 1000).clamp(48, 240);
+        // Smooth 25 ms per-sample ducking slew rate for Active Acoustic Probe
+        let duck_step = 1.0 / ((src_rate as f32 * 0.025).max(64.0));
+        let initial_duck = far_ref.duck_gain();
         far_ref.active_sources.fetch_add(1, Ordering::Relaxed);
         Self {
             inner,
@@ -179,6 +201,8 @@ where
             fade_total,
             fade_pos: None,
             done: false,
+            current_duck: initial_duck,
+            duck_step,
             ds_step: src_rate as f64 / REF_SAMPLE_RATE as f64,
             ds_phase: 0.0,
             prev_sample: 0.0,
@@ -263,8 +287,17 @@ where
             raw
         };
 
-        self.push_ref_sample(out * self.volume);
-        Some(out)
+        let target_duck = self.far_ref.duck_gain();
+        if (self.current_duck - target_duck).abs() > 1e-4 {
+            if self.current_duck > target_duck {
+                self.current_duck = (self.current_duck - self.duck_step).max(target_duck);
+            } else {
+                self.current_duck = (self.current_duck + self.duck_step).min(target_duck);
+            }
+        }
+        let ducked = out * self.current_duck;
+        self.push_ref_sample(ducked * self.volume);
+        Some(ducked)
     }
 }
 
@@ -315,6 +348,11 @@ pub struct DuplexEchoCanceller {
     /// Smoothed probability `[0..1]` that speaker audio is acoustically bleeding into the mic
     coupling_confidence: f32,
     single_talk_frames: u32,
+    /// Dynamic room-echo headroom multiplier auto-raised whenever `ActiveDuckProbe` proves self-echo!
+    echo_headroom_mult: f32,
+    /// Rolling 20 ms loudness envelopes for phase-immune speaker envelope correlation veto
+    far_env_ring: VecDeque<f32>,
+    mic_env_ring: VecDeque<f32>,
 }
 
 impl Default for DuplexEchoCanceller {
@@ -335,12 +373,24 @@ impl DuplexEchoCanceller {
             max_xcorr_smooth: 0.0,
             coupling_confidence: 0.55,
             single_talk_frames: 0,
+            echo_headroom_mult: 1.0,
+            far_env_ring: VecDeque::with_capacity(ENV_RING_CAPACITY + 2),
+            mic_env_ring: VecDeque::with_capacity(ENV_RING_CAPACITY + 2),
         }
     }
 
     /// Reset transient per-utterance double-talk state while keeping learned room lag/coupling!
     pub fn reset_turn_state(&mut self) {
         self.frames_since_lag_scan = 0;
+        self.far_env_ring.clear();
+        self.mic_env_ring.clear();
+    }
+
+    /// Raise learned speaker-echo headroom whenever `ActiveDuckProbe` physically proves a false self-echo!
+    pub fn record_false_alarm_echo_boost(&mut self) {
+        self.echo_headroom_mult = (self.echo_headroom_mult + 0.22).min(2.2);
+        self.residual_gain_est = (self.residual_gain_est * 1.18).min(0.65);
+        self.coupling_confidence = (self.coupling_confidence + 0.25).min(1.0);
     }
 
     /// Full reset (e.g. when user hot-swaps microphone device).
@@ -354,6 +404,9 @@ impl DuplexEchoCanceller {
         self.max_xcorr_smooth = 0.0;
         self.coupling_confidence = 0.55;
         self.single_talk_frames = 0;
+        self.echo_headroom_mult = 1.0;
+        self.far_env_ring.clear();
+        self.mic_env_ring.clear();
     }
 
     pub fn estimated_lag_samples(&self) -> usize {
@@ -488,17 +541,32 @@ impl DuplexEchoCanceller {
         let residual_rms = compute_rms_slice(&cleaned);
         let residual_xcorr = compute_lag_xcorr(&cleaned, far_history, self.est_lag);
 
+        // Track phase-immune 20 ms loudness envelopes (detects nonlinear/reverb speaker echo even when phase smears!)
+        self.far_env_ring.push_back(far_rms_hint);
+        self.mic_env_ring.push_back(raw_rms);
+        while self.far_env_ring.len() > ENV_RING_CAPACITY {
+            self.far_env_ring.pop_front();
+        }
+        while self.mic_env_ring.len() > ENV_RING_CAPACITY {
+            self.mic_env_ring.pop_front();
+        }
+        let env_corr = compute_envelope_xcorr(&self.mic_env_ring, &self.far_env_ring);
+
         // 5. Compute expected residual echo floor & double-talk verdict
         let expected_echo_residual = if self.speaker_coupling_detected() {
-            (far_rms_hint * self.residual_gain_est.max(0.045)).min(0.28)
+            (far_rms_hint * self.residual_gain_est.max(0.045) * self.echo_headroom_mult).min(0.36)
         } else {
             // Headphones: near-zero acoustic echo expected!
             (far_rms_hint * 0.015).min(0.012)
         };
 
+        let envelope_locked_echo =
+            env_corr >= 0.80 && residual_rms < expected_echo_residual * 2.15;
+
         let double_talk_likely = if self.speaker_coupling_detected() {
             self.single_talk_frames >= 6
                 && residual_xcorr < 0.35
+                && !envelope_locked_echo
                 && residual_rms > expected_echo_residual * 1.55
                 && residual_rms > 0.016
         } else {
@@ -620,6 +688,156 @@ fn compute_lag_xcorr(sig: &[f32], far_history: &[f32], lag: usize) -> f32 {
         (dot / denom).abs().clamp(0.0, 1.0)
     } else {
         0.0
+    }
+}
+
+/// Phase-immune envelope Pearson correlation between recent mic & lagged far-end RMS frames (`0..=5` frame lag).
+/// Catches nonlinear speaker distortion & heavy room reverb that smear waveform phase for linear NLMS.
+fn compute_envelope_xcorr(mic_env: &VecDeque<f32>, far_env: &VecDeque<f32>) -> f32 {
+    let n = mic_env.len().min(far_env.len());
+    if n < 8 {
+        return 0.0;
+    }
+    let m: Vec<f32> = mic_env.iter().copied().collect();
+    let f: Vec<f32> = far_env.iter().copied().collect();
+    let mut best = 0.0f32;
+    let max_lag = (n - 6).min(5);
+    for lag in 0..=max_lag {
+        let len = n - lag;
+        let m_slice = &m[lag..lag + len];
+        let f_slice = &f[..len];
+        let m_mean = m_slice.iter().sum::<f32>() / len as f32;
+        let f_mean = f_slice.iter().sum::<f32>() / len as f32;
+        let mut cov = 0.0f32;
+        let mut mv = 0.0f32;
+        let mut fv = 0.0f32;
+        for i in 0..len {
+            let dm = m_slice[i] - m_mean;
+            let df = f_slice[i] - f_mean;
+            cov += dm * df;
+            mv += dm * dm;
+            fv += df * df;
+        }
+        let denom = (mv * fv).sqrt();
+        if denom > 1e-7 {
+            let r = (cov / denom).clamp(0.0, 1.0);
+            if r > best {
+                best = r;
+            }
+        }
+    }
+    best
+}
+
+/// Active Acoustic Probe ("Duck-and-Verify") state machine for open Speakers.
+///
+/// Physically proves causality before cutting DARWIN's LLM/TTS stream:
+/// 1. Smoothly ducks DARWIN's speaker output to `15%` (`-16.5 dB`) without aborting TTS or LLM.
+/// 2. Waits `settle_ms` (`est_lag + 60 ms`) for the ducked wave to reach the microphone.
+/// 3. Measures mic energy + Silero VAD for `90 ms`:
+///    - If mic energy collapses (`< 56%` of pre-duck RMS) or VAD drops -> **100% proven self-echo** -> un-duck seamlessly!
+///    - If human speech remains strong at `15%` speaker level -> **100% proven user speech** -> commit barge-in & replay 900 ms pre-roll!
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DuckProbeVerdict {
+    Idle,
+    Probing,
+    ConfirmedHuman,
+    RejectedSelfEcho,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ActiveDuckProbe {
+    probing: bool,
+    pre_duck_rms: f32,
+    elapsed_ms: f32,
+    settle_ms: f32,
+    verify_window_ms: f32,
+    verify_rms_sum: f32,
+    peak_verify_rms: f32,
+    verify_frames: u32,
+    vad_true_frames: u32,
+    strong_human_streak: u32,
+}
+
+impl ActiveDuckProbe {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn is_probing(&self) -> bool {
+        self.probing
+    }
+
+    pub fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    pub fn start(&mut self, pre_duck_raw_rms: f32, est_lag_ms: f32) {
+        self.probing = true;
+        self.pre_duck_rms = pre_duck_raw_rms.max(0.012);
+        self.elapsed_ms = 0.0;
+        self.settle_ms = (est_lag_ms + 60.0).clamp(95.0, 175.0);
+        self.verify_window_ms = 90.0;
+        self.verify_rms_sum = 0.0;
+        self.peak_verify_rms = 0.0;
+        self.verify_frames = 0;
+        self.vad_true_frames = 0;
+        self.strong_human_streak = 0;
+    }
+
+    pub fn step(
+        &mut self,
+        dt_ms: f32,
+        raw_rms: f32,
+        vad_speech: bool,
+        noise_floor: f32,
+    ) -> DuckProbeVerdict {
+        if !self.probing {
+            return DuckProbeVerdict::Idle;
+        }
+        self.elapsed_ms += dt_ms.max(0.0);
+        if self.elapsed_ms < self.settle_ms {
+            return DuckProbeVerdict::Probing;
+        }
+
+        self.verify_frames = self.verify_frames.saturating_add(1);
+        self.verify_rms_sum += raw_rms;
+        if raw_rms > self.peak_verify_rms {
+            self.peak_verify_rms = raw_rms;
+        }
+        if vad_speech {
+            self.vad_true_frames = self.vad_true_frames.saturating_add(1);
+        }
+
+        let strong_floor = (noise_floor * 3.0).max(0.018);
+        if vad_speech && raw_rms >= self.pre_duck_rms * 0.72 && raw_rms >= strong_floor {
+            self.strong_human_streak = self.strong_human_streak.saturating_add(1);
+            if self.strong_human_streak >= 2 {
+                self.reset();
+                return DuckProbeVerdict::ConfirmedHuman;
+            }
+        } else {
+            self.strong_human_streak = 0;
+        }
+
+        if self.elapsed_ms < self.settle_ms + self.verify_window_ms {
+            return DuckProbeVerdict::Probing;
+        }
+
+        let frames = self.verify_frames.max(1);
+        let mean_rms = self.verify_rms_sum / frames as f32;
+        let retention = mean_rms / self.pre_duck_rms.max(1e-4);
+        let vad_ok = self.vad_true_frames * 2 >= frames;
+        let floor_ok = mean_rms >= (noise_floor * 2.2).max(0.012);
+        let confirmed = vad_ok
+            && floor_ok
+            && (retention >= 0.56 || self.peak_verify_rms >= (noise_floor * 4.5).max(0.032));
+        self.reset();
+        if confirmed {
+            DuckProbeVerdict::ConfirmedHuman
+        } else {
+            DuckProbeVerdict::RejectedSelfEcho
+        }
     }
 }
 
@@ -1108,5 +1326,86 @@ mod tests {
                 "Expected clean double-talk interruption after convergence in profile={profile}"
             );
         }
+    }
+
+    #[test]
+    fn duplex_gated_source_ducks_smoothly_and_active_probe_disambiguates_echo_vs_human() {
+        let sr = 24_000u32;
+        let tone: Vec<f32> = (0..sr as usize)
+            .map(|i| 0.5 * (2.0 * std::f32::consts::PI * 330.0 * i as f32 / sr as f32).sin())
+            .collect();
+        let gen = Arc::new(AtomicU64::new(1));
+        let cancel = Arc::new(AtomicBool::new(false));
+        let far_ref = FarEndPlaybackRef::new();
+
+        let mut src = DuplexGatedSource::new(
+            SamplesBuffer::new(1, sr, tone),
+            1,
+            gen,
+            cancel,
+            far_ref.clone(),
+            1.0,
+        );
+
+        // Engage 15% soft duck without cancelling stream
+        far_ref.set_duck_gain(0.15);
+        for _ in 0..900 {
+            assert!(src.next().is_some());
+        }
+        let ducked_block: Vec<f32> = (0..240).filter_map(|_| src.next()).collect();
+        let ducked_rms = compute_rms_slice(&ducked_block);
+        assert!(
+            ducked_rms > 0.03 && ducked_rms < 0.09,
+            "Expected ducked RMS ~0.053 (15% of 0.35), got {ducked_rms:.4}"
+        );
+
+        // Un-duck smoothly back to 1.0 -> stream stays alive!
+        far_ref.set_duck_gain(1.0);
+        for _ in 0..900 {
+            assert!(src.next().is_some());
+        }
+        let restored_block: Vec<f32> = (0..240).filter_map(|_| src.next()).collect();
+        let restored_rms = compute_rms_slice(&restored_block);
+        assert!(
+            restored_rms > 0.28,
+            "Expected restored RMS >0.28 after un-duck, got {restored_rms:.4}"
+        );
+
+        // ActiveDuckProbe Case A: Self-echo collapses from 0.065 -> 0.011 once speaker ducks to 15%
+        let mut probe = ActiveDuckProbe::new();
+        probe.start(0.065, 40.0); // settle_ms = 100 ms
+        for _ in 0..5 {
+            assert_eq!(probe.step(20.0, 0.050, true, 0.002), DuckProbeVerdict::Probing);
+        }
+        let mut verdict = DuckProbeVerdict::Probing;
+        for _ in 0..6 {
+            verdict = probe.step(20.0, 0.011, false, 0.002);
+            if verdict != DuckProbeVerdict::Probing {
+                break;
+            }
+        }
+        assert_eq!(
+            verdict,
+            DuckProbeVerdict::RejectedSelfEcho,
+            "Collapsed speaker echo during duck MUST be rejected as self-echo"
+        );
+
+        // ActiveDuckProbe Case B: Real human stays loud (0.058 + VAD true) while speaker is ducked to 15%
+        probe.start(0.065, 40.0);
+        for _ in 0..5 {
+            assert_eq!(probe.step(20.0, 0.060, true, 0.002), DuckProbeVerdict::Probing);
+        }
+        let mut human_verdict = DuckProbeVerdict::Probing;
+        for _ in 0..5 {
+            human_verdict = probe.step(20.0, 0.058, true, 0.002);
+            if human_verdict != DuckProbeVerdict::Probing {
+                break;
+            }
+        }
+        assert_eq!(
+            human_verdict,
+            DuckProbeVerdict::ConfirmedHuman,
+            "Sustained human speech during 15% speaker duck MUST confirm barge-in"
+        );
     }
 }

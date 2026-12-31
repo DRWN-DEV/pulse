@@ -789,6 +789,38 @@ impl Database {
         let _ = conn.execute("ALTER TABLE video_analyses ADD COLUMN scene_cuts_json TEXT NOT NULL DEFAULT '[]'", []);
         let _ = conn.execute("ALTER TABLE video_analyses ADD COLUMN needs_vision_rerun INTEGER NOT NULL DEFAULT 0", []);
 
+        // DARWIN v2.1 Structural Knowledge Vault + Soft-Discard Trash Columns
+        let _ = conn.execute("ALTER TABLE darwin_nodes ADD COLUMN domain TEXT NOT NULL DEFAULT 'General'", []);
+        let _ = conn.execute("ALTER TABLE darwin_nodes ADD COLUMN folder TEXT NOT NULL DEFAULT 'Inbox'", []);
+        let _ = conn.execute("ALTER TABLE darwin_nodes ADD COLUMN tier TEXT NOT NULL DEFAULT 'inbox'", []);
+        let _ = conn.execute("ALTER TABLE darwin_nodes ADD COLUMN quality_score REAL NOT NULL DEFAULT 0.65", []);
+        let _ = conn.execute("ALTER TABLE darwin_nodes ADD COLUMN discarded INTEGER NOT NULL DEFAULT 0", []);
+        let _ = conn.execute("CREATE INDEX IF NOT EXISTS idx_darwin_nodes_domain ON darwin_nodes(domain)", []);
+        let _ = conn.execute("CREATE INDEX IF NOT EXISTS idx_darwin_nodes_discarded ON darwin_nodes(discarded)", []);
+
+        // DARWIN Deep Research & OpenClaw Dossier Store
+        let _ = conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS darwin_research_runs (
+                id TEXT PRIMARY KEY,
+                query TEXT NOT NULL,
+                depth TEXT NOT NULL DEFAULT 'standard',
+                engine_used TEXT NOT NULL DEFAULT '',
+                openclaw_used INTEGER NOT NULL DEFAULT 0,
+                domain TEXT NOT NULL DEFAULT 'Deep Research',
+                folder TEXT NOT NULL DEFAULT 'Research Reports',
+                sub_queries_json TEXT NOT NULL DEFAULT '[]',
+                sources_json TEXT NOT NULL DEFAULT '[]',
+                report_md TEXT NOT NULL DEFAULT '',
+                executive_summary TEXT NOT NULL DEFAULT '',
+                key_findings_json TEXT NOT NULL DEFAULT '[]',
+                absorbed_node_ids_json TEXT NOT NULL DEFAULT '[]',
+                master_node_id TEXT,
+                duration_ms INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_darwin_research_created ON darwin_research_runs(created_at DESC);",
+        );
+
         // Create native sqlite-vec virtual table when sqlite-vec extension is registered
         let _ = conn.execute(
             "CREATE VIRTUAL TABLE IF NOT EXISTS memory_vec USING vec0(embedding float[128])",

@@ -25,7 +25,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tower_http::cors::CorsLayer;
 use uuid::Uuid;
 
-pub const BUILT_IN_TOOL_COUNT: usize = 61;
+pub const BUILT_IN_TOOL_COUNT: usize = 64;
 
 #[derive(Clone)]
 struct HttpServerState {
@@ -719,9 +719,60 @@ pub fn builtin_tool_definitions() -> Vec<Value> {
                     "title": { "type": "string", "description": "Concise star title" },
                     "content": { "type": "string", "description": "Full Markdown thought/knowledge (supports [[Star Title]] wikilinks)" },
                     "kind": { "type": "string", "description": "Optional archetype: thought, note, synthesis, trend, goal, capture" },
-                    "concepts": { "type": "array", "items": { "type": "string" }, "description": "Optional explicit concept tags" }
+                    "concepts": { "type": "array", "items": { "type": "string" }, "description": "Optional explicit concept tags" },
+                    "domain": { "type": "string", "description": "Optional Knowledge Vault domain pillar (e.g. Deep Research, Strategy & Goals, Engineering & Code)" },
+                    "folder": { "type": "string", "description": "Optional folder/topic inside domain" },
+                    "tier": { "type": "string", "description": "Optional tier: core | research | inbox | archived" }
                 },
                 "required": ["title", "content"]
+            }
+        }),
+        json!({
+            "name": "pulse_darwin_discard",
+            "description": "Discard useless, outdated, or duplicate knowledge stars from DARWIN Brain (either by star IDs, fuzzy title/topic query, OR auto-cleaning duplicates/low-signal noise). Soft-discards into DARWIN Trash by default unless permanent=true.",
+            "annotations": { "readOnlyHint": false, "destructiveHint": true, "idempotentHint": false },
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "ids": { "type": "array", "items": { "type": "string" }, "description": "Exact DARWIN star IDs to discard" },
+                    "query": { "type": "string", "description": "Fuzzy title/topic match to find & discard useless stars" },
+                    "auto_clean_duplicates": { "type": "boolean", "description": "Automatically discard detected duplicate stars (e.g. repeated errands)" },
+                    "auto_clean_noise": { "type": "boolean", "description": "Automatically discard detected low-signal clutter stars" },
+                    "permanent": { "type": "boolean", "description": "Permanently delete instead of moving to DARWIN Trash (default false)" }
+                }
+            }
+        }),
+        json!({
+            "name": "pulse_darwin_organize",
+            "description": "Structurally organize DARWIN's Knowledge Vault into Domains, Folders, and Tiers (core/research/inbox/archived), or move a specific star into a Domain/Folder/Tier.",
+            "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true },
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "node_id": { "type": "string", "description": "Optional star ID to move/classify" },
+                    "domain": { "type": "string", "description": "Target Knowledge Vault Domain" },
+                    "folder": { "type": "string", "description": "Target Folder/Topic" },
+                    "tier": { "type": "string", "description": "Target Tier: core | research | inbox | archived" },
+                    "auto_organize_all": { "type": "boolean", "description": "Auto-classify and structurally organize the entire DARWIN Knowledge Vault" }
+                }
+            }
+        }),
+        json!({
+            "name": "pulse_deep_research",
+            "description": "Run DARWIN Strategic Deep Research (with native multi-source web/arXiv/GitHub/HN/Wikipedia search + OpenClaw agent bridge when installed + Local GPU or Cloud AI API synthesis) and automatically absorb the verified dossier & evidence stars into DARWIN's 3D Constellation Brain.",
+            "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false },
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string", "description": "Topic or question to research deeply" },
+                    "depth": { "type": "string", "enum": ["quick", "standard", "deep"], "description": "Research depth (default standard)" },
+                    "ai_engine": { "type": "string", "description": "Engine: auto, local, gemini, anthropic, openai, openrouter, deepseek, groq, ollama" },
+                    "research_mode": { "type": "string", "enum": ["auto", "native", "openclaw"], "description": "Use OpenClaw bridge automatically when available (default auto)" },
+                    "absorb_darwin": { "type": "boolean", "description": "Absorb dossier & evidence citations into DARWIN Brain (default true)" },
+                    "domain": { "type": "string", "description": "Target Knowledge Vault domain (default Deep Research)" },
+                    "folder": { "type": "string", "description": "Target Knowledge Vault folder" }
+                },
+                "required": ["query"]
             }
         }),
         json!({
@@ -2769,6 +2820,31 @@ pub fn execute_builtin_tool(db: &Database, name: &str, args: &Value) -> Result<V
             "generation": db.get_darwin_generation(),
             "note": "Start the live Pulse desktop app HTTP MCP server to run full AI Evolution cycles."
         })),
+        "pulse_darwin_discard" => {
+            let ids: Vec<String> = args
+                .get("ids")
+                .and_then(|v| v.as_array())
+                .map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())
+                .unwrap_or_default();
+            let permanent = args.get("permanent").and_then(|v| v.as_bool()).unwrap_or(false);
+            let n = db.discard_darwin_nodes(&ids, permanent)?;
+            Ok(json!({ "ok": true, "discarded_count": n, "permanent": permanent }))
+        }
+        "pulse_darwin_organize" => {
+            if let Some(id) = args.get("node_id").and_then(|v| v.as_str()) {
+                let dom = args.get("domain").and_then(|v| v.as_str()).unwrap_or("General");
+                let folder = args.get("folder").and_then(|v| v.as_str()).unwrap_or("Inbox");
+                let tier = args.get("tier").and_then(|v| v.as_str()).unwrap_or("inbox");
+                db.update_darwin_taxonomy(id, dom, folder, tier, 0.75)?;
+                Ok(json!({ "ok": true, "node_id": id, "domain": dom, "folder": folder, "tier": tier }))
+            } else {
+                Ok(json!({ "ok": true, "note": "Run inside live Pulse app to auto-organize all stars." }))
+            }
+        }
+        "pulse_deep_research" => Ok(json!({
+            "ok": false,
+            "note": "Start the live Pulse desktop app to run full async Deep Research & OpenClaw acquisition."
+        })),
         "inspect_pulse" => {
             let scope = args.get("scope").and_then(|v| v.as_str()).unwrap_or("tasks");
             let query = args.get("query").and_then(|v| v.as_str()).unwrap_or("");
@@ -4474,6 +4550,9 @@ pub async fn execute_live_cognitive_tool(
                         pinned: Some(false),
                         run_ai_enrich: Some(false),
                         ai_engine: None,
+                        domain: args.get("domain").and_then(|v| v.as_str()).map(str::to_string),
+                        folder: args.get("folder").and_then(|v| v.as_str()).map(str::to_string),
+                        tier: args.get("tier").and_then(|v| v.as_str()).map(str::to_string),
                     },
                 )
                 .await
@@ -4513,6 +4592,138 @@ pub async fn execute_live_cognitive_tool(
                 .await
                 .map(|ev| serde_json::to_value(ev).unwrap_or(Value::Null));
             if res.is_ok() {
+                mcp.emit_event("pulse://darwin-updated", Value::Null).await;
+                mcp.emit_event("pulse://external-data-mutated", Value::Null).await;
+            }
+            Some(res)
+        }
+        "pulse_darwin_discard" => {
+            let darwin = mcp.darwin_manager().await?;
+            let permanent = args.get("permanent").and_then(|v| v.as_bool()).unwrap_or(false);
+            let auto_dups = args
+                .get("auto_clean_duplicates")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let auto_noise = args
+                .get("auto_clean_noise")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let mut target_ids: Vec<String> = args
+                .get("ids")
+                .and_then(|v| v.as_array())
+                .map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())
+                .unwrap_or_default();
+
+            if let Some(q) = args
+                .get("query")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                let ql = q.to_ascii_lowercase();
+                if let Ok(nodes) = db.list_darwin_nodes() {
+                    for n in nodes {
+                        if !n.pinned
+                            && (n.title.to_ascii_lowercase().contains(&ql)
+                                || n.content.to_ascii_lowercase().contains(&ql)
+                                || n.domain.to_ascii_lowercase().contains(&ql))
+                        {
+                            target_ids.push(n.id);
+                        }
+                    }
+                }
+            }
+            if auto_dups || auto_noise {
+                if let Ok(report) = darwin.find_cleanup_candidates() {
+                    if auto_dups {
+                        target_ids.extend(report.duplicates.into_iter().map(|c| c.node_id));
+                    }
+                    if auto_noise {
+                        target_ids.extend(report.low_signal.into_iter().map(|c| c.node_id));
+                    }
+                }
+            }
+            target_ids.sort();
+            target_ids.dedup();
+            let res = darwin
+                .discard_nodes(None, &target_ids, permanent)
+                .map(|r| json!({ "ok": true, "discarded_count": r.discarded_count, "permanent": r.permanent, "ids": target_ids }));
+            if res.is_ok() {
+                mcp.emit_event("pulse://darwin-updated", Value::Null).await;
+                mcp.emit_event("pulse://external-data-mutated", Value::Null).await;
+            }
+            Some(res)
+        }
+        "pulse_darwin_organize" => {
+            let darwin = mcp.darwin_manager().await?;
+            let auto_all = args
+                .get("auto_organize_all")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let res = if auto_all || args.get("node_id").and_then(|v| v.as_str()).is_none() {
+                darwin
+                    .auto_organize_vault(None)
+                    .map(|r| json!({ "ok": true, "organized_count": r.organized_count, "domains_count": r.domains_count }))
+            } else {
+                let id = args.get("node_id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                let input = crate::models::DarwinUpdateNodeInput {
+                    id,
+                    title: None,
+                    content: None,
+                    concepts: None,
+                    pinned: None,
+                    x: None,
+                    y: None,
+                    domain: args.get("domain").and_then(|v| v.as_str()).map(str::to_string),
+                    folder: args.get("folder").and_then(|v| v.as_str()).map(str::to_string),
+                    tier: args.get("tier").and_then(|v| v.as_str()).map(str::to_string),
+                    quality_score: None,
+                    discarded: None,
+                };
+                darwin
+                    .update_star(None, input)
+                    .map(|star| json!({ "ok": true, "star": star }))
+            };
+            if res.is_ok() {
+                mcp.emit_event("pulse://darwin-updated", Value::Null).await;
+                mcp.emit_event("pulse://external-data-mutated", Value::Null).await;
+            }
+            Some(res)
+        }
+        "pulse_deep_research" => {
+            let research = mcp.research_engine().await?;
+            let query = args.get("query").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let req = crate::models::DeepResearchRequest {
+                query,
+                depth: args.get("depth").and_then(|v| v.as_str()).map(str::to_string),
+                ai_engine: args.get("ai_engine").and_then(|v| v.as_str()).map(str::to_string),
+                research_mode: args.get("research_mode").and_then(|v| v.as_str()).map(str::to_string),
+                openclaw_gateway_url: None,
+                absorb_darwin: args.get("absorb_darwin").and_then(|v| v.as_bool()),
+                domain: args.get("domain").and_then(|v| v.as_str()).map(str::to_string),
+                folder: args.get("folder").and_then(|v| v.as_str()).map(str::to_string),
+            };
+            let res = research
+                .run_deep_research(None, req)
+                .await
+                .map(|run| {
+                    json!({
+                        "ok": true,
+                        "id": run.id,
+                        "query": run.query,
+                        "depth": run.depth,
+                        "engine_used": run.engine_used,
+                        "openclaw_used": run.openclaw_used,
+                        "sources_count": run.sources.len(),
+                        "absorbed_stars": run.absorbed_node_ids.len(),
+                        "master_node_id": run.master_node_id,
+                        "executive_summary": run.executive_summary,
+                        "key_findings": run.key_findings,
+                        "report_preview": run.report_md.chars().take(1800).collect::<String>()
+                    })
+                });
+            if res.is_ok() {
+                mcp.emit_event("pulse://research-updated", Value::Null).await;
                 mcp.emit_event("pulse://darwin-updated", Value::Null).await;
                 mcp.emit_event("pulse://external-data-mutated", Value::Null).await;
             }
@@ -5093,7 +5304,10 @@ fn map_gateway_tool(domain: &str, action: &str) -> String {
         ("trend" | "trends" | "radar", _) => "pulse_list_trends",
         ("darwin" | "brain" | "constellation" | "knowledge", "absorb" | "add" | "remember" | "save") => "pulse_darwin_absorb",
         ("darwin" | "brain" | "constellation" | "knowledge", "evolve" | "dream" | "synthesize") => "pulse_darwin_evolve",
+        ("darwin" | "brain" | "constellation" | "knowledge", "discard" | "delete" | "prune" | "clean" | "cleanup" | "deduplicate") => "pulse_darwin_discard",
+        ("darwin" | "brain" | "constellation" | "knowledge", "organize" | "classify" | "sort" | "folder" | "move") => "pulse_darwin_organize",
         ("darwin" | "brain" | "constellation" | "knowledge", _) => "pulse_darwin_query",
+        ("research" | "deep_research" | "openclaw", _) => "pulse_deep_research",
         ("social" | "social_accounts" | "accounts", "list" | "get" | "create" | "add" | "new" | "update" | "edit" | "rename" | "delete" | "remove") => "pulse_manage_social_account",
         ("workspace" | "social", _) => "pulse_switch_workspace",
         _ => return a,

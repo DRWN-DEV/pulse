@@ -11,8 +11,8 @@ use crate::models::{
     CustomVoiceProfile, VoiceConfig, VoiceInputDeviceInfo, VoiceMicTestResult, VoiceStatus,
 };
 use crate::voice::duplex::{
-    compute_barge_in_params, BargeInIntegrator, DuplexEchoCanceller, DuplexGatedSource,
-    FarEndPlaybackRef, PreRollRingBuffer,
+    compute_barge_in_params, ActiveDuckProbe, BargeInIntegrator, DuckProbeVerdict,
+    DuplexEchoCanceller, DuplexGatedSource, FarEndPlaybackRef, PreRollRingBuffer,
 };
 use crate::voice::ffi::{KokoroTtsEngine, ParakeetAsrEngine, SherpaRuntime, SileroVadEngine};
 use crate::voice::jarvis::{distill_jarvis_profiles_from_dir, download_hf_jarvis_clips};
@@ -1921,10 +1921,11 @@ impl VoiceManager {
                 let mut mic_hpf = MicHighPass::new(16000.0, 80.0);
                 let mut mic_preamp = AdaptiveMicPreamp::new();
                 let mut aec = DuplexEchoCanceller::new();
-                let mut pre_roll = PreRollRingBuffer::new(12_800); // 800 ms @ 16 kHz zero-lost-word buffer
+                let mut pre_roll = PreRollRingBuffer::new(17_600); // 1,100 ms @ 16 kHz zero-lost-word buffer (spans ActiveDuckProbe!)
                 let mut last_amp_emit = Instant::now();
                 let mut speaking_integrator = BargeInIntegrator::new();
                 let mut thinking_integrator = BargeInIntegrator::new();
+                let mut duck_probe = ActiveDuckProbe::new();
 
                 while !stop_worker.load(Ordering::Relaxed) {
                     let mut chunk = match pcm_rx.recv_timeout(Duration::from_millis(40)) {
@@ -2085,21 +2086,64 @@ impl VoiceManager {
                         };
 
                         let dt_ms = chunk.len() as f32 / 16.0;
-                        let trigger_barge = if cfg_now.barge_in_enabled && onset_settled {
-                            speaking_integrator.update(
-                                dt_ms,
-                                normal_speech_ok,
-                                fast_override_ok,
-                                params.sustain_ms,
-                                params.fast_override_ms,
-                            )
-                        } else {
-                            speaking_integrator.reset();
-                            false
-                        };
 
-                        if trigger_barge {
+                        // Active Acoustic Probe ("Duck-and-Verify") on open Speakers:
+                        // If a probe is active, physically verify whether mic speech survives at 15% speaker volume!
+                        let mut commit_barge = false;
+                        if duck_probe.is_probing() {
+                            match duck_probe.step(dt_ms, raw_rms, vad_speech, mic_preamp.noise_floor()) {
+                                DuckProbeVerdict::Probing => {
+                                    continue;
+                                }
+                                DuckProbeVerdict::RejectedSelfEcho => {
+                                    // Physically proven self-echo -> smoothly un-duck DARWIN & raise echo headroom!
+                                    self_mgr.far_end_ref.set_duck_gain(1.0);
+                                    aec.record_false_alarm_echo_boost();
+                                    speaking_integrator.reset();
+                                    continue;
+                                }
+                                DuckProbeVerdict::ConfirmedHuman => {
+                                    // Physically proven real human speech -> commit instant cut + 900ms pre-roll replay!
+                                    self_mgr.far_end_ref.set_duck_gain(1.0);
+                                    commit_barge = true;
+                                }
+                                DuckProbeVerdict::Idle => {}
+                            }
+                        } else {
+                            let trigger_barge = if cfg_now.barge_in_enabled && onset_settled {
+                                speaking_integrator.update(
+                                    dt_ms,
+                                    normal_speech_ok,
+                                    fast_override_ok,
+                                    params.sustain_ms,
+                                    params.fast_override_ms,
+                                )
+                            } else {
+                                speaking_integrator.reset();
+                                false
+                            };
+
+                            if trigger_barge {
+                                if params.using_headphone_profile || aec_res.far_rms < 0.014 {
+                                    commit_barge = true;
+                                } else {
+                                    // Open Speakers while DARWIN is actively loud: soft-duck to 15% & verify physically
+                                    // BEFORE aborting LLM/TTS so DARWIN NEVER stops himself on room/speaker echo!
+                                    duck_probe.start(
+                                        raw_rms.max(aec_res.residual_rms),
+                                        aec_res.estimated_lag_samples as f32 / 16.0,
+                                    );
+                                    self_mgr.far_end_ref.set_duck_gain(0.15);
+                                    speaking_integrator.reset();
+                                    continue;
+                                }
+                            }
+                        }
+
+                        if commit_barge {
                             speaking_integrator.reset();
+                            duck_probe.reset();
+                            self_mgr.far_end_ref.set_duck_gain(1.0);
                             barge_vad_buf.clear();
                             if let Some(ref bv) = barge_vad {
                                 bv.reset();
@@ -2114,11 +2158,12 @@ impl VoiceManager {
                                 "speaking",
                             );
 
-                            // Replay last 560ms of echo-cancelled speech directly into main Silero VAD
-                            // so your very first interrupting syllables are captured intact!
+                            // Replay last 900ms (speakers) / 560ms (headphones) of echo-cancelled speech into main Silero VAD
+                            // so your very first interrupting syllables (including pre-probe!) are captured intact!
                             vad.reset();
                             vad_buf.clear();
-                            let mut replay = pre_roll.drain_recent(8_960);
+                            let replay_len = if params.using_headphone_profile { 8_960 } else { 14_400 };
+                            let mut replay = pre_roll.drain_recent(replay_len);
                             mic_preamp.apply_frozen_gain(&mut replay, 4.5);
                             vad_buf.extend_from_slice(&replay);
                             while vad_buf.len() >= 512 {
@@ -2129,6 +2174,10 @@ impl VoiceManager {
                         continue;
                     } else {
                         speaking_integrator.reset();
+                        if duck_probe.is_probing() {
+                            duck_probe.reset();
+                            self_mgr.far_end_ref.set_duck_gain(1.0);
+                        }
                     }
 
                     // Thinking-Phase Interruption: if you speak while DARWIN is still thinking/prefilling

@@ -2,6 +2,7 @@ import React, { Suspense, lazy, useEffect, useRef } from "react";
 import { AnimatePresence, MotionConfig, motion } from "motion/react";
 import { ArrowRight, Dna, Mic, MicOff, Radio, Square, VolumeX, X } from "lucide-react";
 import { ErrorBoundary } from "./components/common/ErrorBoundary";
+import { CinematicStageFx } from "./components/common/CinematicStageFx";
 import { MicSelectorPopover } from "./components/common/MicSelectorPopover";
 import { NocaOverlay } from "./components/common/NocaOverlay";
 import { ToastContainer } from "./components/common/ToastContainer";
@@ -583,12 +584,22 @@ const PulseShell: React.FC = () => {
             <LeftRail />
             {/* Inset Framed Holographic Glass Stage — clear spatial separation between chrome & work */}
             <div className="flex-1 min-w-0 min-h-0 pr-2.5 pb-2 pt-1 flex">
-              <main className="pulse-stage flex-1 min-w-0 min-h-0 rounded-2xl overflow-hidden relative">
+              <main className="pulse-stage pulse-stage-3d flex-1 min-w-0 min-h-0 rounded-2xl overflow-hidden relative">
                 {/* 4-Corner Luminous Holographic Glass Reticle Accents (pointer-events-none, zero WebView impact) */}
                 <span className="pointer-events-none absolute top-0 left-0 w-3.5 h-3.5 border-t-[1.5px] border-l-[1.5px] border-cyan-400/55 rounded-tl-2xl z-30" />
                 <span className="pointer-events-none absolute top-0 right-0 w-3.5 h-3.5 border-t-[1.5px] border-r-[1.5px] border-cyan-400/55 rounded-tr-2xl z-30" />
                 <span className="pointer-events-none absolute bottom-0 left-0 w-3.5 h-3.5 border-b-[1.5px] border-l-[1.5px] border-cyan-400/40 rounded-bl-2xl z-30" />
                 <span className="pointer-events-none absolute bottom-0 right-0 w-3.5 h-3.5 border-b-[1.5px] border-r-[1.5px] border-cyan-400/40 rounded-br-2xl z-30" />
+
+                {/* GPU-Lightweight Crystalline Fragmentation & Rebuild Transition Engine (0% idle CPU) */}
+                <CinematicStageFx
+                  transitionKey={viewKey}
+                  disabled={
+                    settings.motion_intensity === "reduced" ||
+                    section === "social" ||
+                    section === "browser"
+                  }
+                />
 
                 {/* Top Floating "DARWIN Active" Clickable Popup whenever DARWIN is working/speaking while on other tabs */}
                 <DarwinActiveTopBanner />

@@ -90,7 +90,7 @@ const INTERACTIVE_SELECTOR = [
   "[data-noca-id]",
 ].join(",");
 
-const MAX_OBSERVED_ELEMENTS = 64;
+const MAX_OBSERVED_ELEMENTS = 96;
 
 // WeakRef registry so unmounted React DOM nodes are garbage-collected immediately (0 memory leaks!)
 let refMap = new Map<string, WeakRef<HTMLElement>>();

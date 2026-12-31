@@ -1610,6 +1610,9 @@ impl AutomationManager {
                                 pinned: Some(false),
                                 run_ai_enrich: Some(false),
                                 ai_engine: None,
+                                domain: None,
+                                folder: None,
+                                tier: None,
                             },
                         )
                         .await?;

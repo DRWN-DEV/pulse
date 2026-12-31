@@ -1405,7 +1405,7 @@ export type DarwinNodeKind =
 
 export interface DarwinNode {
   id: string;
-  kind: DarwinNodeKind | string;
+  kind: DarwinNodeKind | "research" | string;
   source_ref: string | null;
   title: string;
   content: string;
@@ -1421,6 +1421,11 @@ export interface DarwinNode {
   superseded_by: string | null;
   x: number;
   y: number;
+  domain: string;
+  folder: string;
+  tier: "core" | "research" | "inbox" | "archived" | string;
+  quality_score: number;
+  discarded: boolean;
   created_at: string;
   updated_at: string;
   last_accessed_at: string;
@@ -1482,6 +1487,41 @@ export interface DarwinSettings {
   auto_evolve: boolean;
 }
 
+export interface DarwinDomainSummary {
+  domain: string;
+  count: number;
+  folders: string[];
+  core_count: number;
+  research_count: number;
+}
+
+export interface DarwinCleanupCandidate {
+  node_id: string;
+  title: string;
+  kind: string;
+  domain: string;
+  quality_score: number;
+  reason: string;
+  duplicate_of_id: string | null;
+  duplicate_of_title: string | null;
+}
+
+export interface DarwinCleanupReport {
+  duplicates: DarwinCleanupCandidate[];
+  low_signal: DarwinCleanupCandidate[];
+  total_candidates: number;
+}
+
+export interface DarwinDiscardResult {
+  discarded_count: number;
+  permanent: boolean;
+}
+
+export interface DarwinOrganizeResult {
+  organized_count: number;
+  domains_count: number;
+}
+
 export interface DarwinGraphPayload {
   nodes: DarwinNode[];
   edges: DarwinEdge[];
@@ -1492,6 +1532,8 @@ export interface DarwinGraphPayload {
   total_synapses: number;
   avg_connectivity: number;
   last_evolved_at: string | null;
+  discarded_count: number;
+  domains: DarwinDomainSummary[];
 }
 
 export interface DarwinAbsorbInput {
@@ -1502,6 +1544,9 @@ export interface DarwinAbsorbInput {
   pinned?: boolean | null;
   run_ai_enrich?: boolean | null;
   ai_engine?: string | null;
+  domain?: string | null;
+  folder?: string | null;
+  tier?: string | null;
 }
 
 export interface DarwinUpdateNodeInput {
@@ -1512,6 +1557,68 @@ export interface DarwinUpdateNodeInput {
   pinned?: boolean | null;
   x?: number | null;
   y?: number | null;
+  domain?: string | null;
+  folder?: string | null;
+  tier?: string | null;
+  quality_score?: number | null;
+  discarded?: boolean | null;
+}
+
+export interface DeepResearchRequest {
+  query: string;
+  depth?: "quick" | "standard" | "deep";
+  ai_engine?: string | null;
+  research_mode?: "auto" | "native" | "openclaw";
+  openclaw_gateway_url?: string | null;
+  absorb_darwin?: boolean;
+  domain?: string | null;
+  folder?: string | null;
+}
+
+export interface DeepResearchSource {
+  title: string;
+  url: string;
+  provider: string;
+  snippet: string;
+  extracted_text: string;
+  relevance_score: number;
+}
+
+export interface DeepResearchRun {
+  id: string;
+  query: string;
+  depth: string;
+  engine_used: string;
+  openclaw_used: boolean;
+  domain: string;
+  folder: string;
+  sub_queries: string[];
+  sources: DeepResearchSource[];
+  report_md: string;
+  executive_summary: string;
+  key_findings: string[];
+  absorbed_node_ids: string[];
+  master_node_id: string | null;
+  duration_ms: number;
+  created_at: string;
+}
+
+export interface OpenClawStatus {
+  cli_detected: boolean;
+  cli_path: string | null;
+  cli_version: string | null;
+  gateway_reachable: boolean;
+  gateway_url: string;
+  mcp_connected: boolean;
+  native_engine_ready: boolean;
+}
+
+export interface DeepResearchProgressEvent {
+  query: string;
+  stage: string;
+  percent: number;
+  detail: string;
+  sources_found: number;
 }
 
 export interface DarwinAskRequest {

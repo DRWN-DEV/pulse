@@ -95,9 +95,23 @@ export const drawerVariants = {
 };
 
 export const pageVariants = {
-  initial: { opacity: 0, y: 12, scale: 0.986 },
-  animate: { opacity: 1, y: 0, scale: 1, transition: springs.page },
-  exit: { opacity: 0, y: -6, scale: 0.994, transition: { duration: 0.1, ease: "easeOut" as const } },
+  initial: { opacity: 0, y: 14, scale: 0.964, rotateX: 2.2, rotateY: -2.2 },
+  animate: {
+    opacity: 1,
+    y: 0,
+    scale: 1,
+    rotateX: 0,
+    rotateY: 0,
+    transition: springs.page,
+  },
+  exit: {
+    opacity: 0,
+    y: -8,
+    scale: 1.022,
+    rotateX: -1.6,
+    rotateY: 1.8,
+    transition: { duration: 0.14, ease: easings.outExpo },
+  },
 };
 
 export const staggerContainer = {

@@ -54,6 +54,7 @@ pub struct McpManager {
     brain: Arc<RwLock<Option<crate::brain::BrainManager>>>,
     trends: Arc<RwLock<Option<crate::trends::TrendEngine>>>,
     darwin: Arc<RwLock<Option<crate::darwin::DarwinManager>>>,
+    research: Arc<RwLock<Option<crate::research::ResearchEngine>>>,
     noca: Arc<RwLock<Option<crate::noca::NocaManager>>>,
     elicitations: Arc<Mutex<HashMap<String, tokio::sync::oneshot::Sender<Value>>>>,
     resource_subscriptions: Arc<RwLock<std::collections::HashSet<String>>>,
@@ -79,6 +80,7 @@ impl McpManager {
             brain: Arc::new(RwLock::new(None)),
             trends: Arc::new(RwLock::new(None)),
             darwin: Arc::new(RwLock::new(None)),
+            research: Arc::new(RwLock::new(None)),
             noca: Arc::new(RwLock::new(None)),
             elicitations: Arc::new(Mutex::new(HashMap::new())),
             resource_subscriptions: Arc::new(RwLock::new(std::collections::HashSet::new())),
@@ -119,6 +121,14 @@ impl McpManager {
 
     pub async fn darwin_manager(&self) -> Option<crate::darwin::DarwinManager> {
         self.darwin.read().await.clone()
+    }
+
+    pub async fn attach_research(&self, mgr: crate::research::ResearchEngine) {
+        *self.research.write().await = Some(mgr);
+    }
+
+    pub async fn research_engine(&self) -> Option<crate::research::ResearchEngine> {
+        self.research.read().await.clone()
     }
 
     pub async fn attach_noca(&self, mgr: crate::noca::NocaManager) {

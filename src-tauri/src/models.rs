@@ -1544,7 +1544,7 @@ pub struct TrendDashboardPayload {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DarwinNode {
     pub id: String,
-    /// "thought" | "note" | "trend" | "goal" | "task" | "storyboard" | "capture" | "synthesis"
+    /// "thought" | "note" | "trend" | "goal" | "task" | "storyboard" | "capture" | "synthesis" | "research"
     pub kind: String,
     pub source_ref: Option<String>,
     pub title: String,
@@ -1561,9 +1561,37 @@ pub struct DarwinNode {
     pub superseded_by: Option<String>,
     pub x: f64,
     pub y: f64,
+    /// Structural Knowledge Vault Pillar (e.g. "Deep Research", "Trends & Signals", "Strategy & Goals", "Creative Studio", "Engineering & Code", "Daily Operations", "Personal Notes", "General")
+    #[serde(default = "default_darwin_domain")]
+    pub domain: String,
+    /// Sub-collection / topic folder within `domain`
+    #[serde(default = "default_darwin_folder")]
+    pub folder: String,
+    /// Knowledge tier: "core" (Evergreen) | "research" (Evidence) | "inbox" (Raw) | "archived"
+    #[serde(default = "default_darwin_tier")]
+    pub tier: String,
+    /// Computed signal-to-noise quality score `[0.0..=1.0]`
+    #[serde(default = "default_darwin_quality")]
+    pub quality_score: f64,
+    /// Soft-discarded flag (in DARWIN Trash until restored or permanently purged)
+    #[serde(default)]
+    pub discarded: bool,
     pub created_at: String,
     pub updated_at: String,
     pub last_accessed_at: String,
+}
+
+fn default_darwin_domain() -> String {
+    "General".to_string()
+}
+fn default_darwin_folder() -> String {
+    "Inbox".to_string()
+}
+fn default_darwin_tier() -> String {
+    "inbox".to_string()
+}
+fn default_darwin_quality() -> f64 {
+    0.65
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1631,6 +1659,46 @@ impl Default for DarwinSettings {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DarwinDomainSummary {
+    pub domain: String,
+    pub count: i64,
+    pub folders: Vec<String>,
+    pub core_count: i64,
+    pub research_count: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DarwinCleanupCandidate {
+    pub node_id: String,
+    pub title: String,
+    pub kind: String,
+    pub domain: String,
+    pub quality_score: f64,
+    pub reason: String,
+    pub duplicate_of_id: Option<String>,
+    pub duplicate_of_title: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DarwinCleanupReport {
+    pub duplicates: Vec<DarwinCleanupCandidate>,
+    pub low_signal: Vec<DarwinCleanupCandidate>,
+    pub total_candidates: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DarwinDiscardResult {
+    pub discarded_count: i64,
+    pub permanent: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DarwinOrganizeResult {
+    pub organized_count: i64,
+    pub domains_count: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DarwinGraphPayload {
     pub nodes: Vec<DarwinNode>,
     pub edges: Vec<DarwinEdge>,
@@ -1641,6 +1709,10 @@ pub struct DarwinGraphPayload {
     pub total_synapses: i64,
     pub avg_connectivity: f64,
     pub last_evolved_at: Option<String>,
+    #[serde(default)]
+    pub discarded_count: i64,
+    #[serde(default)]
+    pub domains: Vec<DarwinDomainSummary>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -1652,6 +1724,12 @@ pub struct DarwinAbsorbInput {
     pub pinned: Option<bool>,
     pub run_ai_enrich: Option<bool>,
     pub ai_engine: Option<String>,
+    #[serde(default)]
+    pub domain: Option<String>,
+    #[serde(default)]
+    pub folder: Option<String>,
+    #[serde(default)]
+    pub tier: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -1663,6 +1741,83 @@ pub struct DarwinUpdateNodeInput {
     pub pinned: Option<bool>,
     pub x: Option<f64>,
     pub y: Option<f64>,
+    #[serde(default)]
+    pub domain: Option<String>,
+    #[serde(default)]
+    pub folder: Option<String>,
+    #[serde(default)]
+    pub tier: Option<String>,
+    #[serde(default)]
+    pub quality_score: Option<f64>,
+    #[serde(default)]
+    pub discarded: Option<bool>,
+}
+
+// ============================================================
+// DARWIN DEEP RESEARCH & OPENCLAW BRIDGE
+// ============================================================
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct DeepResearchRequest {
+    pub query: String,
+    /// "quick" | "standard" | "deep"
+    #[serde(default)]
+    pub depth: Option<String>,
+    /// "auto" | "local" | "gemini" | "anthropic" | "openai" | "openrouter" | "deepseek" | "groq" | "ollama" | "custom"
+    #[serde(default)]
+    pub ai_engine: Option<String>,
+    /// "auto" | "native" | "openclaw"
+    #[serde(default)]
+    pub research_mode: Option<String>,
+    #[serde(default)]
+    pub openclaw_gateway_url: Option<String>,
+    #[serde(default)]
+    pub absorb_darwin: Option<bool>,
+    #[serde(default)]
+    pub domain: Option<String>,
+    #[serde(default)]
+    pub folder: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DeepResearchSource {
+    pub title: String,
+    pub url: String,
+    pub provider: String,
+    pub snippet: String,
+    pub extracted_text: String,
+    pub relevance_score: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DeepResearchRun {
+    pub id: String,
+    pub query: String,
+    pub depth: String,
+    pub engine_used: String,
+    pub openclaw_used: bool,
+    pub domain: String,
+    pub folder: String,
+    pub sub_queries: Vec<String>,
+    pub sources: Vec<DeepResearchSource>,
+    pub report_md: String,
+    pub executive_summary: String,
+    pub key_findings: Vec<String>,
+    pub absorbed_node_ids: Vec<String>,
+    pub master_node_id: Option<String>,
+    pub duration_ms: u64,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OpenClawStatus {
+    pub cli_detected: bool,
+    pub cli_path: Option<String>,
+    pub cli_version: Option<String>,
+    pub gateway_reachable: bool,
+    pub gateway_url: String,
+    pub mcp_connected: bool,
+    pub native_engine_ready: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]

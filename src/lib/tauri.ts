@@ -780,6 +780,30 @@ export const api = {
     invoke<DarwinAskResponse>("darwin_ask", { request }),
   darwinUpdateSettings: (settings: DarwinSettings) =>
     invoke<DarwinSettings>("darwin_update_settings", { settings }),
+  darwinDiscardNodes: (ids: string[], permanent = false) =>
+    invoke<import("../types").DarwinDiscardResult>("darwin_discard_nodes", { ids, permanent }),
+  darwinRestoreNodes: (ids: string[]) =>
+    invoke<number>("darwin_restore_nodes", { ids }),
+  darwinListDiscarded: () =>
+    invoke<DarwinNode[]>("darwin_list_discarded"),
+  darwinPurgeTrash: () =>
+    invoke<number>("darwin_purge_trash"),
+  darwinCleanupAudit: () =>
+    invoke<import("../types").DarwinCleanupReport>("darwin_cleanup_audit"),
+  darwinAutoOrganize: () =>
+    invoke<import("../types").DarwinOrganizeResult>("darwin_auto_organize"),
+  darwinRunDeepResearch: (request: import("../types").DeepResearchRequest) =>
+    invoke<import("../types").DeepResearchRun>("darwin_run_deep_research", { request }),
+  darwinListResearchRuns: (limit = 25) =>
+    invoke<import("../types").DeepResearchRun[]>("darwin_list_research_runs", { limit }),
+  darwinDeleteResearchRun: (id: string) =>
+    invoke<void>("darwin_delete_research_run", { id }),
+  darwinOpenClawStatus: (gatewayUrl?: string | null) =>
+    invoke<import("../types").OpenClawStatus>("darwin_openclaw_status", {
+      gatewayUrl: gatewayUrl ?? null,
+    }),
+  darwinConnectOpenClawMcp: () =>
+    invoke<McpServerConfig>("darwin_connect_openclaw_mcp"),
 
   // DARWIN Live Voice Link (100% CPU-Only, 0 MB VRAM)
   voiceGetStatus: () => invoke<VoiceStatus>("voice_get_status"),

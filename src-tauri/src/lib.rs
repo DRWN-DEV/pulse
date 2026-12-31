@@ -9,6 +9,7 @@ pub mod mcp;
 pub mod models;
 pub mod nlp;
 pub mod noca;
+pub mod research;
 pub mod social;
 pub mod system;
 pub mod trends;
@@ -27,6 +28,7 @@ use db::Database;
 use llm::LocalLlmManager;
 use mcp::McpManager;
 use noca::NocaManager;
+use research::ResearchEngine;
 use social::SocialManager;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -158,6 +160,12 @@ pub fn run() {
                 telemetry.clone(),
             );
             let darwin_mgr = DarwinManager::new(db.clone(), mcp_mgr.clone(), llm_mgr.clone());
+            let research_engine = ResearchEngine::new(
+                db.clone(),
+                mcp_mgr.clone(),
+                llm_mgr.clone(),
+                darwin_mgr.clone(),
+            );
             let noca_mgr = NocaManager::new();
             let trends_engine = TrendEngine::new(
                 db.clone(),
@@ -212,6 +220,7 @@ pub fn run() {
             let brain_boot = brain_mgr.clone();
             let trends_boot = trends_engine.clone();
             let darwin_boot = darwin_mgr.clone();
+            let research_boot = research_engine.clone();
             let noca_boot = noca_mgr.clone();
             let db_boot = db.clone();
             let handle_boot = handle.clone();
@@ -225,6 +234,7 @@ pub fn run() {
                 mcp_boot.attach_brain(brain_boot.clone()).await;
                 mcp_boot.attach_trends(trends_boot.clone()).await;
                 mcp_boot.attach_darwin(darwin_boot.clone()).await;
+                mcp_boot.attach_research(research_boot).await;
                 mcp_boot.attach_noca(noca_boot.clone()).await;
                 auto_boot.attach_intelligence(trends_boot, darwin_boot).await;
                 auto_boot.attach_and_start(handle_boot).await;
@@ -249,6 +259,7 @@ pub fn run() {
                 brain: brain_mgr,
                 trends: trends_engine,
                 darwin: darwin_mgr,
+                research: research_engine,
                 noca: noca_mgr,
                 telemetry,
                 vault: asset_vault,
@@ -476,6 +487,17 @@ pub fn run() {
             commands::darwin_evolve,
             commands::darwin_ask,
             commands::darwin_update_settings,
+            commands::darwin_discard_nodes,
+            commands::darwin_restore_nodes,
+            commands::darwin_list_discarded,
+            commands::darwin_purge_trash,
+            commands::darwin_cleanup_audit,
+            commands::darwin_auto_organize,
+            commands::darwin_run_deep_research,
+            commands::darwin_list_research_runs,
+            commands::darwin_delete_research_run,
+            commands::darwin_openclaw_status,
+            commands::darwin_connect_openclaw_mcp,
             // DARWIN Live Voice Link (100% CPU-Only, 0 MB VRAM)
             commands::voice_get_status,
             commands::voice_update_config,

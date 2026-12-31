@@ -15,11 +15,13 @@ use crate::models::{
     ContentDraft, CreateGoalInput, CreateHabitInput, CreateNoteInput, CreateSocialAccountInput,
     CreateStoryboardCardInput, CreateStoryboardEdgeInput, CreateTaskInput, CustomVoiceProfile,
     DarwinAbsorbInput,
-    DarwinAskRequest, DarwinAskResponse, DarwinEdge, DarwinEvolutionEvent, DarwinGraphPayload,
-    DarwinNode, DarwinSettings, DarwinUpdateNodeInput, FocusSession,
+    DarwinAskRequest, DarwinAskResponse, DarwinCleanupReport, DarwinDiscardResult, DarwinEdge,
+    DarwinEvolutionEvent, DarwinGraphPayload, DarwinNode, DarwinOrganizeResult, DarwinSettings,
+    DarwinUpdateNodeInput, DeepResearchRequest, DeepResearchRun, FocusSession,
     GlobalSearchResult, Goal, Habit, HfModelSearchHit, HfRepoGgufFile, LocalLlmConfig,
     LocalLlmModel, LocalLlmStatus, McpLogEntry, McpMacro, McpMacroRunResult, McpPromptInfo,
-    McpResourceInfo, McpServerConfig, McpToolInfo, NocaConfig, NocaStatus, Note, ParsedQuickCapture,
+    McpResourceInfo, McpServerConfig, McpToolInfo, NocaConfig, NocaStatus, Note, OpenClawStatus,
+    ParsedQuickCapture,
     ScrapeRecipe,
     ScrapeSnapshot, SemanticMemoryHit, SocialAccount, SocialBounds, Storyboard, StoryboardCard,
     StoryboardEdge, Subtask, SystemMetrics, Tag, Task, TimelineEvent, TrendCluster,
@@ -33,6 +35,7 @@ use crate::models::{
 };
 use crate::nlp::parse_quick_capture;
 use crate::noca::NocaManager;
+use crate::research::ResearchEngine;
 use crate::social::SocialManager;
 use crate::system::{
     has_ai_api_key, has_provider_api_key, list_configured_ai_providers, save_ai_api_key,
@@ -61,6 +64,7 @@ pub struct AppState {
     pub brain: BrainManager,
     pub trends: TrendEngine,
     pub darwin: DarwinManager,
+    pub research: ResearchEngine,
     pub noca: NocaManager,
     pub telemetry: SharedTelemetry,
     pub vault: AssetVault,
@@ -2671,6 +2675,104 @@ pub fn darwin_update_settings(
     let saved = state.db.save_darwin_settings(&settings)?;
     let _ = app.emit("pulse://darwin-updated", ());
     Ok(saved)
+}
+
+#[tauri::command]
+pub fn darwin_discard_nodes(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    ids: Vec<String>,
+    permanent: Option<bool>,
+) -> Result<DarwinDiscardResult, String> {
+    state
+        .darwin
+        .discard_nodes(Some(&app), &ids, permanent.unwrap_or(false))
+}
+
+#[tauri::command]
+pub fn darwin_restore_nodes(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    ids: Vec<String>,
+) -> Result<i64, String> {
+    state.darwin.restore_nodes(Some(&app), &ids)
+}
+
+#[tauri::command]
+pub fn darwin_list_discarded(state: State<'_, AppState>) -> Result<Vec<DarwinNode>, String> {
+    state.db.list_discarded_darwin_nodes()
+}
+
+#[tauri::command]
+pub fn darwin_purge_trash(app: AppHandle, state: State<'_, AppState>) -> Result<i64, String> {
+    state.darwin.purge_trash(Some(&app))
+}
+
+#[tauri::command]
+pub fn darwin_cleanup_audit(state: State<'_, AppState>) -> Result<DarwinCleanupReport, String> {
+    state.darwin.find_cleanup_candidates()
+}
+
+#[tauri::command]
+pub fn darwin_auto_organize(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<DarwinOrganizeResult, String> {
+    state.darwin.auto_organize_vault(Some(&app))
+}
+
+#[tauri::command]
+pub async fn darwin_run_deep_research(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    request: DeepResearchRequest,
+) -> Result<DeepResearchRun, String> {
+    let run = state
+        .research
+        .run_deep_research(Some(&app), request)
+        .await?;
+    spawn_brain_reindex(&state.brain);
+    Ok(run)
+}
+
+#[tauri::command]
+pub fn darwin_list_research_runs(
+    state: State<'_, AppState>,
+    limit: Option<usize>,
+) -> Result<Vec<DeepResearchRun>, String> {
+    state.db.list_research_runs(limit.unwrap_or(25))
+}
+
+#[tauri::command]
+pub fn darwin_delete_research_run(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<(), String> {
+    state.db.delete_research_run(&id)?;
+    let _ = app.emit("pulse://research-updated", ());
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn darwin_openclaw_status(
+    state: State<'_, AppState>,
+    gateway_url: Option<String>,
+) -> Result<OpenClawStatus, String> {
+    Ok(state
+        .research
+        .openclaw_status(gateway_url.as_deref())
+        .await)
+}
+
+#[tauri::command]
+pub async fn darwin_connect_openclaw_mcp(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<McpServerConfig, String> {
+    let cfg = state.research.connect_openclaw_mcp().await?;
+    let _ = app.emit("pulse://external-data-mutated", ());
+    Ok(cfg)
 }
 
 #[tauri::command]

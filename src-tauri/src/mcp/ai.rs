@@ -202,7 +202,9 @@ pub fn darwin_static_local_system_prompt() -> String {
          - Reply warmly & concisely to casual chat. For app commands, ACT IMMEDIATELY with tool calls — never narrate intentions without calling a tool.\n\
          - Bulk task edits (Today/Week/Month/Inbox/Overdue/All): use `pulse_bulk_tasks` in ONE atomic call.\n\
          - Storyboards: use `pulse_delete_storyboard` (pass `[CURRENT/ACTIVE]` `board_id` or `\"current\"`), `pulse_generate_storyboard`, etc.\n\
-         - Navigation & Social Spaces: call `pulse_switch_workspace` or `drive_ui('navigate', {{section}})` with exact section (`inbox|today|week|month|goals|filters|notes|analytics|storyboard|drafts|clipboard|social|browser|trends|darwin|automations|mcp`) or `social_platform` (`telegram|tiktok|instagram|youtube|x|facebook|threads|linkedin|reddit`); NEVER guess `@eN` refs without `noca_observe` first. For social posting, open the Social Space in Split-View alongside a Caption Vault draft (`pulse_create_content_draft`).\n\
+         - Full App Control (Click Anything): you have complete authority over the entire Pulse UI, Browser WebView, Social Spaces, and desktop screen via `noca_observe` + `noca_act` / `drive_ui` (`click`, `click_xy`, `type`, `select`, `press_key`, `scroll`, `open_modal`, `navigate`, `batch`, `screen_click`). Always call `noca_observe` before guessing `@eN` refs, or pass visible `label` directly to `noca_act`.\n\
+         - Deep Research & DARWIN Vault: use `pulse_deep_research` for strategic web/OpenClaw/arXiv/GitHub research (auto-absorbed into DARWIN), `pulse_darwin_discard` to remove useless/duplicate stars, and `pulse_darwin_organize` to classify stars into Domains/Folders/Tiers.\n\
+         - Navigation & Social Spaces: call `pulse_switch_workspace` or `drive_ui('navigate', {{section}})` with exact section (`inbox|today|week|month|goals|filters|notes|analytics|storyboard|drafts|clipboard|social|browser|trends|darwin|automations|mcp`) or `social_platform` (`telegram|tiktok|instagram|youtube|x|facebook|threads|linkedin|reddit`). For social posting, open the Social Space in Split-View alongside a Caption Vault draft (`pulse_create_content_draft`).\n\
          - Dates/Times: copy exact `YYYY-MM-DD` from Calendar Reference; format times as 24h `HH:MM`. Keep JSON crisp (<140 chars) and confirm results in clean Markdown.",
         chrono::Local::now().format("%Y-%m-%d (%A)")
     )
@@ -936,6 +938,35 @@ async fn run_local_compat_loop(
             "remember",
             "memory",
             "briefing",
+            "discard",
+            "prune",
+            "useless",
+            "duplicate",
+            "cleanup",
+            "clean up",
+            "vault",
+            "organize",
+            "star",
+            "stars",
+        ],
+    );
+    let want_research = contains_any(
+        &latest_prompt,
+        &[
+            "deep research",
+            "research",
+            "openclaw",
+            "investigate",
+            "search the web",
+            "web search",
+            "look up",
+            "find info",
+            "find data",
+            "report on",
+            "dossier",
+            "arxiv",
+            "papers on",
+            "compare ",
         ],
     );
 
@@ -1024,6 +1055,18 @@ async fn run_local_compat_loop(
             "menu",
             "dropdown",
             "toggle",
+            "enable",
+            "disable",
+            "turn on",
+            "turn off",
+            "isolate",
+            "select",
+            "sweep",
+            "radar",
+            "vault",
+            "hit ",
+            "push ",
+            "close ",
         ],
     );
 
@@ -1146,9 +1189,16 @@ async fn run_local_compat_loop(
                 {
                     domain_tools.push(compress_tool_for_local_9b(t));
                 }
-                "pulse_darwin_absorb" | "pulse_darwin_query" | "pulse_darwin_evolve"
+                "pulse_darwin_absorb"
+                | "pulse_darwin_query"
+                | "pulse_darwin_evolve"
+                | "pulse_darwin_discard"
+                | "pulse_darwin_organize"
                     if want_darwin =>
                 {
+                    domain_tools.push(compress_tool_for_local_9b(t));
+                }
+                "pulse_deep_research" if want_research || want_darwin || want_browser => {
                     domain_tools.push(compress_tool_for_local_9b(t));
                 }
                 _ => {}
@@ -1208,18 +1258,17 @@ async fn run_local_compat_loop(
         let mut last_prompt_tokens_est = 0usize;
 
         for round in 0..MAX_ROUNDS {
-            // Official Ornith-1.5 / Qwen3.5 low-overhead native sampling:
-            // Avoid expensive O(N) CPU DRY scans on normal rounds (maximizes DFlash speculative acceptance & tok/s!).
-            // Engage DRY + repeat_penalty strictly as a retry safety net if a JSON loop occurs.
-            let repeat_penalty = if parse_retries > 0 { 1.16 } else { 1.0 };
+            // Balanced GPU-native anti-repetition sampling (prevents quantized/DFlash degenerate loops
+            // like endlessly repeating closing lines while keeping DRY disabled on normal rounds for peak tok/s!).
+            let repeat_penalty = if parse_retries > 0 { 1.18 } else { 1.08 };
             let presence_penalty = if parse_retries > 0 {
                 0.65
             } else if is_casual_turn {
-                0.2
+                0.40
             } else {
-                0.0
+                0.35
             };
-            let frequency_penalty = if parse_retries > 0 { 0.25 } else { 0.0 };
+            let frequency_penalty = if parse_retries > 0 { 0.30 } else { 0.12 };
             let dry_multiplier = if parse_retries > 0 { 0.85 } else { 0.0 };
 
             let has_mutated = traces
@@ -1433,6 +1482,7 @@ async fn run_local_compat_loop(
                 let mut tool_acc: BTreeMap<usize, (String, String, String)> = BTreeMap::new();
                 let mut sse_error: Option<String> = None;
                 let mut stream_stalled = false;
+                let mut repetition_aborted = false;
                 let mut decode_started_at: Option<Instant> = None;
                 let mut token_times: std::collections::VecDeque<Instant> =
                     std::collections::VecDeque::with_capacity(24);
@@ -1558,6 +1608,41 @@ async fn run_local_compat_loop(
                                     v.push_llm_delta(db, gid, content_delta);
                                 }
                             }
+
+                            // Real-Time Streaming Repetition Circuit Breaker (<5us CPU):
+                            // Immediately catches quantized/DFlash line or N-gram spam loops (e.g. repeating a closing sentence),
+                            // trims the duplicate tail back to the first clean copy, resets UI/TTS cleanly, and drops the stream!
+                            if !content_delta.is_empty() && tool_acc.is_empty() && acc_content.len() >= 48 {
+                                if let Some(clean_trimmed) = detect_and_trim_repetition_loop(&acc_content) {
+                                    acc_content = clean_trimmed;
+                                    let _ = app_handle.emit(
+                                        "pulse://llm-stream-reset",
+                                        json!({ "request_id": req_id_str }),
+                                    );
+                                    let _ = app_handle.emit(
+                                        "pulse://llm-stream-chunk",
+                                        json!({
+                                            "request_id": req_id_str,
+                                            "delta": acc_content,
+                                            "reasoning_delta": "",
+                                            "tokens": total_gen_tokens,
+                                            "tok_per_sec": live_tps,
+                                            "ttft_ms": first_token_ms.unwrap_or(0)
+                                        }),
+                                    );
+                                    if let (Some(v), Some(gid)) = (voice, tts_gen_id) {
+                                        tts_gen_id = v.reset_reply_stream(gid);
+                                    }
+                                    repetition_aborted = true;
+                                    break;
+                                }
+                            } else if !reasoning_delta.is_empty() && acc_reasoning.len() >= 180 {
+                                if let Some(clean_reason) = detect_and_trim_repetition_loop(&acc_reasoning) {
+                                    acc_reasoning = clean_reason;
+                                    repetition_aborted = true;
+                                    break;
+                                }
+                            }
                         }
 
                         if let Some(tcs) = delta.get("tool_calls").and_then(|x| x.as_array()) {
@@ -1579,6 +1664,9 @@ async fn run_local_compat_loop(
                                 }
                             }
                         }
+                    }
+                    if repetition_aborted {
+                        break;
                     }
                 }
 
@@ -1836,7 +1924,9 @@ async fn run_local_compat_loop(
                 }
 
                 let clean_acc_content = strip_stray_tool_call_tags(&acc_content);
-                let visible_answer = strip_think_blocks_completely(&clean_acc_content);
+                let visible_answer_raw = strip_think_blocks_completely(&clean_acc_content);
+                let visible_answer = detect_and_trim_repetition_loop(&visible_answer_raw)
+                    .unwrap_or(visible_answer_raw);
 
                 // Guaranteed Non-Empty Answer Guard: if Deep Think hit max_tokens inside <think> without producing
                 // ANY visible reply or tool call, run an immediate fast-finish pass (thinking OFF) to synthesize the reply!
@@ -5662,6 +5752,120 @@ fn is_casual_chat_prompt(prompt: &str) -> bool {
     )
 }
 
+/// Real-time streaming anti-degeneration circuit breaker for quantized / speculative-decoded models.
+/// Detects consecutive 3x repeated lines, alternating multi-line spam loops, or 3x repeated inline
+/// N-grams (14..=120 chars), returning the cleanly trimmed prefix ending right after the FIRST copy.
+pub fn detect_and_trim_repetition_loop(text: &str) -> Option<String> {
+    if text.len() < 48 {
+        return None;
+    }
+
+    // 1. Line-level repetition check (catches repeated closing sentences / emoji lines instantly)
+    let mut non_empty: Vec<(usize, usize, &str)> = Vec::new();
+    let mut cursor = 0usize;
+    for raw_line in text.split_inclusive('\n') {
+        let start = cursor;
+        let end = cursor + raw_line.len();
+        cursor = end;
+        let trimmed = raw_line.trim();
+        if !trimmed.is_empty() {
+            non_empty.push((start, end, trimmed));
+        }
+    }
+    if cursor < text.len() {
+        let trimmed = text[cursor..].trim();
+        if !trimmed.is_empty() {
+            non_empty.push((cursor, text.len(), trimmed));
+        }
+    }
+
+    let n = non_empty.len();
+    if n >= 3 {
+        let last = non_empty[n - 1].2;
+        if last.chars().filter(|c| c.is_alphanumeric()).count() >= 6 {
+            // 3 consecutive identical non-trivial lines
+            if non_empty[n - 2].2 == last && non_empty[n - 3].2 == last {
+                let mut first_idx = n - 3;
+                while first_idx > 0 && non_empty[first_idx - 1].2 == last {
+                    first_idx -= 1;
+                }
+                return Some(text[..non_empty[first_idx].1].trim_end().to_string());
+            }
+            // Alternating 2-line spam loop (A / B / A / B / A / B) or >=4 occurrences in last 8 lines
+            let window_start = n.saturating_sub(8);
+            let mut occurrences: Vec<usize> = Vec::new();
+            for (idx, item) in non_empty.iter().enumerate().skip(window_start) {
+                if item.2 == last {
+                    occurrences.push(idx);
+                }
+            }
+            if occurrences.len() >= 4 {
+                let keep_end = non_empty[occurrences[0]].1;
+                return Some(text[..keep_end].trim_end().to_string());
+            }
+        }
+    }
+
+    // 2. Inline suffix N-gram repetition check (catches same-line sentence loops)
+    let tail_chars: Vec<(usize, char)> = text
+        .char_indices()
+        .rev()
+        .take(420)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+    let clen = tail_chars.len();
+    for period in 14..=120usize {
+        if clen < period * 3 {
+            break;
+        }
+        let s3 = clen - period;
+        let s2 = clen - period * 2;
+        let s1 = clen - period * 3;
+        let mut all_match = true;
+        let mut alnum_cnt = 0usize;
+        for k in 0..period {
+            let c3 = tail_chars[s3 + k].1;
+            if c3 != tail_chars[s2 + k].1 || c3 != tail_chars[s1 + k].1 {
+                all_match = false;
+                break;
+            }
+            if c3.is_alphanumeric() {
+                alnum_cnt += 1;
+            }
+        }
+        if all_match && alnum_cnt >= 6 {
+            // Walk back across any earlier identical repeats so we keep exactly ONE clean copy
+            let mut run_start = s1;
+            while run_start >= period {
+                let prev_start = run_start - period;
+                let mut prev_match = true;
+                for k in 0..period {
+                    if tail_chars[prev_start + k].1 != tail_chars[s3 + k].1 {
+                        prev_match = false;
+                        break;
+                    }
+                }
+                if prev_match {
+                    run_start = prev_start;
+                } else {
+                    break;
+                }
+            }
+            let keep_idx = run_start + period;
+            let cut_byte = if keep_idx < clen {
+                tail_chars[keep_idx].0
+            } else {
+                text.len()
+            };
+            return Some(text[..cut_byte].trim_end().to_string());
+        }
+    }
+
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -6119,5 +6323,27 @@ mod tests {
                 .any(|p| clock.contains(p)),
             "Clock context missing time-of-day period: {clock}"
         );
+    }
+
+    #[test]
+    fn repetition_circuit_breaker_catches_line_and_ngram_spam_loops() {
+        let spam = "Sure thing! I can set a reminder for 5 PM.\nLet me know and I'll set it at once. 😊)\nLet me know and I'll set it at once. 😊)\nLet me know and I'll set it at once. 😊)";
+        let trimmed = detect_and_trim_repetition_loop(spam).expect("must catch 3x repeated line");
+        assert_eq!(
+            trimmed,
+            "Sure thing! I can set a reminder for 5 PM.\nLet me know and I'll set it at once. 😊)"
+        );
+
+        let inline_spam = "Done! Your schedule is updated. Ready when you are! Ready when you are! Ready when you are!";
+        let trimmed_inline =
+            detect_and_trim_repetition_loop(inline_spam).expect("must catch 3x inline ngram loop");
+        assert!(
+            trimmed_inline.ends_with("Ready when you are!")
+                && trimmed_inline.matches("Ready when you are!").count() == 1,
+            "Unexpected inline trim: {trimmed_inline:?}"
+        );
+
+        let clean = "Here are your 3 tasks:\n- Finish storyboard\n- Review TikTok hook\n- Sync DARWIN stars";
+        assert_eq!(detect_and_trim_repetition_loop(clean), None);
     }
 }

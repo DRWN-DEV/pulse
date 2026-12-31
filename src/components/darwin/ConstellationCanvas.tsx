@@ -1,9 +1,10 @@
-import React, { useEffect, useRef, useState } from "react";
-import { Compass, LocateFixed, Minus, Pause, Play, Plus } from "lucide-react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import { Compass, Focus, LocateFixed, Minus, Pause, Play, Plus, Trash2, X } from "lucide-react";
 import type { DarwinConstellation, DarwinEdge, DarwinNode } from "../../types";
 
 export const DARWIN_KIND_COLORS: Record<string, { color: string; label: string }> = {
   synthesis: { color: "#34D399", label: "Synthesis Superstar" },
+  research: { color: "#38BDF8", label: "Deep Research" },
   trend: { color: "#22D3EE", label: "Breakout Trend" },
   note: { color: "#818CF8", label: "Scratchpad Note" },
   goal: { color: "#FBBF24", label: "Goal / OKR" },
@@ -73,6 +74,7 @@ interface ConstellationCanvasProps {
   voiceVisualRef?: React.MutableRefObject<{ state: string; level: number }>;
   onSelectNode: (nodeId: string | null) => void;
   onPinNodePosition: (nodeId: string, x: number, y: number) => void;
+  onDiscardNode?: (nodeId: string) => void;
 }
 
 function hashSeed(str: string): number {
@@ -113,6 +115,7 @@ const ConstellationCanvasInner: React.FC<ConstellationCanvasProps> = ({
   voiceVisualRef,
   onSelectNode,
   onPinNodePosition,
+  onDiscardNode,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -157,6 +160,33 @@ const ConstellationCanvasInner: React.FC<ConstellationCanvasProps> = ({
   autoOrbitRef.current = autoOrbit;
 
   const [zoomPct, setZoomPct] = useState(100);
+  // Click-to-Isolate focus depth: 1 = 1-Hop Isolated (default on click), 2 = 2-Hop Cluster, 0 = Full Galaxy
+  const [isolationDepth, setIsolationDepth] = useState<1 | 2 | 0>(1);
+  const isolationDepthRef = useRef<1 | 2 | 0>(1);
+  isolationDepthRef.current = isolationDepth;
+  const isolationFadeRef = useRef(0);
+
+  // Compute live isolated star + connected neighbors for the floating Isolation HUD pill
+  const isolatedInfo = useMemo(() => {
+    if (!selectedNodeId) return null;
+    const node = nodes.find((n) => n.id === selectedNodeId);
+    if (!node) return null;
+    const nodeById = new Map(nodes.map((n) => [n.id, n]));
+    const neighbors: Array<{ node: DarwinNode; relation: string; weight: number }> = [];
+    const seen = new Set<string>([node.id]);
+    for (const e of edges) {
+      const otherId = e.source_id === node.id ? e.target_id : e.target_id === node.id ? e.source_id : null;
+      if (otherId && !seen.has(otherId)) {
+        const nb = nodeById.get(otherId);
+        if (nb) {
+          seen.add(otherId);
+          neighbors.push({ node: nb, relation: e.relation_type, weight: e.weight });
+        }
+      }
+    }
+    neighbors.sort((a, b) => b.weight - a.weight);
+    return { node, neighbors };
+  }, [edges, nodes, selectedNodeId]);
 
   // Latest prop refs for zero-restart 60fps loop
   const edgesRef = useRef(edges);
@@ -269,18 +299,79 @@ const ConstellationCanvasInner: React.FC<ConstellationCanvasProps> = ({
     physicsAwakeRef.current = true;
   }, [nodes, edges, constellations]);
 
-  // Smooth 3D Fly-To-Star camera animation
+  // Smooth 3D Fly-To-Star camera animation (fires on explicit flyTo OR clicking any star to isolate!)
   useEffect(() => {
-    if (!flyToNodeId) return;
-    const target = simMapRef.current.get(flyToNodeId);
+    const targetId = flyToNodeId ?? selectedNodeId;
+    if (!targetId) return;
+    const target = simMapRef.current.get(targetId);
     if (!target) return;
     const cam = camRef.current;
     cam.targetLookX = target.x;
     cam.targetLookY = target.y;
     cam.targetLookZ = target.z;
-    cam.targetDist = Math.min(cam.targetDist, 430);
+    cam.targetDist = Math.min(cam.targetDist, 410);
     setZoomPct(Math.round((690 / cam.targetDist) * 100));
-  }, [flyToNodeId]);
+  }, [flyToNodeId, selectedNodeId]);
+
+  // Smooth 3D Fly-To-Sector camera jump
+  const flyToConstellation = (constellationId: string) => {
+    const members = simNodesRef.current.filter((s) => s.data.constellation_id === constellationId);
+    const cam = camRef.current;
+    if (members.length > 0) {
+      let sx = 0;
+      let sy = 0;
+      let sz = 0;
+      for (const m of members) {
+        sx += m.x;
+        sy += m.y;
+        sz += m.z;
+      }
+      cam.targetLookX = sx / members.length;
+      cam.targetLookY = sy / members.length;
+      cam.targetLookZ = sz / members.length;
+      cam.targetDist = 470;
+    } else {
+      const anchor = anchorMapRef.current.get(constellationId);
+      if (anchor) {
+        cam.targetLookX = anchor.x;
+        cam.targetLookY = anchor.y;
+        cam.targetLookZ = anchor.z;
+        cam.targetDist = 510;
+      }
+    }
+    setZoomPct(Math.round((690 / cam.targetDist) * 100));
+  };
+
+  // Effortless Keyboard 3D Navigation (WASD / Arrows orbit, +/- zoom, Home reset, Esc exit isolation)
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      const cam = camRef.current;
+      if (e.key === "Escape" && selectedRef.current) {
+        onSelectNode(null);
+        resetCamera();
+        return;
+      }
+      if (e.key === "ArrowLeft" || e.key.toLowerCase() === "q") {
+        cam.targetYaw -= 0.16;
+      } else if (e.key === "ArrowRight" || e.key.toLowerCase() === "e") {
+        cam.targetYaw += 0.16;
+      } else if (e.key === "ArrowUp") {
+        cam.targetPitch = Math.max(-1.28, cam.targetPitch - 0.12);
+      } else if (e.key === "ArrowDown") {
+        cam.targetPitch = Math.min(1.28, cam.targetPitch + 0.12);
+      } else if (e.key === "+" || e.key === "=") {
+        adjustZoom(1.18);
+      } else if (e.key === "-") {
+        adjustZoom(0.84);
+      } else if (e.key === "Home") {
+        resetCamera();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onSelectNode]);
 
   const resetCamera = () => {
     const cam = camRef.current;
@@ -626,7 +717,7 @@ const ConstellationCanvasInner: React.FC<ConstellationCanvasProps> = ({
           cam.targetPitch = Math.max(-1.28, Math.min(1.28, cam.targetPitch + cam.velPitch));
           cam.velYaw *= 0.92;
           cam.velPitch *= 0.92;
-        } else if (autoOrbitRef.current && !hoveredIdRef.current) {
+        } else if (autoOrbitRef.current && !hoveredIdRef.current && !selectedRef.current) {
           cam.targetYaw += 0.0019;
         }
       }
@@ -859,18 +950,39 @@ const ConstellationCanvasInner: React.FC<ConstellationCanvasProps> = ({
 
       const edgeList = edgesRef.current;
       const constList = constellationsRef.current;
-      const focusId = hoveredIdRef.current ?? selectedRef.current;
+      const selectedId = selectedRef.current;
+      const isIsolatedMode = selectedId !== null && isolationDepthRef.current > 0;
+      const targetIsoFade = isIsolatedMode ? 1 : 0;
+      isolationFadeRef.current += (targetIsoFade - isolationFadeRef.current) * 0.15;
+      const isoFade = isolationFadeRef.current;
+
+      const focusId = selectedId ?? hoveredIdRef.current;
       const actNodes = activatedNodesRef.current;
       const actEdges = activatedEdgesRef.current;
       const anchors = anchorMapRef.current;
       const edgePhases = edgePhaseMapRef.current;
 
       const neighborSet = new Set<string>();
+      const hop1Set = new Set<string>();
       if (focusId) {
         neighborSet.add(focusId);
+        hop1Set.add(focusId);
         for (const e of edgeList) {
-          if (e.source_id === focusId) neighborSet.add(e.target_id);
-          if (e.target_id === focusId) neighborSet.add(e.source_id);
+          if (e.source_id === focusId) {
+            neighborSet.add(e.target_id);
+            hop1Set.add(e.target_id);
+          }
+          if (e.target_id === focusId) {
+            neighborSet.add(e.source_id);
+            hop1Set.add(e.source_id);
+          }
+        }
+        // Optional 2-Hop Neighborhood Expansion when user switches isolation pill to "2-Hop"
+        if (selectedId && isolationDepthRef.current === 2) {
+          for (const e of edgeList) {
+            if (hop1Set.has(e.source_id)) neighborSet.add(e.target_id);
+            if (hop1Set.has(e.target_id)) neighborSet.add(e.source_id);
+          }
         }
       }
 
@@ -901,18 +1013,23 @@ const ConstellationCanvasInner: React.FC<ConstellationCanvasProps> = ({
 
       for (const { c, cnt, p } of projectedNebulas) {
         const depthFade = Math.max(0.25, Math.min(1.0, 760 / p.cz));
+        const isoNebulaDim = isIsolatedMode ? 1 - isoFade * 0.92 : 1;
         const haloR = Math.max(55, Math.min(260, (72 + Math.sqrt(Math.max(1, cnt)) * 34) * p.scale));
         const nebulaSprite = getNebulaSprite(c.color);
+        ctx.globalAlpha = isoNebulaDim;
         ctx.drawImage(nebulaSprite, p.sx - haloR, p.sy - haloR, haloR * 2, haloR * 2);
+        ctx.globalAlpha = 1;
 
-        // Futuristic bracketed 3D sector label
-        ctx.save();
-        ctx.globalAlpha = depthFade * 0.78;
-        ctx.font = `600 ${Math.max(8.5, Math.min(11.5, 10.5 * p.scale)).toFixed(1)}px Inter, system-ui, sans-serif`;
-        ctx.fillStyle = c.color;
-        ctx.textAlign = "center";
-        ctx.fillText(`⌈ ${c.name.toUpperCase()} ⌋`, p.sx, p.sy - haloR * 0.52);
-        ctx.restore();
+        if (!isIsolatedMode) {
+          // Futuristic bracketed 3D sector label
+          ctx.save();
+          ctx.globalAlpha = depthFade * 0.78 * isoNebulaDim;
+          ctx.font = `600 ${Math.max(8.5, Math.min(11.5, 10.5 * p.scale)).toFixed(1)}px Inter, system-ui, sans-serif`;
+          ctx.fillStyle = c.color;
+          ctx.textAlign = "center";
+          ctx.fillText(`⌈ ${c.name.toUpperCase()} ⌋`, p.sx, p.sy - haloR * 0.52);
+          ctx.restore();
+        }
       }
 
       // 6. Render 3D Synaptic Energy Filaments (Depth-Sorted, Sleek Capped Line Widths)
@@ -928,8 +1045,13 @@ const ConstellationCanvasInner: React.FC<ConstellationCanvasProps> = ({
 
       for (const { e, a, b, avgZ } of sortedEdges) {
         const isActivated = actEdges.has(e.id);
-        const isFocusEdge = focusId !== null && (e.source_id === focusId || e.target_id === focusId);
+        const isDirectFocusEdge =
+          focusId !== null && (e.source_id === focusId || e.target_id === focusId);
+        const isIsolatedSubgraphEdge =
+          isIsolatedMode && neighborSet.has(e.source_id) && neighborSet.has(e.target_id);
+        const isFocusEdge = isDirectFocusEdge || isIsolatedSubgraphEdge;
         const dimmed = focusId !== null && !isFocusEdge && !isActivated;
+        if (isIsolatedMode && dimmed && isoFade > 0.7) continue;
         const depthAlpha = Math.max(0.22, Math.min(1.0, 740 / avgZ));
         const avgScale = (a.scale + b.scale) * 0.5;
 
@@ -1017,8 +1139,12 @@ const ConstellationCanvasInner: React.FC<ConstellationCanvasProps> = ({
 
         const depthFactor = Math.max(0.28, Math.min(1.0, 760 / pn.cz));
         const breathe = 0.92 + 0.08 * Math.sin(elapsed * 2.1 + n.phaseX);
-        const r = pn.screenR * breathe;
-        const alpha = dimmed ? 0.18 : Math.min(1, Math.max(0.42, n.data.luminosity * depthFactor));
+        const r = pn.screenR * breathe * (isSelected && isIsolatedMode ? 1.24 : 1);
+        const alpha = dimmed
+          ? isIsolatedMode
+            ? Math.max(0.045, 0.22 * (1 - isoFade))
+            : 0.18
+          : Math.min(1, Math.max(0.42, n.data.luminosity * depthFactor));
 
         // Expanding holographic pulse wave on recalled/selected stars
         if (isActivated || isSelected) {
@@ -1033,9 +1159,9 @@ const ConstellationCanvasInner: React.FC<ConstellationCanvasProps> = ({
         }
 
         // Volumetric luminous corona (pre-baked offscreen sprite — zero per-frame allocations!)
-        const coronaR = r * (isSelected || isHovered || isActivated ? 3.5 : 2.6);
+        const coronaR = r * (isSelected || isHovered || isActivated ? 3.6 : 2.6);
         const sprite = getCoronaSprite(n.color);
-        ctx.globalAlpha = dimmed ? 0.25 : 0.92;
+        ctx.globalAlpha = dimmed ? (isIsolatedMode ? 0.03 : 0.22) : 0.94;
         ctx.drawImage(sprite, pn.sx - coronaR, pn.sy - coronaR, coronaR * 2, coronaR * 2);
         ctx.globalAlpha = 1;
 
@@ -1115,8 +1241,8 @@ const ConstellationCanvasInner: React.FC<ConstellationCanvasProps> = ({
                 ? "#FFFFFF"
                 : `rgba(226, 232, 240, ${(0.92 * depthFactor).toFixed(3)})`,
             priority,
-            forceShow: isSelected || isHovered,
-            highlightPill: isSelected || isHovered || isActivated,
+            forceShow: isSelected || isHovered || (isIsolatedMode && isNeighbor),
+            highlightPill: isSelected || isHovered || isActivated || (isIsolatedMode && isNeighbor),
           });
         }
       }
@@ -1180,11 +1306,128 @@ const ConstellationCanvasInner: React.FC<ConstellationCanvasProps> = ({
     <div ref={containerRef} className="relative w-full h-full overflow-hidden select-none">
       <canvas ref={canvasRef} className="block w-full h-full" />
 
-      {/* Bottom-Left Archetype Legend + 3D Controls Hint (auto-hides cleanly while Star Inspector or Voice HUD is open) */}
-      {!selectedNodeId && !hideBottomLegend && (
-      <div className="absolute bottom-3 left-3 flex flex-col gap-1.5 max-w-[calc(100%-255px)] pointer-events-none">
+      {/* FLOATING STAR ISOLATION HUD (Appears automatically when any star is clicked!) */}
+      {isolatedInfo && (
         <div
-          className="px-3 py-1.5 rounded-xl border backdrop-blur-md flex items-center gap-3 flex-wrap"
+          className="absolute top-14 left-1/2 -translate-x-1/2 z-20 max-w-[min(640px,calc(100%-390px))] px-3 py-2 rounded-2xl border backdrop-blur-xl shadow-2xl space-y-1.5"
+          style={{
+            backgroundColor: "rgba(4, 13, 24, 0.92)",
+            borderColor: "rgba(34, 211, 238, 0.45)",
+            boxShadow: "0 12px 36px rgba(0, 0, 0, 0.65), 0 0 24px rgba(34, 211, 238, 0.16)",
+          }}
+        >
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <Focus className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+              <span className="text-[11px] font-bold text-slate-100 truncate max-w-[200px]">
+                {isolatedInfo.node.title}
+              </span>
+              <span className="text-[9.5px] font-mono px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-300 shrink-0">
+                {isolatedInfo.neighbors.length} links
+              </span>
+            </div>
+
+            <div className="flex items-center gap-1 shrink-0">
+              {(
+                [
+                  { d: 1 as const, label: "1-Hop" },
+                  { d: 2 as const, label: "2-Hop" },
+                  { d: 0 as const, label: "Full" },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.d}
+                  type="button"
+                  onClick={() => setIsolationDepth(opt.d)}
+                  className={`px-2 py-0.5 rounded-lg text-[10px] font-mono font-semibold cursor-pointer transition-colors ${
+                    isolationDepth === opt.d
+                      ? "bg-emerald-500/22 text-emerald-200 border border-emerald-400/45"
+                      : "text-slate-400 hover:text-slate-200 border border-transparent"
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+              {onDiscardNode && (
+                <button
+                  type="button"
+                  data-noca-label="Discard Isolated Star"
+                  onClick={() => onDiscardNode(isolatedInfo.node.id)}
+                  className="p-1 rounded-lg hover:bg-rose-500/20 text-slate-400 hover:text-rose-300 cursor-pointer"
+                  title="Discard star to DARWIN Trash"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
+              )}
+              <button
+                type="button"
+                data-noca-label="Exit Isolation"
+                onClick={() => {
+                  onSelectNode(null);
+                  resetCamera();
+                }}
+                className="px-2 py-0.5 rounded-lg bg-white/8 hover:bg-white/15 text-[10px] font-semibold text-slate-200 flex items-center gap-1 cursor-pointer"
+                title="Exit Star Isolation (Esc)"
+              >
+                <X className="w-3 h-3" />
+                Exit
+              </button>
+            </div>
+          </div>
+
+          {isolatedInfo.neighbors.length > 0 && (
+            <div className="flex items-center gap-1 overflow-x-auto no-scrollbar pt-0.5">
+              <span className="text-[9.5px] font-mono text-slate-500 shrink-0">Jump:</span>
+              {isolatedInfo.neighbors.slice(0, 8).map(({ node: nb, relation }) => (
+                <button
+                  key={nb.id}
+                  type="button"
+                  onClick={() => onSelectNode(nb.id)}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg border border-cyan-500/25 bg-slate-950/75 hover:border-cyan-400/60 hover:bg-cyan-500/12 text-[10px] text-slate-200 cursor-pointer shrink-0 transition-colors"
+                  title={`Hop to ${nb.title} (${relation})`}
+                >
+                  <span
+                    className="w-1.5 h-1.5 rounded-full"
+                    style={{ backgroundColor: DARWIN_KIND_COLORS[nb.kind]?.color ?? "#94A3B8" }}
+                  />
+                  <span className="max-w-[115px] truncate">{nb.title}</span>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Bottom-Left Quick Sector Jump Dock + Archetype Legend (auto-hides cleanly while isolated or Voice HUD active) */}
+      {!selectedNodeId && !hideBottomLegend && (
+      <div className="absolute bottom-3 left-3 flex flex-col gap-1.5 max-w-[calc(100%-255px)]">
+        {constellations.length > 0 && (
+          <div className="flex items-center gap-1 flex-wrap">
+            {constellations.slice(0, 7).map((c) => (
+              <button
+                key={c.id}
+                type="button"
+                onClick={() => flyToConstellation(c.id)}
+                className="px-2 py-1 rounded-lg border backdrop-blur-md text-[10px] font-medium flex items-center gap-1.5 cursor-pointer hover:brightness-125 transition-all"
+                style={{
+                  backgroundColor: "rgba(5, 11, 24, 0.82)",
+                  borderColor: `${c.color}44`,
+                  color: "#E2E8F0",
+                }}
+                title={`Fly 3D camera to ${c.name} (${c.star_count} stars)`}
+              >
+                <span
+                  className="w-1.5 h-1.5 rounded-full"
+                  style={{ backgroundColor: c.color, boxShadow: `0 0 6px ${c.color}` }}
+                />
+                <span className="max-w-[120px] truncate">{c.name}</span>
+                <span className="font-mono text-[9px] opacity-65">{c.star_count}</span>
+              </button>
+            ))}
+          </div>
+        )}
+        <div
+          className="px-3 py-1.5 rounded-xl border backdrop-blur-md flex items-center gap-3 flex-wrap pointer-events-none"
           style={{
             backgroundColor: "rgba(5, 9, 20, 0.78)",
             borderColor: "rgba(148, 163, 184, 0.16)",
@@ -1203,11 +1446,11 @@ const ConstellationCanvasInner: React.FC<ConstellationCanvasProps> = ({
             </div>
           ))}
         </div>
-        <div className="px-2 text-[9.5px] font-mono text-slate-400/80 flex items-center gap-2">
+        <div className="px-2 text-[9.5px] font-mono text-slate-400/80 flex items-center gap-2 pointer-events-none">
           <Compass className="w-3 h-3 text-cyan-400/80" />
           {inferenceActive
-            ? "DARWIN Core Active · 60fps Neural Telemetry · Drag to Orbit · Scroll to Zoom"
-            : "Drag to Orbit 3D · Right-Drag to Pan · Scroll to Zoom · Click Star to Inspect"}
+            ? "DARWIN Core Active · Click Star to Isolate · Drag/Arrows to Orbit · Scroll to Zoom"
+            : "Click Star to Isolate Network · Drag / Arrows Orbit · Right-Drag Pan · Esc Exit Isolation"}
         </div>
       </div>
       )}

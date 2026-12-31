@@ -130,6 +130,8 @@ export const TrendsDashboardView: React.FC = () => {
   const [selectedClusterId, setSelectedClusterId] = useState<string | null>(null);
   const [synthesizingId, setSynthesizingId] = useState<string | null>(null);
   const [synthesizingAll, setSynthesizingAll] = useState(false);
+  const [absorbingAll, setAbsorbingAll] = useState(false);
+  const [platformFilter, setPlatformFilter] = useState<string>("all");
   const [newNiche, setNewNiche] = useState("");
 
   // Add Source Form
@@ -220,6 +222,35 @@ export const TrendsDashboardView: React.FC = () => {
     }
   };
 
+  const handleDeepResearchTopic = (topic: string) => {
+    setSection("darwin");
+    window.setTimeout(() => {
+      window.dispatchEvent(
+        new CustomEvent("pulse:darwin-deep-research", { detail: { query: topic } })
+      );
+    }, 90);
+  };
+
+  const handleAbsorbTopBreakouts = async () => {
+    const targets = filteredClusters.slice(0, 8);
+    if (targets.length === 0) return;
+    setAbsorbingAll(true);
+    try {
+      for (const c of targets) {
+        await api.darwinAbsorbTrendCluster(c.id);
+      }
+      await refreshDarwin();
+      pushToast(
+        `Absorbed top ${targets.length} trend clusters into DARWIN's "Trends & Signals" Knowledge Vault!`,
+        "success"
+      );
+    } catch (err) {
+      pushToast(`Bulk DARWIN absorption error: ${String(err)}`, "error");
+    } finally {
+      setAbsorbingAll(false);
+    }
+  };
+
   const handleAddSource = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!srcName.trim() || !srcTarget.trim()) return;
@@ -244,12 +275,58 @@ export const TrendsDashboardView: React.FC = () => {
     }
   };
 
+  const platformMatrix = useMemo(() => {
+    const map = new Map<string, { count: number; velSum: number; peakEng: number }>();
+    for (const s of signals) {
+      const cur = map.get(s.source_name) ?? { count: 0, velSum: 0, peakEng: 0 };
+      cur.count += 1;
+      cur.velSum += s.velocity_score;
+      cur.peakEng = Math.max(cur.peakEng, s.engagement_score);
+      map.set(s.source_name, cur);
+    }
+    return Array.from(map.entries())
+      .map(([name, v]) => ({
+        name,
+        count: v.count,
+        avgVel: Math.round(v.velSum / Math.max(1, v.count)),
+        peakEng: Math.round(v.peakEng),
+      }))
+      .sort((a, b) => b.count - a.count || b.avgVel - a.avgVel)
+      .slice(0, 10);
+  }, [signals]);
+
+  const maxPlatformCount = Math.max(1, ...platformMatrix.map((p) => p.count));
+
+  const risingEntities = useMemo(() => {
+    const counts = new Map<string, { count: number; score: number }>();
+    for (const c of clusters) {
+      for (const kw of c.keywords) {
+        const key = kw.trim();
+        if (key.length < 2) continue;
+        const cur = counts.get(key) ?? { count: 0, score: 0 };
+        cur.count += 1;
+        cur.score += c.momentum_score;
+        counts.set(key, cur);
+      }
+    }
+    return Array.from(counts.entries())
+      .map(([term, v]) => ({ term, count: v.count, score: Math.round(v.score / Math.max(1, v.count)) }))
+      .sort((a, b) => b.count - a.count || b.score - a.score)
+      .slice(0, 16);
+  }, [clusters]);
+
   const filteredClusters = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return [...clusters]
       .filter((c) => {
         if (categoryFilter !== "all" && c.category !== categoryFilter) return false;
         if (stageFilter !== "all" && c.stage !== stageFilter) return false;
+        if (
+          platformFilter !== "all" &&
+          !c.sources.some((s) => s.toLowerCase().includes(platformFilter.toLowerCase()))
+        ) {
+          return false;
+        }
         if (!q) return true;
         return (
           c.topic.toLowerCase().includes(q) ||
@@ -267,7 +344,7 @@ export const TrendsDashboardView: React.FC = () => {
         if (sortBy === "signals") return b.signal_count - a.signal_count || b.momentum_score - a.momentum_score;
         return b.momentum_score - a.momentum_score;
       });
-  }, [categoryFilter, clusters, searchQuery, sortBy, stageFilter]);
+  }, [categoryFilter, clusters, platformFilter, searchQuery, sortBy, stageFilter]);
 
   const selectedCluster = useMemo(
     () => (selectedClusterId ? clusters.find((c) => c.id === selectedClusterId) ?? null : null),
@@ -451,6 +528,24 @@ export const TrendsDashboardView: React.FC = () => {
 
           <button
             type="button"
+            data-noca-label="Absorb Top Trends to DARWIN"
+            disabled={absorbingAll || filteredClusters.length === 0}
+            onClick={() => void handleAbsorbTopBreakouts()}
+            className="h-8 px-3 rounded-xl border text-[11.5px] font-semibold flex items-center gap-1.5 cursor-pointer transition-colors disabled:opacity-40"
+            style={{
+              backgroundColor: "rgba(34, 211, 238, 0.12)",
+              borderColor: "rgba(34, 211, 238, 0.35)",
+              color: "#67E8F9",
+            }}
+            title="Absorb top filtered breakout clusters into DARWIN Knowledge Vault"
+          >
+            <Brain className="w-3.5 h-3.5" />
+            {absorbingAll ? "Absorbing..." : "Feed DARWIN"}
+          </button>
+
+          <button
+            type="button"
+            data-noca-label="AI Synthesize Trends"
             disabled={synthesizingAll || clusters.length === 0}
             onClick={() => void handleSynthesize()}
             className="h-8 px-3 rounded-xl border text-[11.5px] font-semibold flex items-center gap-1.5 cursor-pointer transition-colors disabled:opacity-40"
@@ -466,10 +561,10 @@ export const TrendsDashboardView: React.FC = () => {
 
           <button
             type="button"
+            data-noca-label="Run Trend Sweep"
             disabled={trendsSweeping}
             onClick={() => void handleRunSweep()}
-            className="h-8 px-3.5 rounded-xl text-[11.5px] font-semibold flex items-center gap-1.5 cursor-pointer transition-all disabled:opacity-60"
-            style={{ backgroundColor: "#06B6D4", color: "#041318" }}
+            className="holo-cta h-8 px-3.5 rounded-xl text-[11.5px] font-semibold flex items-center gap-1.5 cursor-pointer transition-all disabled:opacity-60"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${trendsSweeping ? "animate-spin" : ""}`} />
             {trendsSweeping ? "Sweeping Sources..." : "Run Trend Sweep"}
@@ -595,6 +690,102 @@ export const TrendsDashboardView: React.FC = () => {
             )}
           </div>
         </div>
+
+        {/* PLATFORM INTELLIGENCE MATRIX + RISING ENTITY PULSE CLOUD */}
+        {(platformMatrix.length > 0 || risingEntities.length > 0) && (
+          <div className="grid grid-cols-1 xl:grid-cols-12 gap-3.5">
+            <div
+              className="xl:col-span-7 p-3.5 rounded-2xl border space-y-2.5"
+              style={{ backgroundColor: "var(--bg-surface)", borderColor: "var(--border-subtle)" }}
+            >
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-bold uppercase tracking-wider text-cyan-300 flex items-center gap-1.5">
+                  <Layers className="w-3.5 h-3.5" />
+                  Live Platform Convergence Heatbars
+                </span>
+                {platformFilter !== "all" && (
+                  <button
+                    type="button"
+                    onClick={() => setPlatformFilter("all")}
+                    className="text-[10px] font-mono text-cyan-300 hover:underline cursor-pointer"
+                  >
+                    Clear filter ({platformFilter})
+                  </button>
+                )}
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1.5">
+                {platformMatrix.map((pm) => {
+                  const pct = Math.max(10, Math.round((pm.count / maxPlatformCount) * 100));
+                  const active = platformFilter === pm.name;
+                  return (
+                    <button
+                      key={pm.name}
+                      type="button"
+                      onClick={() => setPlatformFilter(active ? "all" : pm.name)}
+                      className={`text-left space-y-0.5 p-1 rounded-lg transition-colors cursor-pointer ${
+                        active ? "bg-cyan-500/16 ring-1 ring-cyan-400/40" : "hover:bg-white/5"
+                      }`}
+                    >
+                      <div className="flex items-center justify-between text-[10.5px]">
+                        <span className="font-medium truncate max-w-[165px]">{pm.name}</span>
+                        <span className="font-mono text-[9.5px] text-cyan-300 shrink-0">
+                          {pm.count} sig · Vel {pm.avgVel}
+                        </span>
+                      </div>
+                      <div className="h-1.5 rounded-full bg-white/8 overflow-hidden">
+                        <div
+                          className="h-full rounded-full"
+                          style={{
+                            width: `${pct}%`,
+                            background: "linear-gradient(90deg, #06B6D4, #34D399)",
+                          }}
+                        />
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div
+              className="xl:col-span-5 p-3.5 rounded-2xl border space-y-2.5"
+              style={{ backgroundColor: "var(--bg-surface)", borderColor: "var(--border-subtle)" }}
+            >
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-bold uppercase tracking-wider text-emerald-300 flex items-center gap-1.5">
+                  <Sparkles className="w-3.5 h-3.5" />
+                  Rising Entities &amp; One-Click Deep Research
+                </span>
+                <span className="text-[9.5px] font-mono opacity-60">Click to filter · 🌐 research</span>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {risingEntities.map((ent) => (
+                  <div
+                    key={ent.term}
+                    className="inline-flex items-center rounded-lg border border-cyan-500/25 bg-cyan-500/8 overflow-hidden"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => setSearchQuery(ent.term)}
+                      className="px-2 py-1 text-[10.5px] font-medium text-cyan-200 hover:bg-cyan-500/20 cursor-pointer flex items-center gap-1"
+                    >
+                      <span>#{ent.term}</span>
+                      <span className="font-mono text-[9px] opacity-65">{ent.count}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleDeepResearchTopic(ent.term)}
+                      className="px-1.5 py-1 border-l border-cyan-500/20 text-emerald-300 hover:bg-emerald-500/20 cursor-pointer"
+                      title={`Run DARWIN Deep Research (OpenClaw + Web) on "${ent.term}"`}
+                    >
+                      <Globe className="w-3 h-3" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        )}
 
         {/* FOCUS NICHES PRIORITY BAR */}
         <div
@@ -818,10 +1009,13 @@ export const TrendsDashboardView: React.FC = () => {
                 {filteredClusters.map((cluster) => {
                   const st = stageStyle(cluster.stage);
                   const isSynthBusy = synthesizingId === cluster.id;
+                  const evidenceSignals = matchClusterSignals(cluster).slice(0, 2);
+                  const leadExcerpt =
+                    evidenceSignals.find((s) => s.summary && s.summary.trim().length > 35)?.summary ?? "";
                   return (
                     <div
                       key={cluster.id}
-                      className="p-4 rounded-2xl border flex flex-col justify-between gap-3 transition-all hover:border-cyan-500/40"
+                      className="holo-card-fx p-4 rounded-2xl border flex flex-col justify-between gap-3 transition-all hover:border-cyan-500/45"
                       style={{ backgroundColor: "var(--bg-surface)", borderColor: "var(--border-subtle)" }}
                     >
                       <div className="space-y-2.5">
@@ -917,16 +1111,48 @@ export const TrendsDashboardView: React.FC = () => {
                           </div>
                         )}
 
-                        {/* Top Lead Signal & Source Pills */}
-                        <button
-                          type="button"
-                          onClick={() => void openBrowserUrl(cluster.top_signal_url, cluster.topic)}
-                          className="w-full text-left px-2.5 py-1.5 rounded-xl border hover:border-cyan-500/40 cursor-pointer flex items-center justify-between gap-2"
-                          style={{ backgroundColor: "var(--bg-canvas)", borderColor: "var(--border-subtle)" }}
-                        >
-                          <span className="text-[11.5px] truncate">{cluster.top_signal_title}</span>
-                          <ExternalLink className="w-3 h-3 text-cyan-400 shrink-0" />
-                        </button>
+                        {/* Top Lead Signal & Extracted Evidence Preview */}
+                        <div className="space-y-1.5">
+                          <button
+                            type="button"
+                            onClick={() => void openBrowserUrl(cluster.top_signal_url, cluster.topic)}
+                            className="w-full text-left px-2.5 py-1.5 rounded-xl border hover:border-cyan-500/40 cursor-pointer flex items-center justify-between gap-2"
+                            style={{ backgroundColor: "var(--bg-canvas)", borderColor: "var(--border-subtle)" }}
+                          >
+                            <span className="text-[11.5px] font-medium truncate">{cluster.top_signal_title}</span>
+                            <ExternalLink className="w-3 h-3 text-cyan-400 shrink-0" />
+                          </button>
+                          {leadExcerpt && !cluster.ai_summary && (
+                            <p
+                              className="text-[11px] leading-relaxed line-clamp-2 px-1"
+                              style={{ color: "var(--text-secondary)" }}
+                            >
+                              {leadExcerpt}
+                            </p>
+                          )}
+                          {evidenceSignals.length > 1 && (
+                            <div className="space-y-1">
+                              {evidenceSignals.slice(1).map((ev) => (
+                                <button
+                                  key={ev.id}
+                                  type="button"
+                                  onClick={() => void openBrowserUrl(ev.url, ev.title)}
+                                  className="w-full text-left px-2 py-1 rounded-lg bg-white/[0.03] hover:bg-cyan-500/10 flex items-center justify-between gap-2 text-[10.5px] cursor-pointer transition-colors"
+                                >
+                                  <span className="truncate flex items-center gap-1.5">
+                                    <span className="px-1.5 py-0.2 rounded bg-cyan-500/15 text-cyan-300 text-[9px] font-mono shrink-0">
+                                      {ev.source_name}
+                                    </span>
+                                    <span className="truncate opacity-80">{ev.title}</span>
+                                  </span>
+                                  <span className="font-mono text-[9.5px] text-emerald-400 shrink-0">
+                                    Vel {Math.round(ev.velocity_score)}
+                                  </span>
+                                </button>
+                              ))}
+                            </div>
+                          )}
+                        </div>
 
                         <div className="flex items-center gap-1.5 flex-wrap">
                           {cluster.sources.map((s) => (
@@ -1028,6 +1254,20 @@ export const TrendsDashboardView: React.FC = () => {
                           <Gauge className="w-3 h-3" />
                           Inspect Brief
                           <ChevronRight className="w-3 h-3" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDeepResearchTopic(cluster.topic)}
+                          className="flex items-center gap-1 px-2.5 py-1 rounded-lg text-[10.5px] font-semibold cursor-pointer"
+                          style={{
+                            backgroundColor: "rgba(56, 189, 248, 0.14)",
+                            color: "#7DD3FC",
+                            border: "1px solid rgba(56, 189, 248, 0.35)",
+                          }}
+                          title="Launch DARWIN Deep Research (OpenClaw + Multi-Source Web) on this trend"
+                        >
+                          <Globe className="w-3 h-3" />
+                          Deep Research
                         </button>
                         <button
                           type="button"
@@ -1496,15 +1736,25 @@ export const TrendsDashboardView: React.FC = () => {
                       <Sparkles className="w-3.5 h-3.5" />
                       Executive Trend Intelligence Brief
                     </span>
-                    <button
-                      type="button"
-                      disabled={synthesizingId === selectedCluster.id}
-                      onClick={() => void handleSynthesize(selectedCluster.id)}
-                      className="px-2.5 py-1 rounded-lg border border-emerald-500/35 text-[10.5px] font-semibold text-emerald-300 hover:bg-emerald-500/15 flex items-center gap-1 cursor-pointer disabled:opacity-50"
-                    >
-                      <RefreshCw className={`w-3 h-3 ${synthesizingId === selectedCluster.id ? "animate-spin" : ""}`} />
-                      {synthesizingId === selectedCluster.id ? "Synthesizing..." : "Re-Synthesize AI"}
-                    </button>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => handleDeepResearchTopic(selectedCluster.topic)}
+                        className="px-2.5 py-1 rounded-lg border border-sky-400/40 bg-sky-500/15 text-[10.5px] font-semibold text-sky-200 hover:bg-sky-500/25 flex items-center gap-1 cursor-pointer"
+                      >
+                        <Globe className="w-3 h-3" />
+                        Deep Research
+                      </button>
+                      <button
+                        type="button"
+                        disabled={synthesizingId === selectedCluster.id}
+                        onClick={() => void handleSynthesize(selectedCluster.id)}
+                        className="px-2.5 py-1 rounded-lg border border-emerald-500/35 text-[10.5px] font-semibold text-emerald-300 hover:bg-emerald-500/15 flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                      >
+                        <RefreshCw className={`w-3 h-3 ${synthesizingId === selectedCluster.id ? "animate-spin" : ""}`} />
+                        {synthesizingId === selectedCluster.id ? "Synthesizing..." : "Re-Synthesize AI"}
+                      </button>
+                    </div>
                   </div>
 
                   <p className="text-[12.5px] leading-relaxed">

@@ -1,6 +1,6 @@
 [package]
 name = "pulse"
-version = "2.0.4"
+version = "2.1.0"
 description = "Pulse — Ultra-Fast Rust Social & Productivity Command OS"
 authors = ["DRWN (DRWN-DEV)"]
 repository = "https://github.com/DRWN-DEV/pulse"

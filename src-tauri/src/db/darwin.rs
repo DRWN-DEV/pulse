@@ -1,10 +1,11 @@
 use crate::db::Database;
 use crate::models::{
-    DarwinConstellation, DarwinEdge, DarwinEvolutionEvent, DarwinGraphPayload, DarwinNode,
-    DarwinSettings, DarwinUpdateNodeInput,
+    DarwinConstellation, DarwinDomainSummary, DarwinEdge, DarwinEvolutionEvent, DarwinGraphPayload,
+    DarwinNode, DarwinSettings, DarwinUpdateNodeInput, DeepResearchRun,
 };
 use chrono::Utc;
 use rusqlite::{params, OptionalExtension};
+use std::collections::{BTreeMap, BTreeSet};
 use uuid::Uuid;
 
 impl Database {
@@ -168,7 +169,8 @@ impl Database {
         conn.query_row(
             "SELECT id, kind, source_ref, title, content, evolved_summary, concepts_json, constellation_id,
                     constellation_name, importance, luminosity, evolution_gen, access_count, pinned,
-                    superseded_by, x, y, created_at, updated_at, last_accessed_at
+                    superseded_by, x, y, created_at, updated_at, last_accessed_at,
+                    domain, folder, tier, quality_score, discarded
              FROM darwin_nodes WHERE id = ?1",
             params![id],
             map_darwin_node_row,
@@ -183,10 +185,12 @@ impl Database {
             .prepare(
                 "SELECT id, kind, source_ref, title, content, evolved_summary, concepts_json, constellation_id,
                         constellation_name, importance, luminosity, evolution_gen, access_count, pinned,
-                        superseded_by, x, y, created_at, updated_at, last_accessed_at
+                        superseded_by, x, y, created_at, updated_at, last_accessed_at,
+                        domain, folder, tier, quality_score, discarded
                  FROM darwin_nodes
-                 ORDER BY importance DESC, luminosity DESC, updated_at DESC
-                 LIMIT 320",
+                 WHERE discarded = 0
+                 ORDER BY pinned DESC, importance DESC, luminosity DESC, updated_at DESC
+                 LIMIT 1200",
             )
             .map_err(|e| e.to_string())?;
         let rows = stmt
@@ -195,10 +199,45 @@ impl Database {
         rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
     }
 
+    pub fn list_discarded_darwin_nodes(&self) -> Result<Vec<DarwinNode>, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, kind, source_ref, title, content, evolved_summary, concepts_json, constellation_id,
+                        constellation_name, importance, luminosity, evolution_gen, access_count, pinned,
+                        superseded_by, x, y, created_at, updated_at, last_accessed_at,
+                        domain, folder, tier, quality_score, discarded
+                 FROM darwin_nodes
+                 WHERE discarded = 1
+                 ORDER BY updated_at DESC
+                 LIMIT 500",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], map_darwin_node_row)
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+    }
+
+    pub fn count_discarded_darwin_nodes(&self) -> i64 {
+        self.conn
+            .lock()
+            .ok()
+            .and_then(|c| {
+                c.query_row(
+                    "SELECT COUNT(*) FROM darwin_nodes WHERE discarded = 1",
+                    [],
+                    |r| r.get(0),
+                )
+                .ok()
+            })
+            .unwrap_or(0)
+    }
+
     pub fn list_darwin_node_embeddings(&self) -> Result<Vec<(String, Vec<f32>)>, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         let mut stmt = conn
-            .prepare("SELECT id, embedding_json FROM darwin_nodes LIMIT 400")
+            .prepare("SELECT id, embedding_json FROM darwin_nodes WHERE discarded = 0 LIMIT 1200")
             .map_err(|e| e.to_string())?;
         let rows = stmt
             .query_map([], |r| {
@@ -263,9 +302,230 @@ impl Database {
                 )
                 .map_err(|e| e.to_string())?;
             }
+            if let Some(ref domain) = input.domain {
+                let d = domain.trim();
+                if !d.is_empty() {
+                    conn.execute(
+                        "UPDATE darwin_nodes SET domain = ?2, updated_at = ?3 WHERE id = ?1",
+                        params![input.id, d, now],
+                    )
+                    .map_err(|e| e.to_string())?;
+                }
+            }
+            if let Some(ref folder) = input.folder {
+                let f = folder.trim();
+                if !f.is_empty() {
+                    conn.execute(
+                        "UPDATE darwin_nodes SET folder = ?2, updated_at = ?3 WHERE id = ?1",
+                        params![input.id, f, now],
+                    )
+                    .map_err(|e| e.to_string())?;
+                }
+            }
+            if let Some(ref tier) = input.tier {
+                let t = match tier.trim().to_ascii_lowercase().as_str() {
+                    "core" | "evergreen" => "core",
+                    "research" | "evidence" => "research",
+                    "archived" | "archive" => "archived",
+                    _ => "inbox",
+                };
+                conn.execute(
+                    "UPDATE darwin_nodes SET tier = ?2, updated_at = ?3 WHERE id = ?1",
+                    params![input.id, t, now],
+                )
+                .map_err(|e| e.to_string())?;
+            }
+            if let Some(q) = input.quality_score {
+                conn.execute(
+                    "UPDATE darwin_nodes SET quality_score = ?2, updated_at = ?3 WHERE id = ?1",
+                    params![input.id, q.clamp(0.05, 1.0), now],
+                )
+                .map_err(|e| e.to_string())?;
+            }
+            if let Some(disc) = input.discarded {
+                conn.execute(
+                    "UPDATE darwin_nodes SET discarded = ?2, updated_at = ?3 WHERE id = ?1",
+                    params![input.id, if disc { 1 } else { 0 }, now],
+                )
+                .map_err(|e| e.to_string())?;
+            }
         }
         self.get_darwin_node(&input.id)?
             .ok_or_else(|| format!("Darwin star not found: {}", input.id))
+    }
+
+    pub fn update_darwin_taxonomy(
+        &self,
+        id: &str,
+        domain: &str,
+        folder: &str,
+        tier: &str,
+        quality_score: f64,
+    ) -> Result<(), String> {
+        let now = Utc::now().to_rfc3339();
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute(
+            "UPDATE darwin_nodes
+             SET domain = ?2, folder = ?3, tier = ?4, quality_score = ?5, updated_at = ?6
+             WHERE id = ?1",
+            params![
+                id,
+                domain.trim(),
+                folder.trim(),
+                tier.trim(),
+                quality_score.clamp(0.05, 1.0),
+                now
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn discard_darwin_nodes(&self, ids: &[String], permanent: bool) -> Result<i64, String> {
+        if ids.is_empty() {
+            return Ok(0);
+        }
+        let now = Utc::now().to_rfc3339();
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let mut count = 0i64;
+        for id in ids {
+            if permanent {
+                let _ = conn.execute(
+                    "DELETE FROM darwin_edges WHERE source_id = ?1 OR target_id = ?1",
+                    params![id],
+                );
+                let n = conn
+                    .execute("DELETE FROM darwin_nodes WHERE id = ?1", params![id])
+                    .map_err(|e| e.to_string())?;
+                count += n as i64;
+            } else {
+                let n = conn
+                    .execute(
+                        "UPDATE darwin_nodes SET discarded = 1, updated_at = ?2 WHERE id = ?1 AND discarded = 0",
+                        params![id, now],
+                    )
+                    .map_err(|e| e.to_string())?;
+                count += n as i64;
+            }
+        }
+        Ok(count)
+    }
+
+    pub fn restore_darwin_nodes(&self, ids: &[String]) -> Result<i64, String> {
+        if ids.is_empty() {
+            return Ok(0);
+        }
+        let now = Utc::now().to_rfc3339();
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let mut count = 0i64;
+        for id in ids {
+            let n = conn
+                .execute(
+                    "UPDATE darwin_nodes SET discarded = 0, updated_at = ?2 WHERE id = ?1 AND discarded = 1",
+                    params![id, now],
+                )
+                .map_err(|e| e.to_string())?;
+            count += n as i64;
+        }
+        Ok(count)
+    }
+
+    pub fn purge_discarded_darwin_nodes(&self) -> Result<i64, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let _ = conn.execute(
+            "DELETE FROM darwin_edges
+             WHERE source_id IN (SELECT id FROM darwin_nodes WHERE discarded = 1)
+                OR target_id IN (SELECT id FROM darwin_nodes WHERE discarded = 1)",
+            [],
+        );
+        let n = conn
+            .execute("DELETE FROM darwin_nodes WHERE discarded = 1", [])
+            .map_err(|e| e.to_string())?;
+        Ok(n as i64)
+    }
+
+    pub fn save_research_run(&self, run: &DeepResearchRun) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let sub_q = serde_json::to_string(&run.sub_queries).unwrap_or_else(|_| "[]".into());
+        let srcs = serde_json::to_string(&run.sources).unwrap_or_else(|_| "[]".into());
+        let findings = serde_json::to_string(&run.key_findings).unwrap_or_else(|_| "[]".into());
+        let absorbed =
+            serde_json::to_string(&run.absorbed_node_ids).unwrap_or_else(|_| "[]".into());
+        conn.execute(
+            "INSERT OR REPLACE INTO darwin_research_runs
+             (id, query, depth, engine_used, openclaw_used, domain, folder, sub_queries_json,
+              sources_json, report_md, executive_summary, key_findings_json, absorbed_node_ids_json,
+              master_node_id, duration_ms, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+            params![
+                run.id,
+                run.query,
+                run.depth,
+                run.engine_used,
+                if run.openclaw_used { 1 } else { 0 },
+                run.domain,
+                run.folder,
+                sub_q,
+                srcs,
+                run.report_md,
+                run.executive_summary,
+                findings,
+                absorbed,
+                run.master_node_id,
+                run.duration_ms as i64,
+                run.created_at
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn list_research_runs(&self, limit: usize) -> Result<Vec<DeepResearchRun>, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, query, depth, engine_used, openclaw_used, domain, folder, sub_queries_json,
+                        sources_json, report_md, executive_summary, key_findings_json, absorbed_node_ids_json,
+                        master_node_id, duration_ms, created_at
+                 FROM darwin_research_runs
+                 ORDER BY created_at DESC
+                 LIMIT ?1",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(params![limit.clamp(1, 100) as i64], |r| {
+                let sub_raw: String = r.get(7)?;
+                let src_raw: String = r.get(8)?;
+                let find_raw: String = r.get(11)?;
+                let abs_raw: String = r.get(12)?;
+                Ok(DeepResearchRun {
+                    id: r.get(0)?,
+                    query: r.get(1)?,
+                    depth: r.get(2)?,
+                    engine_used: r.get(3)?,
+                    openclaw_used: r.get::<_, i64>(4)? != 0,
+                    domain: r.get(5)?,
+                    folder: r.get(6)?,
+                    sub_queries: serde_json::from_str(&sub_raw).unwrap_or_default(),
+                    sources: serde_json::from_str(&src_raw).unwrap_or_default(),
+                    report_md: r.get(9)?,
+                    executive_summary: r.get(10)?,
+                    key_findings: serde_json::from_str(&find_raw).unwrap_or_default(),
+                    absorbed_node_ids: serde_json::from_str(&abs_raw).unwrap_or_default(),
+                    master_node_id: r.get(13)?,
+                    duration_ms: r.get::<_, i64>(14)?.max(0) as u64,
+                    created_at: r.get(15)?,
+                })
+            })
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+    }
+
+    pub fn delete_research_run(&self, id: &str) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute("DELETE FROM darwin_research_runs WHERE id = ?1", params![id])
+            .map_err(|e| e.to_string())?;
+        Ok(())
     }
 
     pub fn refine_darwin_node_summary(
@@ -633,7 +893,16 @@ impl Database {
 
     pub fn get_darwin_graph_payload(&self) -> Result<DarwinGraphPayload, String> {
         let nodes = self.list_darwin_nodes()?;
-        let edges = self.list_darwin_edges()?;
+        let active_ids: std::collections::HashSet<&str> =
+            nodes.iter().map(|n| n.id.as_str()).collect();
+        let edges: Vec<DarwinEdge> = self
+            .list_darwin_edges()?
+            .into_iter()
+            .filter(|e| {
+                active_ids.contains(e.source_id.as_str())
+                    && active_ids.contains(e.target_id.as_str())
+            })
+            .collect();
         let constellations = self.list_darwin_constellations()?;
         let evolution_log = self.list_darwin_evolution_log(20)?;
         let settings = self.get_darwin_settings();
@@ -645,6 +914,40 @@ impl Database {
         } else {
             (((edges.len() * 2) as f64 / nodes.len() as f64) * 10.0).round() / 10.0
         };
+        let discarded_count = self.count_discarded_darwin_nodes();
+
+        // Build structured Knowledge Vault Domain/Folder index for massive-scale navigation
+        let mut dom_map: BTreeMap<String, (i64, BTreeSet<String>, i64, i64)> = BTreeMap::new();
+        for n in &nodes {
+            let entry = dom_map
+                .entry(if n.domain.trim().is_empty() {
+                    "General".to_string()
+                } else {
+                    n.domain.clone()
+                })
+                .or_insert_with(|| (0, BTreeSet::new(), 0, 0));
+            entry.0 += 1;
+            if !n.folder.trim().is_empty() {
+                entry.1.insert(n.folder.clone());
+            }
+            if n.tier == "core" || n.pinned {
+                entry.2 += 1;
+            } else if n.tier == "research" || n.kind == "research" || n.kind == "trend" {
+                entry.3 += 1;
+            }
+        }
+        let mut domains: Vec<DarwinDomainSummary> = dom_map
+            .into_iter()
+            .map(|(domain, (count, folders, core_count, research_count))| DarwinDomainSummary {
+                domain,
+                count,
+                folders: folders.into_iter().collect(),
+                core_count,
+                research_count,
+            })
+            .collect();
+        domains.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.domain.cmp(&b.domain)));
+
         Ok(DarwinGraphPayload {
             nodes,
             edges,
@@ -655,6 +958,8 @@ impl Database {
             total_synapses,
             avg_connectivity,
             last_evolved_at,
+            discarded_count,
+            domains,
         })
     }
 }
@@ -682,5 +987,10 @@ fn map_darwin_node_row(r: &rusqlite::Row<'_>) -> Result<DarwinNode, rusqlite::Er
         created_at: r.get(17)?,
         updated_at: r.get(18)?,
         last_accessed_at: r.get(19)?,
+        domain: r.get::<_, String>(20).unwrap_or_else(|_| "General".to_string()),
+        folder: r.get::<_, String>(21).unwrap_or_else(|_| "Inbox".to_string()),
+        tier: r.get::<_, String>(22).unwrap_or_else(|_| "inbox".to_string()),
+        quality_score: r.get::<_, f64>(23).unwrap_or(0.65),
+        discarded: r.get::<_, i64>(24).unwrap_or(0) != 0,
     })
 }

@@ -3,6 +3,25 @@
 All notable changes to **Pulse** will be documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.1.0] - 2026-12-31
+
+### Added & Fixed — DARWIN Deep Research (OpenClaw), Star Isolation, Vault Hygiene, Active Duck-and-Verify Voice & Cinematic 3D UX
+- **Eliminated Local AI Infinite Repetition Spam (`src-tauri/src/mcp/ai.rs`):**
+  - Enabled lightweight GPU-native anti-repetition sampling (`repeat_penalty: 1.08`, `presence_penalty: 0.35`, `frequency_penalty: 0.12`) while keeping `dry_multiplier = 0.0` on normal rounds so `Ornith-1.5 9B + DFlash` retains peak speculative throughput without falling into repeated closing-line loops.
+  - Added a `<5 µs` real-time **Streaming Repetition Circuit Breaker** (`detect_and_trim_repetition_loop`) detecting 3× repeated lines, alternating spam loops, and 3× repeated inline N-grams across both content and `<think>` streams — automatically snapping the UI & TTS cleanly back to the first clean copy and terminating the runaway stream.
+- **Active Acoustic Probe ("Duck-and-Verify") Anti-Self-Interruption Engine (`src-tauri/src/voice/duplex.rs`, `mod.rs`):**
+  - Added lock-free per-sample atomic ducking inside `DuplexGatedSource` (`set_duck_gain`), expanded acoustic delay tracking to `320 ms` (`REF_RING_CAPACITY = 9,600`), added a phase-immune 20 ms loudness-envelope correlation echo veto, and wired `ActiveDuckProbe` on open speakers: before aborting DARWIN's voice/LLM, speakers briefly duck to `15%` (`-16.5 dB`) for ~190 ms to physically prove whether mic speech collapses (self-echo → smoothly un-duck & raise learned room headroom) or persists (confirmed human → instant cut + `900 ms` pre-roll replay).
+- **DARWIN Deep Research Engine + OpenClaw Bridge (`src-tauri/src/research/mod.rs`, `src/components/darwin/DarwinDeepResearchPanel.tsx`):**
+  - Built multi-stage Strategic Deep Research combining Local GPU or any Cloud API key query decomposition + concurrent zero-API-key web/academic search (DuckDuckGo Lite, Wikipedia, Hacker News Algolia, GitHub Repos, arXiv Papers) + full-article prose extraction + native **OpenClaw** CLI/Gateway/MCP (`openclaw mcp serve`) bridge + automatic structured absorption into DARWIN's 3D Constellation Brain.
+  - Exposed `pulse_deep_research`, `pulse_darwin_discard`, and `pulse_darwin_organize` across MCP (**64 native tools**) and DARWIN Local/Cloud AI routing, alongside expanded Pulse-NOCA full-app element visibility (`96` elements) and click-anything coverage.
+- **3D Constellation Star Isolation, Easy Navigation & Structured Knowledge Vault (`src/components/darwin/ConstellationCanvas.tsx`, `DarwinVaultPanel.tsx`, `src-tauri/src/darwin/mod.rs`):**
+  - Clicking any 3D star now smoothly centers and **isolates that star & its connected synapses** (`1-Hop` / `2-Hop` / `Full` focus HUD, clickable neighbor hop pills, auto-orbit pause, quick Discard, `Esc` exit), plus Quick Sector Jump pills and `Arrows`/`Q`/`E`/`+`/`-`/`Home` 3D navigation.
+  - Added structured SQLite Knowledge Vault taxonomy (`domain`, `folder`, `tier`, `quality_score`, soft-discard `Trash Bin`), 1-click **Auto-Organize**, and **Noise & Duplicates Audit** (catches near-duplicates like *"Wash my car"* vs *"Wash the car"* and ephemeral clutter for 1-click discard or recovery).
+- **Overhauled Trends Radar Intelligence Center (`src/components/trends/TrendsDashboardView.tsx`, `src-tauri/src/trends/mod.rs`):**
+  - Expanded concurrent article enrichment (`18` clusters, `480`-char leads), added interactive **Live Platform Convergence Heatbars**, **Rising Entities & 1-Click Deep Research Cloud**, card-level evidence previews & cross-platform headlines, bulk **Feed DARWIN**, and direct **Deep Research** launches from every cluster & dossier.
+- **Cinematic 3D Transitions, Fragmentation & Rebuild FX & Cockpit Navigation (`src/components/common/CinematicStageFx.tsx`, `src/lib/motion.ts`, `src/styles/index.css`, `Titlebar.tsx`):**
+  - Added 3D perspective stage transitions, an idle-zero-CPU crystalline **Fragmentation & Rebuild** transition canvas overlay, GPU holographic card sheen & magnetic hover FX (`.holo-card-fx`, `.holo-nav-fx`), and Titlebar Back/Forward view history + quick-jump Radar controls.
+
 ## [2.0.4] - 2026-12-31
 
 ### Fixed — Crash-Proof Standby Wake Engine & Zero-Self-Interrupt Speaker Duplex

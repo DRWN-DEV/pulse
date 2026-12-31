@@ -1788,14 +1788,14 @@ pub fn extract_article_lead_snippet(html: &str) -> Option<String> {
     if trimmed.len() < 30 {
         None
     } else {
-        Some(trimmed.chars().take(280).collect())
+        Some(trimmed.chars().take(480).collect())
     }
 }
 
 async fn enrich_clusters_with_article_context(clusters: &[&TrendCluster]) -> HashMap<String, String> {
     let Ok(client) = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_millis(3500))
-        .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) PulseTrendEnricher/2.0")
+        .timeout(std::time::Duration::from_millis(4000))
+        .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) PulseTrendEnricher/2.1")
         .build()
     else {
         return HashMap::new();
@@ -1803,7 +1803,7 @@ async fn enrich_clusters_with_article_context(clusters: &[&TrendCluster]) -> Has
 
     let targets: Vec<(String, String)> = clusters
         .iter()
-        .take(6)
+        .take(18)
         .filter_map(|c| {
             let url = c
                 .sample_urls
@@ -1825,7 +1825,7 @@ async fn enrich_clusters_with_article_context(clusters: &[&TrendCluster]) -> Has
                 Ok(resp) if resp.status().is_success() => {
                     match resp.text().await {
                         Ok(body) => {
-                            let head: String = body.chars().take(65_000).collect();
+                            let head: String = body.chars().take(85_000).collect();
                             extract_article_lead_snippet(&head)
                         }
                         Err(_) => None,
@@ -1836,7 +1836,7 @@ async fn enrich_clusters_with_article_context(clusters: &[&TrendCluster]) -> Has
             (cid, snippet)
         }
     }))
-    .buffer_unordered(6)
+    .buffer_unordered(10)
     .collect()
     .await;
 

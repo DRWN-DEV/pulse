@@ -1,7 +1,9 @@
-import React from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import {
   Bot,
+  ChevronLeft,
+  ChevronRight,
   Command,
   Dna,
   Download,
@@ -9,6 +11,7 @@ import {
   Minus,
   Pause,
   Play,
+  Radar,
   Shield,
   ShieldOff,
   Sparkles,
@@ -17,6 +20,7 @@ import {
   Zap,
 } from "lucide-react";
 import { chamberForSection, getChamberMeta, SECTION_LABELS } from "../../lib/chambers";
+import type { AppSection } from "../../types";
 import { springs } from "../../lib/motion";
 import { api } from "../../lib/tauri";
 import { useDarwinChat } from "../../store/DarwinChatContext";
@@ -184,6 +188,47 @@ export const Titlebar: React.FC = () => {
     : SECTION_LABELS[section] ?? "Today";
   const inDarwin = activeChamber === "darwin";
 
+  // Effortless Cockpit Back/Forward Navigation History
+  const navHistRef = useRef<AppSection[]>([section]);
+  const navIdxRef = useRef<number>(0);
+  const navSkipRef = useRef<boolean>(false);
+  const [, setNavTick] = useState(0);
+
+  useEffect(() => {
+    if (navSkipRef.current) {
+      navSkipRef.current = false;
+      return;
+    }
+    const stack = navHistRef.current;
+    const idx = navIdxRef.current;
+    if (stack[idx] === section) return;
+    const next = stack.slice(0, idx + 1);
+    next.push(section);
+    if (next.length > 30) next.shift();
+    navHistRef.current = next;
+    navIdxRef.current = next.length - 1;
+    setNavTick((t) => t + 1);
+  }, [section]);
+
+  const canGoBack = navIdxRef.current > 0;
+  const canGoForward = navIdxRef.current < navHistRef.current.length - 1;
+
+  const goBack = () => {
+    if (!canGoBack) return;
+    navIdxRef.current -= 1;
+    navSkipRef.current = true;
+    setSection(navHistRef.current[navIdxRef.current]);
+    setNavTick((t) => t + 1);
+  };
+
+  const goForward = () => {
+    if (!canGoForward) return;
+    navIdxRef.current += 1;
+    navSkipRef.current = true;
+    setSection(navHistRef.current[navIdxRef.current]);
+    setNavTick((t) => t + 1);
+  };
+
   return (
     <header
       className="h-12 shrink-0 flex items-center justify-between gap-4 px-3.5 select-none relative border-b"
@@ -214,6 +259,30 @@ export const Titlebar: React.FC = () => {
         <span className="font-bold text-[13px] tracking-[0.08em] uppercase shrink-0 mr-0.5">
           Pulse
         </span>
+
+        {/* Cockpit Back / Forward Navigation History */}
+        <div className="hidden sm:flex items-center gap-0.5 ml-0.5">
+          <button
+            type="button"
+            disabled={!canGoBack}
+            onClick={goBack}
+            data-noca-label="Navigate Back"
+            className="holo-nav-fx w-6 h-6 rounded-lg border border-cyan-500/15 bg-slate-950/60 flex items-center justify-center text-slate-300 hover:text-cyan-200 hover:border-cyan-400/40 disabled:opacity-25 cursor-pointer"
+            title="Previous view"
+          >
+            <ChevronLeft className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            disabled={!canGoForward}
+            onClick={goForward}
+            data-noca-label="Navigate Forward"
+            className="holo-nav-fx w-6 h-6 rounded-lg border border-cyan-500/15 bg-slate-950/60 flex items-center justify-center text-slate-300 hover:text-cyan-200 hover:border-cyan-400/40 disabled:opacity-25 cursor-pointer"
+            title="Next view"
+          >
+            <ChevronRight className="w-3.5 h-3.5" />
+          </button>
+        </div>
 
         {/* Flowing SVG Fiber Connector -> DARWIN Beating Heart */}
         <svg
@@ -286,6 +355,20 @@ export const Titlebar: React.FC = () => {
               <span className="truncate max-w-[140px] text-cyan-100">{viewTitle}</span>
             </span>
           </div>
+        )}
+
+        {/* Quick-Jump Trends Radar shortcut right beside active chamber */}
+        {section !== "trends" && (
+          <button
+            type="button"
+            data-noca-label="Open Trends Radar"
+            onClick={() => setSection("trends")}
+            className="holo-nav-fx hidden xl:inline-flex items-center gap-1 h-6 px-2 rounded-full border border-cyan-500/20 bg-cyan-500/8 text-[10.5px] font-medium text-cyan-200/90 hover:border-cyan-400/50 cursor-pointer shrink-0"
+            title="Jump directly to Autonomous Trends Radar (Y)"
+          >
+            <Radar className="w-3 h-3 text-cyan-400" />
+            Radar
+          </button>
         )}
       </div>
 
