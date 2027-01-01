@@ -3,6 +3,20 @@
 All notable changes to **Pulse** will be documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.0.1] - 2027-01-01
+
+### Fixed — Zero Self-Continuation Loops, Instant Open-Speaker Voice Interruption & Direct Browser Typing
+- **Eliminated LLM Self-Continuation & `[Executed tools: ...]` Leakage (`src-tauri/src/mcp/ai.rs`, `src-tauri/src/voice/text.rs`):**
+  - Stopped injecting `\n[Executed tools: ...]` into historical `assistant` messages inside `build_kv_cached_local_messages` (which taught quantized/DFlash models like `Ornith-1.5 9B` to emit `[Executed tools: ...]` mid-reply and hallucinate multi-turn continuation loops with emojis), and stripped any legacy markers from persisted chats.
+  - Added GPU-level `"stop"` sequences (`[Executed tools:`, `[USER REQUEST]`, `[LIVE PULSE SNAPSHOT`, `[VOICE LINK`, `User:`, `Assistant:`) and a tight `260`-token spoken-prose cap during Voice Live mode so replies stay crisp and natural.
+  - Upgraded `detect_and_trim_repetition_loop` to catch leaked turn markers, paraphrased butler closing-offer loops, multi-branch `"Or if you're..."` continuation loops, and scattered emoji-ended paragraph loops in real time, and raced SSE token reads against instant `<1 ms` barge-in cancellation.
+- **Fixed Open-Speaker Mid-Sentence Voice Barge-In (`src-tauri/src/voice/mod.rs`, `src-tauri/src/voice/duplex.rs`, `src-tauri/src/voice/aec3_engine.rs`):**
+  - Fixed the cross-scale mismatch where post-AEC3 `clean_rms` was compared against un-cancelled legacy NLMS `expected_echo_residual * 1.55`, replacing it with a calibrated post-AEC3 residual floor and gentle `K6dB` WebRTC noise suppression.
+  - Fixed the `ActiveDuckProbe` true-`0.0`-mute math bug (`start_zero_mute`): while DARWIN's speaker is muted to `0.0`, barge-in now evaluates un-attenuated `raw_rms` + 40 ms zero-hangover Silero VAD against the room noise floor instead of demanding `58%` energy retention relative to pre-mute `User + Loud Speaker` — allowing natural mid-sentence interruption even when speakers are loud while still rejecting pure speaker echo.
+- **Direct Browser Typing (`src-tauri/src/mcp/ai.rs`, `src-tauri/src/noca/mod.rs`):**
+  - Fixed WebView2 `findEl()` so `action="type"` no longer treats `args.text` as the element label and automatically targets the active input or visible search box (`textarea[name="q"]`, `input[type="search"]`, etc.).
+  - Added fast-track direct browser/input typing (`"In the browser type Darwin"`, `"type X in the browser"`) with automatic Pulse Browser search fallback.
+
 ## [3.0.0] - 2027-01-01
 
 ### Major Overhaul — Pulse J.A.R.V.I.S. OS (WebRTC AEC3 + WASAPI System Loopback, Multi-Surface Click Cascade, Native Windows UI Automation & Full-PC Command Engine)

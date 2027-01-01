@@ -2027,6 +2027,7 @@ impl VoiceManager {
                 let mut speaking_integrator = BargeInIntegrator::new();
                 let mut thinking_integrator = BargeInIntegrator::new();
                 let mut duck_probe = ActiveDuckProbe::new();
+                let mut aec3_echo_floor: f32 = 0.007;
 
                 while !stop_worker.load(Ordering::Relaxed) {
                     // Periodic 250ms Watchdog — runs on EVERY tick (never starved by live mic chunks!)
@@ -2250,24 +2251,38 @@ impl VoiceManager {
                         let aec_res = aec.process_chunk(&chunk, &self_mgr.far_end_ref);
                         let clean_signal = if has_aec3 { &aec3_cleaned } else { &aec_res.cleaned };
                         let clean_rms = compute_rms(clean_signal);
-                        pre_roll.push_slice(clean_signal);
+                        // During true-zero speaker mute probe, capture raw un-attenuated human voice in pre-roll!
+                        if duck_probe.is_probing() {
+                            pre_roll.push_slice(&chunk);
+                        } else {
+                            pre_roll.push_slice(clean_signal);
+                        }
 
-                        // Apply frozen listening gain ONLY on Headphones (zero speaker bleed).
-                        // On open Speakers keep AEC3-cleaned energy in true acoustic scale!
+                        // Auto-detect Headphones vs Open Speakers cleanly:
                         let effective_headphone = match profile_low.as_str() {
                             "headphones" | "headset" => true,
                             "speakers" | "speaker" => false,
                             _ => !aec_res.speaker_coupling_detected && aec3_telem.erle_db < 3.5,
                         };
-                        let vad_max_gain = if effective_headphone { 4.2 } else { 2.0 };
-                        let mic_gain = if effective_headphone {
-                            mic_preamp.current_gain().clamp(1.0, 4.2)
+                        // During true 0.0 speaker mute probe there is NO speaker audio to cancel, so feed
+                        // un-attenuated `chunk` into Silero VAD with healthy laptop mic gain (up to 3.5x)!
+                        let vad_max_gain = if effective_headphone {
+                            4.2
+                        } else if duck_probe.is_probing() {
+                            3.5
+                        } else if has_aec3 {
+                            3.2
                         } else {
-                            1.0
+                            2.2
+                        };
+                        let vad_input = if duck_probe.is_probing() {
+                            chunk.as_slice()
+                        } else {
+                            clean_signal
                         };
                         let mut vad_speech = false;
                         if let Some(ref bv) = barge_vad {
-                            let mut scaled = clean_signal.to_vec();
+                            let mut scaled = vad_input.to_vec();
                             mic_preamp.apply_frozen_gain(&mut scaled, vad_max_gain);
                             barge_vad_buf.extend_from_slice(&scaled);
                             while barge_vad_buf.len() >= 512 {
@@ -2278,63 +2293,23 @@ impl VoiceManager {
                             let _ = bv.pop_segments();
                         }
 
-                        let mut norm_aec = aec_res.clone();
-                        norm_aec.residual_rms = clean_rms * mic_gain;
-                        norm_aec.expected_echo_residual = aec_res.expected_echo_residual * mic_gain;
-                        let norm_noise_floor = (mic_preamp.noise_floor() * mic_gain).min(0.014);
-
-                        let params = compute_barge_in_params(
-                            &cfg_now.audio_output_profile,
-                            &cfg_now.barge_in_sensitivity,
-                            norm_noise_floor,
-                            &norm_aec,
-                        );
-                        let onset_settled = speaking_started
-                            .map(|t| t.elapsed() >= Duration::from_millis(params.onset_settle_ms))
-                            .unwrap_or(false);
-
-                        // On open Speakers: require clean post-AEC3 speech to strongly exceed BOTH the noise floor
-                        // AND residual echo suppression margin (prevents speaker leakage from even starting a probe!).
-                        let aec3_double_talk_clear = if effective_headphone {
-                            true
-                        } else if has_aec3 && aec3_telem.erle_db >= 4.0 {
-                            clean_rms > (norm_noise_floor * 3.8).max(0.024)
-                                && (clean_rms >= raw_rms * 0.35 || clean_rms >= 0.045)
-                        } else {
-                            let far_recently_loud =
-                                self_mgr.far_end_ref.ms_since_loud_playback() < 550
-                                    || aec_res.far_rms >= 0.010;
-                            aec_res.double_talk_likely
-                                || (!far_recently_loud && clean_rms > params.energy_thresh * 1.4)
-                        };
-
-                        let normal_speech_ok = vad_speech
-                            && norm_aec.residual_rms > params.energy_thresh
-                            && aec3_double_talk_clear;
-                        let fast_override_ok = if effective_headphone {
-                            norm_aec.residual_rms > params.fast_override_thresh && aec3_double_talk_clear
-                        } else {
-                            vad_speech
-                                && norm_aec.residual_rms > params.fast_override_thresh
-                                && aec3_double_talk_clear
-                        };
-
                         let dt_ms = chunk.len() as f32 / 16.0;
                         duck_probe.tick_cooldown(dt_ms);
 
                         // True 0%-Mute Acoustic Verification on Open Speakers:
-                        // Mutes DARWIN's speaker to TRUE 0.0 (-inf dB) and verifies post-AEC3 + 40 ms zero-hangover VAD!
-                        // Pure speaker echo collapses to ZERO (never cuts DARWIN off!); real human speech survives!
+                        // Mutes DARWIN's speaker to TRUE 0.0 (-inf dB) and verifies un-attenuated `raw_rms`
+                        // + 40 ms zero-hangover Silero VAD! Works even when DARWIN's speaker was 5x louder than
+                        // your voice beforehand, while pure speaker echo collapses to room floor & un-ducks!
                         let mut commit_barge = false;
                         if duck_probe.is_probing() {
-                            let probe_rms = if has_aec3 { clean_rms.min(raw_rms) } else { raw_rms };
-                            match duck_probe.step(dt_ms, probe_rms, vad_speech, mic_preamp.noise_floor()) {
+                            match duck_probe.step(dt_ms, raw_rms, vad_speech, mic_preamp.noise_floor()) {
                                 DuckProbeVerdict::Probing => {
                                     continue;
                                 }
                                 DuckProbeVerdict::RejectedSelfEcho => {
                                     self_mgr.far_end_ref.set_duck_gain(1.0);
                                     aec.record_false_alarm_echo_boost();
+                                    aec3_echo_floor = (aec3_echo_floor * 1.15).clamp(0.006, 0.036);
                                     speaking_integrator.reset();
                                     continue;
                                 }
@@ -2345,13 +2320,96 @@ impl VoiceManager {
                                 DuckProbeVerdict::Idle => {}
                             }
                         } else {
+                            let sens_scale = match cfg_now.barge_in_sensitivity.as_str() {
+                                "high" => 0.75f32,
+                                "low" => 1.35f32,
+                                _ => 1.0f32,
+                            };
+
+                            // Keep post-AEC3 residual speaker floor calibrated ONLY when not in speech
+                            if has_aec3
+                                && !effective_headphone
+                                && !vad_speech
+                                && self_mgr.far_end_ref.current_rms() >= 0.015
+                            {
+                                aec3_echo_floor = (aec3_echo_floor * 0.92 + clean_rms * 0.08)
+                                    .clamp(0.005, 0.032);
+                            }
+
+                            let (onset_ms, sustain_ms, fast_ms, normal_speech_ok, fast_override_ok) =
+                                if effective_headphone {
+                                    let mic_gain = mic_preamp.current_gain().clamp(1.0, 4.2);
+                                    let mut norm_aec = aec_res.clone();
+                                    norm_aec.residual_rms = clean_rms * mic_gain;
+                                    norm_aec.expected_echo_residual = aec_res.expected_echo_residual * mic_gain;
+                                    let norm_noise_floor = (mic_preamp.noise_floor() * mic_gain).min(0.014);
+                                    let params = compute_barge_in_params(
+                                        "headphones",
+                                        &cfg_now.barge_in_sensitivity,
+                                        norm_noise_floor,
+                                        &norm_aec,
+                                    );
+                                    (
+                                        params.onset_settle_ms,
+                                        params.sustain_ms,
+                                        params.fast_override_ms,
+                                        vad_speech && norm_aec.residual_rms > params.energy_thresh,
+                                        norm_aec.residual_rms > params.fast_override_thresh,
+                                    )
+                                } else if has_aec3 {
+                                    // WebRTC AEC3 scale (NEVER compare post-AEC3 `clean_rms` against un-cancelled NLMS!):
+                                    // Any human speech surviving WebRTC AEC3 above room/residual floor triggers the
+                                    // fast true-0.0 speaker-mute verification probe in ~80 ms!
+                                    let aec3_thresh = (mic_preamp.noise_floor() * 2.4)
+                                        .max(aec3_echo_floor * 1.45)
+                                        .max(0.009)
+                                        * sens_scale;
+                                    let fast_thresh = (aec3_thresh * 2.2).max(0.026);
+                                    let sust = match cfg_now.barge_in_sensitivity.as_str() {
+                                        "high" => 60u64,
+                                        "low" => 125u64,
+                                        _ => 85u64,
+                                    };
+                                    (
+                                        210u64,
+                                        sust,
+                                        (sust * 2) / 3,
+                                        vad_speech && clean_rms > aec3_thresh,
+                                        vad_speech && clean_rms > fast_thresh,
+                                    )
+                                } else {
+                                    let norm_noise_floor = mic_preamp.noise_floor().min(0.014);
+                                    let params = compute_barge_in_params(
+                                        &cfg_now.audio_output_profile,
+                                        &cfg_now.barge_in_sensitivity,
+                                        norm_noise_floor,
+                                        &aec_res,
+                                    );
+                                    let far_recently_loud =
+                                        self_mgr.far_end_ref.ms_since_loud_playback() < 550
+                                            || aec_res.far_rms >= 0.010;
+                                    let dt_clear = aec_res.double_talk_likely
+                                        || (!far_recently_loud && clean_rms > params.energy_thresh * 1.3);
+                                    (
+                                        params.onset_settle_ms,
+                                        params.sustain_ms,
+                                        params.fast_override_ms,
+                                        vad_speech && clean_rms > params.energy_thresh && dt_clear,
+                                        vad_speech && clean_rms > params.fast_override_thresh && dt_clear,
+                                    )
+                                };
+
+                            let onset_settled = speaking_started
+                                .map(|t| t.elapsed() >= Duration::from_millis(onset_ms))
+                                .unwrap_or(false);
+
                             let trigger_barge = if onset_settled {
                                 speaking_integrator.update(
                                     dt_ms,
                                     normal_speech_ok,
                                     fast_override_ok,
-                                    params.sustain_ms,
-                                    params.fast_override_ms,
+                                    sustain_ms,
+                                    fast_ms,
                                 )
                             } else {
                                 speaking_integrator.reset();
@@ -2367,8 +2425,8 @@ impl VoiceManager {
                                     } else {
                                         aec_res.estimated_lag_samples as f32 / 16.0
                                     };
-                                    duck_probe.start(clean_rms.max(raw_rms), est_lag);
-                                    // TRUE 0.0 speaker mute during ~200 ms acoustic proof -> zero speaker echo can survive!
+                                    duck_probe.start_zero_mute(raw_rms, est_lag);
+                                    // TRUE 0.0 speaker mute during ~180 ms acoustic proof -> zero speaker echo can survive!
                                     self_mgr.far_end_ref.set_duck_gain(0.0);
                                     speaking_integrator.reset();
                                     continue;

@@ -40,7 +40,7 @@ pub struct PulseAec3Processor {
 impl PulseAec3Processor {
     pub fn new(enable_noise_suppression: bool) -> Result<Self, String> {
         let ns_cfg = NsConfig {
-            target_level: SuppressionLevel::K12dB,
+            target_level: SuppressionLevel::K6dB,
             analyze_linear_aec_output_when_available: true,
         };
         let pipeline = VoipAec3::builder(AEC3_SAMPLE_RATE, 1, 1)

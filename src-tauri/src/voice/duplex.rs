@@ -418,11 +418,12 @@ impl DuplexEchoCanceller {
         self.mic_env_ring.clear();
     }
 
-    /// Raise learned speaker-echo headroom whenever `ActiveDuckProbe` physically proves a false self-echo!
+    /// Raise learned speaker-echo headroom gently whenever `ActiveDuckProbe` proves a false self-echo
+    /// (bounded tightly so occasional noise can never permanently lock out user barge-in!).
     pub fn record_false_alarm_echo_boost(&mut self) {
-        self.echo_headroom_mult = (self.echo_headroom_mult + 0.22).min(2.2);
-        self.residual_gain_est = (self.residual_gain_est * 1.18).min(0.65);
-        self.coupling_confidence = (self.coupling_confidence + 0.25).min(1.0);
+        self.echo_headroom_mult = (self.echo_headroom_mult + 0.14).min(1.55);
+        self.residual_gain_est = (self.residual_gain_est * 1.10).min(0.45);
+        self.coupling_confidence = (self.coupling_confidence + 0.20).min(1.0);
     }
 
     /// Full reset (e.g. when user hot-swaps microphone device).
@@ -781,6 +782,7 @@ pub enum DuckProbeVerdict {
 #[derive(Debug, Clone, Default)]
 pub struct ActiveDuckProbe {
     probing: bool,
+    zero_mute: bool,
     pre_duck_rms: f32,
     elapsed_ms: f32,
     settle_ms: f32,
@@ -819,6 +821,7 @@ impl ActiveDuckProbe {
 
     pub fn start(&mut self, pre_duck_raw_rms: f32, est_lag_ms: f32) {
         self.probing = true;
+        self.zero_mute = false;
         self.pre_duck_rms = pre_duck_raw_rms.max(0.012);
         self.elapsed_ms = 0.0;
         // Account for full Windows WASAPI shared-mode output buffer (~100-180 ms) + room + mic capture
@@ -831,6 +834,16 @@ impl ActiveDuckProbe {
         self.verify_frames = 0;
         self.vad_true_frames = 0;
         self.strong_human_streak = 0;
+    }
+
+    /// True `0.0` (`-inf dB`) speaker-mute probe: because DARWIN's speaker output is completely muted
+    /// during verification, ANY sustained Silero VAD speech above the room noise floor is physically
+    /// guaranteed to be a human — even when the speaker was 5x louder than the user beforehand!
+    pub fn start_zero_mute(&mut self, pre_duck_raw_rms: f32, est_lag_ms: f32) {
+        self.start(pre_duck_raw_rms, est_lag_ms);
+        self.zero_mute = true;
+        self.settle_ms = (est_lag_ms + 115.0).clamp(155.0, 240.0);
+        self.verify_window_ms = 120.0;
     }
 
     pub fn step(
@@ -857,6 +870,42 @@ impl ActiveDuckProbe {
         }
         if vad_speech {
             self.vad_true_frames = self.vad_true_frames.saturating_add(1);
+        }
+
+        if self.zero_mute {
+            // Speaker is physically muted to 0.0 (-inf dB): pure speaker echo drops to room floor
+            // and 40 ms zero-hangover Silero VAD turns FALSE; any real human voice stays active above floor!
+            let mute_speech_floor = (noise_floor * 2.2).max(0.0085);
+            if vad_speech && raw_rms >= mute_speech_floor {
+                self.strong_human_streak = self.strong_human_streak.saturating_add(1);
+                if self.strong_human_streak >= 3 && in_verify_ms >= 40.0 {
+                    self.reset();
+                    return DuckProbeVerdict::ConfirmedHuman;
+                }
+            } else {
+                self.strong_human_streak = 0;
+            }
+
+            if self.elapsed_ms < self.settle_ms + self.verify_window_ms {
+                return DuckProbeVerdict::Probing;
+            }
+
+            let frames = self.verify_frames.max(1);
+            let mean_rms = self.verify_rms_sum / frames as f32;
+            let late_mean = if self.late_verify_frames > 0 {
+                self.late_verify_rms_sum / self.late_verify_frames as f32
+            } else {
+                mean_rms
+            };
+            let vad_ok = self.vad_true_frames * 2 >= frames;
+            let confirmed = vad_ok && mean_rms >= mute_speech_floor && late_mean >= mute_speech_floor * 0.80;
+            self.reset();
+            return if confirmed {
+                DuckProbeVerdict::ConfirmedHuman
+            } else {
+                self.cooldown_ms = 340.0;
+                DuckProbeVerdict::RejectedSelfEcho
+            };
         }
 
         let strong_floor = (noise_floor * 3.2).max(0.020);
@@ -1517,6 +1566,48 @@ mod tests {
             verdict,
             DuckProbeVerdict::RejectedSelfEcho,
             "Late WASAPI echo tail collapsing after 200 ms MUST be rejected as self-echo"
+        );
+    }
+
+    #[test]
+    fn zero_mute_probe_confirms_quiet_human_over_loud_speaker_and_rejects_self_echo() {
+        // Case A: User speaks softly (0.018 RMS) over loud laptop speaker (0.095 RMS -> pre_duck=0.10, retention=18%!).
+        // Old 58% retention check rejected this real human; true 0.0 mute MUST confirm human!
+        let mut probe = ActiveDuckProbe::new();
+        probe.start_zero_mute(0.10, 40.0); // settle_ms = 155 ms
+        for _ in 0..7 {
+            assert_eq!(probe.step(20.0, 0.060, true, 0.002), DuckProbeVerdict::Probing);
+        }
+        let mut verdict = DuckProbeVerdict::Probing;
+        for _ in 0..10 {
+            verdict = probe.step(20.0, 0.018, true, 0.002);
+            if verdict != DuckProbeVerdict::Probing {
+                break;
+            }
+        }
+        assert_eq!(
+            verdict,
+            DuckProbeVerdict::ConfirmedHuman,
+            "Quiet human voice (0.018) surviving 0.0 speaker mute MUST confirm barge-in"
+        );
+
+        // Case B: Pure loud speaker echo (0.095 RMS) with NO human -> collapses to room floor (0.003) + VAD false
+        let mut probe2 = ActiveDuckProbe::new();
+        probe2.start_zero_mute(0.095, 40.0);
+        for _ in 0..7 {
+            assert_eq!(probe2.step(20.0, 0.070, true, 0.002), DuckProbeVerdict::Probing);
+        }
+        let mut echo_verdict = DuckProbeVerdict::Probing;
+        for _ in 0..10 {
+            echo_verdict = probe2.step(20.0, 0.003, false, 0.002);
+            if echo_verdict != DuckProbeVerdict::Probing {
+                break;
+            }
+        }
+        assert_eq!(
+            echo_verdict,
+            DuckProbeVerdict::RejectedSelfEcho,
+            "Pure speaker echo collapsing during 0.0 mute MUST be rejected as self-echo"
         );
     }
 }

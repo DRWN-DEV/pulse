@@ -138,11 +138,28 @@ pub fn clean_text_for_speech(raw: &str) -> String {
     let re_unclosed = RE_UNCLOSED_THINK.get_or_init(|| Regex::new(r"(?is)<think>.*$").unwrap());
     s = re_unclosed.replace_all(&s, " ").into_owned();
 
-    // Strip stray tool-call XML tags
+    // Strip any leaked `[Executed tools: ...]` metadata or stray tool-call XML tags
+    if let Some(cut) = s.find("[Executed tools:") {
+        s.truncate(cut);
+    }
     let re_xml = RE_TOOL_XML.get_or_init(|| {
         Regex::new(r"(?is)</?(tool_call|function|parameter|antml:[^>]+)>").unwrap()
     });
     s = re_xml.replace_all(&s, " ").into_owned();
+    // Strip Unicode emojis/pictographs so Pocket TTS never glitches or pauses weirdly on symbols
+    s = s
+        .chars()
+        .filter(|&c| {
+            let cp = c as u32;
+            !matches!(
+                cp,
+                0x2600..=0x27BF
+                    | 0xFE0E..=0xFE0F
+                    | 0x200D
+                    | 0x1F000..=0x1FAFF
+            )
+        })
+        .collect();
 
     // Replace fenced code blocks with a brief natural spoken cue
     let re_code = RE_CODE_BLOCK.get_or_init(|| Regex::new(r"(?s)```.*?```").unwrap());

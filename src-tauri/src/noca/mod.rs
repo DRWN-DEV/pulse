@@ -1328,7 +1328,7 @@ pub fn build_webview_noca_act_js(
     const ref = args.ref || "";
     if (ref && window.__pulseNocaMap && window.__pulseNocaMap[ref] && document.contains(window.__pulseNocaMap[ref])) return window.__pulseNocaMap[ref];
     if (args.selector) {{ try {{ const q = document.querySelector(args.selector); if (q) return q; }} catch(_) {{}} }}
-    const lbl = String(args.label || args.target || args.text || "").toLowerCase().trim();
+    const lbl = String(args.label || args.target || (act === "type" ? "" : (args.text || ""))).toLowerCase().trim();
     if (lbl) {{
       const vw = window.innerWidth || 1280, vh = window.innerHeight || 800;
       const tokens = lbl.split(/[^a-z0-9]+/).filter((w) => w.length >= 2 && !["the","link","button","tab","result","website","page","site"].includes(w));
@@ -1370,6 +1370,36 @@ pub fn build_webview_noca_act_js(
       const px = cs === "normalized" || cs === "1000" ? (args.x / 1000) * vw : (args.x <= 1 && args.y <= 1 && (args.x > 0 || args.y > 0) ? args.x * vw : args.x);
       const py = cs === "normalized" || cs === "1000" ? (args.y / 1000) * vh : (args.x <= 1 && args.y <= 1 && (args.x > 0 || args.y > 0) ? args.y * vh : args.y);
       return document.elementFromPoint(Math.round(px), Math.round(py));
+    }}
+    if (act === "type") {{
+      const ae = document.activeElement;
+      if (ae && ae !== document.body && ((ae.tagName === "INPUT" && (ae.getAttribute("type") || "text").toLowerCase() !== "password") || ae.tagName === "TEXTAREA" || ae.isContentEditable)) {{
+        return ae;
+      }}
+      const inputSelectors = [
+        'textarea[name="q"]',
+        'input[name="q"]',
+        'input[type="search"]',
+        'textarea[role="combobox"]',
+        'input[role="combobox"]',
+        'input[aria-label*="Search" i]',
+        'textarea[aria-label*="Search" i]',
+        'input[placeholder*="Search" i]',
+        'input[type="text"]',
+        'input:not([type])',
+        'textarea',
+        '[contenteditable="true"]'
+      ];
+      for (const sel of inputSelectors) {{
+        for (const el of document.querySelectorAll(sel)) {{
+          if ((el.getAttribute("type") || "").toLowerCase() === "password") continue;
+          const r = el.getBoundingClientRect();
+          const st = getComputedStyle(el);
+          if (r.width >= 20 && r.height >= 14 && st.visibility !== "hidden" && st.display !== "none" && !el.disabled) {{
+            return el;
+          }}
+        }}
+      }}
     }}
     return null;
   }}

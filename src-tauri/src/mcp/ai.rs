@@ -702,33 +702,17 @@ fn build_kv_cached_local_messages(
         if m.role == "user" || m.role == "assistant" {
             let mut content = m.content.clone();
             if m.role == "assistant" {
-                if let Some(ref calls) = m.tool_calls {
-                    if !calls.is_empty() {
-                        let summary_parts: Vec<String> = calls
-                            .iter()
-                            .take(6)
-                            .map(|c| {
-                                let status = if c.is_error { "ERR" } else { "OK" };
-                                let id_hint = c
-                                    .result
-                                    .get("id")
-                                    .or_else(|| c.result.pointer("/card/id"))
-                                    .or_else(|| c.result.pointer("/board/id"))
-                                    .or_else(|| c.result.pointer("/draft/id"))
-                                    .or_else(|| c.result.pointer("/note/id"))
-                                    .or_else(|| c.result.pointer("/goal/id"))
-                                    .or_else(|| c.result.get("automation_id"))
-                                    .and_then(|v| v.as_str())
-                                    .map(|id| format!(" id={id}"))
-                                    .unwrap_or_default();
-                                format!("{}{} [{}]", c.tool_name, id_hint, status)
-                            })
-                            .collect();
-                        content.push_str(&format!(
-                            "\n[Executed tools: {}]",
-                            summary_parts.join(", ")
-                        ));
-                    }
+                // CRITICAL: NEVER inject `[Executed tools: ...]` into assistant messages!
+                // Quantized / speculative-decoded models (Ornith-1.5 / Qwen3.5 + DFlash) imitate
+                // assistant-role metadata tags and enter endless fake multi-turn continuation loops!
+                // Strip any legacy `[Executed tools:` markers and cap stale history turns cleanly.
+                if let Some(cut) = content.find("[Executed tools:") {
+                    content.truncate(cut);
+                }
+                content = content.trim().to_string();
+                if content.chars().count() > 420 {
+                    let short: String = content.chars().take(400).collect();
+                    content = format!("{}...", short.trim_end());
                 }
             } else if Some(idx) == last_user_pos {
                 let mut prefix = String::new();
@@ -1590,6 +1574,19 @@ async fn run_local_compat_loop(
                 );
             }
 
+            let voice_prose_round = voice_hint.is_some()
+                && (!allow_tools_this_round || has_mutated || is_casual_turn);
+            let round_max_tokens = if voice_prose_round {
+                effective_max_tokens.min(260)
+            } else {
+                effective_max_tokens
+            };
+            let round_presence_penalty = if voice_prose_round && parse_retries == 0 {
+                0.24
+            } else {
+                presence_penalty
+            };
+
             let mut body = json!({
                 "model": model,
                 "id_slot": 0,
@@ -1602,12 +1599,21 @@ async fn run_local_compat_loop(
                 "min_p": 0.05,
                 "repeat_penalty": repeat_penalty,
                 "repeat_last_n": 128,
-                "presence_penalty": presence_penalty,
+                "presence_penalty": round_presence_penalty,
                 "frequency_penalty": frequency_penalty,
                 "dry_multiplier": dry_multiplier,
                 "dry_base": 1.75,
                 "dry_allowed_length": 2,
-                "max_tokens": effective_max_tokens,
+                "max_tokens": round_max_tokens,
+                "stop": [
+                    "\n[Executed tools:",
+                    "[Executed tools:",
+                    "\n[USER REQUEST]",
+                    "\n[LIVE PULSE SNAPSHOT",
+                    "\n[VOICE LINK",
+                    "\nUser:",
+                    "\nAssistant:"
+                ],
             });
             if fast_mode || force_fast_finish || is_casual_turn {
                 body["chat_template_kwargs"] = json!({ "enable_thinking": false });
@@ -1739,12 +1745,15 @@ async fn run_local_compat_loop(
                     } else {
                         std::time::Duration::from_secs(18)
                     };
-                    let next_item = match tokio::time::timeout(chunk_timeout, stream.next()).await {
-                        Ok(Some(item)) => item,
-                        Ok(None) => break,
-                        Err(_) => {
-                            stream_stalled = true;
-                            break;
+                    let next_item = tokio::select! {
+                        _ = llm.wait_for_cancel(&cancel) => break,
+                        res = tokio::time::timeout(chunk_timeout, stream.next()) => match res {
+                            Ok(Some(item)) => item,
+                            Ok(None) => break,
+                            Err(_) => {
+                                stream_stalled = true;
+                                break;
+                            }
                         }
                     };
                     let chunk = next_item.map_err(|e| format!("Stream read error: {e}"))?;
@@ -5082,6 +5091,91 @@ pub async fn try_direct_os_or_click_command(
         });
     }
 
+    // 1b. Direct Browser / Focused-Input Typing ("in the browser type Darwin", "type Darwin in the browser", "type hello world")
+    if let Some((text_to_type, prefer_browser)) = extract_direct_type_command(&s) {
+        if let Some(noca) = mcp.noca_manager().await {
+            let target_surface = if prefer_browser { "browser" } else { "auto" };
+            let args = json!({
+                "action": "type",
+                "surface": target_surface,
+                "value": text_to_type,
+                "submit": true,
+            });
+            let res = noca.execute_action(db, "ai", &args).await.ok();
+            let typed_ok = res
+                .as_ref()
+                .and_then(|v| v.get("ok"))
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            if typed_ok {
+                let res_val = res.unwrap_or_else(|| json!({ "ok": true }));
+                let content = if voice_active && butler {
+                    format!("Typed {text_to_type} right in, sir.")
+                } else if voice_active {
+                    format!("Typed {text_to_type} and submitted.")
+                } else {
+                    format!("Typed **{text_to_type}** into the active input and submitted.")
+                };
+                return Some(AiChatMessage {
+                    role: "assistant".to_string(),
+                    content,
+                    tool_calls: Some(vec![AiToolCallTrace {
+                        server_name: "Pulse Engine".to_string(),
+                        tool_name: "noca_act".to_string(),
+                        arguments: args,
+                        result: res_val,
+                        is_error: false,
+                    }]),
+                    timestamp: Utc::now().to_rfc3339(),
+                });
+            }
+        }
+        // If user explicitly asked to type in the browser and Browser WebView2 isn't open/editable yet,
+        // open Pulse Browser searching that query directly so it always works!
+        if prefer_browser {
+            let settings = db.get_browser_settings();
+            let resolved_url = crate::browser::resolve_omnibox_input(&text_to_type, &settings);
+            let title = format!("Search · {text_to_type}");
+            let args = json!({ "url": resolved_url, "query": text_to_type, "title": title });
+            mcp.emit_event(
+                "pulse:copilot_ui",
+                json!({
+                    "command": "open_browser_url",
+                    "payload": { "url": resolved_url, "title": title }
+                }),
+            )
+            .await;
+            let result = json!({
+                "ok": true,
+                "url": resolved_url,
+                "query": text_to_type,
+                "title": title,
+                "section": "browser",
+                "navigated": true,
+            });
+            let _ = record_tool_mutation_to_ledger(db, "local_ai", "pulse_browser_open", &args, &result);
+            let content = if voice_active && butler {
+                format!("Right away, sir. Searching for {text_to_type} in Pulse Browser now.")
+            } else if voice_active {
+                format!("Searching for {text_to_type} in Pulse Browser now.")
+            } else {
+                format!("Opened **Pulse Browser** searching for **{text_to_type}** (`{resolved_url}`).")
+            };
+            return Some(AiChatMessage {
+                role: "assistant".to_string(),
+                content,
+                tool_calls: Some(vec![AiToolCallTrace {
+                    server_name: "Pulse Engine".to_string(),
+                    tool_name: "pulse_browser_open".to_string(),
+                    arguments: args,
+                    result,
+                    is_error: false,
+                }]),
+                timestamp: Utc::now().to_rfc3339(),
+            });
+        }
+    }
+
     // 2. Direct Scroll / Browser Back / Forward / Refresh
     let nav_scroll_req: Option<(&str, Value, &str)> = match low.as_str() {
         "scroll down" | "scroll down a bit" => Some(("scroll", json!({ "action": "scroll", "surface": "auto", "direction": "down", "amount": 540 }), "Scrolling down.")),
@@ -5204,6 +5298,85 @@ pub async fn try_direct_os_or_click_command(
     }
 
     None
+}
+
+/// Extract direct browser/input typing requests like `"in the browser type Darwin"`,
+/// `"type Darwin in the browser"`, or `"type hello world"`.
+/// Returns `(text_to_type, prefer_browser)`.
+pub fn extract_direct_type_command(cleaned_prompt: &str) -> Option<(String, bool)> {
+    let s = cleaned_prompt.trim();
+    let low = s.to_ascii_lowercase();
+    if s.is_empty() || s.len() > 110 {
+        return None;
+    }
+
+    let mut prefer_browser = false;
+    let mut rest: Option<String> = None;
+
+    for pref in [
+        "in the browser type ",
+        "in browser type ",
+        "on the browser type ",
+        "on google type ",
+        "in google type ",
+        "in the search bar type ",
+        "in search bar type ",
+        "in the browser, type ",
+        "in browser, type ",
+    ] {
+        if low.starts_with(pref) {
+            prefer_browser = true;
+            rest = Some(s[pref.len()..].trim().to_string());
+            break;
+        }
+    }
+
+    if rest.is_none() {
+        for pref in ["type in ", "type "] {
+            if low.starts_with(pref) {
+                rest = Some(s[pref.len()..].trim().to_string());
+                break;
+            }
+        }
+    }
+
+    let mut val = rest?;
+    loop {
+        let vlow = val.to_ascii_lowercase();
+        let mut cut = 0usize;
+        for (suffix, is_b) in [
+            (" in the browser", true),
+            (" into the browser", true),
+            (" in browser", true),
+            (" on the browser", true),
+            (" on google", true),
+            (" in google", true),
+            (" in the search bar", true),
+            (" into the search bar", true),
+            (" in search", true),
+            (" please", false),
+            (" for me", false),
+        ] {
+            if vlow.ends_with(suffix) && val.len() > suffix.len() {
+                cut = suffix.len();
+                if is_b {
+                    prefer_browser = true;
+                }
+                break;
+            }
+        }
+        if cut > 0 {
+            val = val[..val.len() - cut].trim().to_string();
+        } else {
+            break;
+        }
+    }
+
+    val = val.trim_matches('"').trim_matches('\'').trim().to_string();
+    if val.is_empty() || val.len() > 80 {
+        return None;
+    }
+    Some((val, prefer_browser))
 }
 
 /// Dedicated Local GPU 9B Automation Runner (RTX 5060 8GB / Ornith-1.5 9B optimized).
@@ -6765,6 +6938,22 @@ pub fn detect_and_trim_repetition_loop(text: &str) -> Option<String> {
         return None;
     }
 
+    // -1. Hard Fake-Turn / Prompt-Echo Marker Guard:
+    // If a speculative/quantized model leaks `[Executed tools:`, `[USER REQUEST]`, or `[LIVE PULSE SNAPSHOT`
+    // after finishing its real reply, chop IMMEDIATELY before the leaked marker!
+    for marker in [
+        "[Executed tools:",
+        "[USER REQUEST]",
+        "[LIVE PULSE SNAPSHOT",
+        "[VOICE LINK",
+        "<|im_end|>",
+        "<|endoftext|>",
+    ] {
+        if let Some(pos) = text.find(marker) {
+            return Some(text[..pos].trim_end().to_string());
+        }
+    }
+
     // 0. Emoji-Flood & Symbol-Soup Guard (catches non-repeating emoji runaway tails instantly!)
     let tail_window: Vec<(usize, char)> = text
         .char_indices()
@@ -6870,6 +7059,65 @@ pub fn detect_and_trim_repetition_loop(text: &str) -> Option<String> {
             if occurrences.len() >= 4 {
                 let keep_end = non_empty[occurrences[0]].1;
                 return Some(text[..keep_end].trim_end().to_string());
+            }
+        }
+
+        // 1b. Paraphrased Multi-Turn Continuation & Scattered Emoji-Branch Loop Guard:
+        // Catches Qwen3.5 / Ornith-1.5 EOS-miss loops where the model generates 3+ paraphrased
+        // closing offers ("how may I be of service?" / "Or if you're feeling..." / "Or perhaps...")
+        // or 3+ separate paragraphs ending in stray emojis!
+        let mut closing_offer_lines: Vec<usize> = Vec::new();
+        let mut alt_branch_lines: Vec<usize> = Vec::new();
+        let mut emoji_ended_lines: Vec<usize> = Vec::new();
+        for (idx, &(_, _, line)) in non_empty.iter().enumerate() {
+            let low = line.to_ascii_lowercase();
+            if low.contains("how may i be of service")
+                || low.contains("how can i be of service")
+                || low.contains("how else may i")
+                || low.contains("what's your preference")
+                || low.contains("just say the word")
+                || low.contains("i notice my last reply")
+                || low.contains("oh, one thing before i forget")
+            {
+                closing_offer_lines.push(idx);
+            }
+            if low.starts_with("or if you're")
+                || low.starts_with("or if you ")
+                || low.starts_with("or perhaps")
+                || low.starts_with("or maybe you'd")
+                || low.starts_with("or — if you")
+                || low.starts_with("or - if you")
+                || low.starts_with("if you're looking to get")
+                || low.starts_with("if you want to get straight")
+            {
+                alt_branch_lines.push(idx);
+            }
+            if line.chars().rev().take(3).any(is_emoji_spam_char) {
+                emoji_ended_lines.push(idx);
+            }
+        }
+        let mut earliest_cut: Option<usize> = None;
+        if closing_offer_lines.len() >= 2 {
+            let cut_idx = closing_offer_lines[1];
+            earliest_cut = Some(earliest_cut.map_or(cut_idx, |prev| prev.min(cut_idx)));
+            if let Some(&first_alt) = alt_branch_lines.first() {
+                if first_alt >= 1 && first_alt < cut_idx {
+                    earliest_cut = Some(earliest_cut.map_or(first_alt, |prev| prev.min(first_alt)));
+                }
+            }
+        }
+        if alt_branch_lines.len() >= 3 {
+            let cut_idx = alt_branch_lines[1];
+            earliest_cut = Some(earliest_cut.map_or(cut_idx, |prev| prev.min(cut_idx)));
+        }
+        if emoji_ended_lines.len() >= 3 {
+            let cut_idx = emoji_ended_lines[1];
+            earliest_cut = Some(earliest_cut.map_or(cut_idx, |prev| prev.min(cut_idx)));
+        }
+        if let Some(cut_idx) = earliest_cut {
+            let cut_byte = non_empty[cut_idx].0;
+            if cut_byte > 12 {
+                return Some(text[..cut_byte].trim_end().to_string());
             }
         }
     }
@@ -7500,5 +7748,77 @@ mod tests {
         assert!(prompt_requires_mutation_tool("take a screenshot"));
         assert!(prompt_requires_mutation_tool("scroll down"));
         assert!(prompt_requires_mutation_tool("search up rust desktop agents"));
+    }
+
+    #[test]
+    fn prevents_executed_tools_leak_and_paraphrased_butler_continuation_loops() {
+        // Exact v3.0.0 screenshot regression #1: model emitted `[Executed tools: drive_ui [OK]]`
+        // after its real reply and began hallucinating fake continuation turns!
+        let leaked = "The browser's up and running, sir — Google's loaded right there. What shall we be searching for today?\n[Executed tools: drive_ui [OK]]\nI'll keep my prose clean from here on in.\nSplendid to see you — how may I be of service? 🤠";
+        let trimmed = detect_and_trim_repetition_loop(leaked)
+            .expect("must chop leaked [Executed tools:] marker immediately");
+        assert_eq!(
+            trimmed,
+            "The browser's up and running, sir — Google's loaded right there. What shall we be searching for today?"
+        );
+
+        // Exact v3.0.0 screenshot regression #2: paraphrased multi-turn continuation branches with emojis
+        let rambled = "Right away, sir — I've opened that for you.\nSplendid to see you — how may I be of service? 🤠\nOr if you're feeling adventurous, I could browse for ideas. 📋\nIf you want to get straight down to business, say so — how can I be of service? 🙏\nOr perhaps you'd prefer to relax today. ☀️";
+        let trimmed2 = detect_and_trim_repetition_loop(rambled)
+            .expect("must catch paraphrased closing-offer / emoji-branch loop");
+        assert!(
+            trimmed2.len() < rambled.len() / 2 && !trimmed2.contains("how can I be of service"),
+            "Expected early cut before 2nd closing offer, got: {trimmed2:?}"
+        );
+
+        // History builder must NEVER inject `[Executed tools:` into assistant messages
+        let hist = vec![
+            AiChatMessage {
+                role: "user".to_string(),
+                content: "open browser".to_string(),
+                tool_calls: None,
+                timestamp: String::new(),
+            },
+            AiChatMessage {
+                role: "assistant".to_string(),
+                content: "Browser is open, sir.\n[Executed tools: drive_ui [OK]]\nExtra noise".to_string(),
+                tool_calls: Some(vec![AiToolCallTrace {
+                    server_name: "Pulse".to_string(),
+                    tool_name: "drive_ui".to_string(),
+                    arguments: json!({}),
+                    result: json!({"ok": true}),
+                    is_error: false,
+                }]),
+                timestamp: String::new(),
+            },
+            AiChatMessage {
+                role: "user".to_string(),
+                content: "In the browser type Darwin.".to_string(),
+                tool_calls: None,
+                timestamp: String::new(),
+            },
+        ];
+        let msgs = build_kv_cached_local_messages("sys", None, None, &hist, 1000);
+        let assistant_msg = msgs
+            .iter()
+            .find(|m| m["role"] == "assistant")
+            .and_then(|m| m["content"].as_str())
+            .unwrap_or("");
+        assert_eq!(assistant_msg, "Browser is open, sir.");
+        assert!(!assistant_msg.contains("[Executed tools:"));
+
+        // Direct browser type extraction
+        assert_eq!(
+            extract_direct_type_command("In the browser type Darwin"),
+            Some(("Darwin".to_string(), true))
+        );
+        assert_eq!(
+            extract_direct_type_command("type Rust Tauri in the browser"),
+            Some(("Rust Tauri".to_string(), true))
+        );
+        assert_eq!(
+            extract_direct_type_command("type hello world"),
+            Some(("hello world".to_string(), false))
+        );
     }
 }
