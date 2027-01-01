@@ -25,7 +25,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tower_http::cors::CorsLayer;
 use uuid::Uuid;
 
-pub const BUILT_IN_TOOL_COUNT: usize = 72;
+pub const BUILT_IN_TOOL_COUNT: usize = 73;
 
 #[derive(Clone)]
 struct HttpServerState {
@@ -729,13 +729,17 @@ pub fn builtin_tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "pulse_darwin_discard",
-            "description": "Discard useless, outdated, or duplicate knowledge stars from DARWIN Brain (either by star IDs, fuzzy title/topic query, OR auto-cleaning duplicates/low-signal noise). Soft-discards into DARWIN Trash by default unless permanent=true.",
+            "description": "Discard useless, outdated, or duplicate knowledge stars from DARWIN Brain — by star IDs, fuzzy title/topic query, auto-cleaning duplicates/low-signal noise, clearing an entire section (domain/folder/tier), OR wiping the entire Knowledge Vault (`delete_all: true`). Soft-discards into DARWIN Trash by default unless `permanent: true`.",
             "annotations": { "readOnlyHint": false, "destructiveHint": true, "idempotentHint": false },
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "ids": { "type": "array", "items": { "type": "string" }, "description": "Exact DARWIN star IDs to discard" },
                     "query": { "type": "string", "description": "Fuzzy title/topic match to find & discard useless stars" },
+                    "domain": { "type": "string", "description": "Clear all stars in this Knowledge Vault Domain (e.g. 'Trends & Market')" },
+                    "folder": { "type": "string", "description": "Clear all stars in this Folder (optionally scoped by domain)" },
+                    "tier": { "type": "string", "description": "Clear all stars in this Tier (core | research | inbox | archived)" },
+                    "delete_all": { "type": "boolean", "description": "Clear EVERY active star in the DARWIN Knowledge Vault" },
                     "auto_clean_duplicates": { "type": "boolean", "description": "Automatically discard detected duplicate stars (e.g. repeated errands)" },
                     "auto_clean_noise": { "type": "boolean", "description": "Automatically discard detected low-signal clutter stars" },
                     "permanent": { "type": "boolean", "description": "Permanently delete instead of moving to DARWIN Trash (default false)" }
@@ -1038,6 +1042,20 @@ pub fn builtin_tool_definitions() -> Vec<Value> {
                     "submit": { "type": "boolean", "description": "Press Enter after typing" }
                 },
                 "required": ["action"]
+            }
+        }),
+        json!({
+            "name": "pulse_wake_or_open_tab",
+            "description": "Automatically wake a hibernated/sleeping Pulse Browser tab or Social Space WebView2, or open a new tab/URL when no matching tab is open, so AI can read, click, or type inside it immediately.",
+            "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true },
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "surface": { "type": "string", "enum": ["browser", "social"], "description": "Target WebView surface (default 'browser')" },
+                    "tab_query": { "type": "string", "description": "Optional URL, domain, or title substring to match an existing open or sleeping tab" },
+                    "url": { "type": "string", "description": "Optional fallback URL to open in a new tab if no matching tab exists" },
+                    "account": { "type": "string", "description": "Optional Social Space platform or account name (e.g. 'telegram', 'tiktok') when surface='social'" }
+                }
             }
         }),
         json!({
@@ -2947,14 +2965,23 @@ pub fn execute_builtin_tool(db: &Database, name: &str, args: &Value) -> Result<V
             "note": "Start the live Pulse desktop app HTTP MCP server to run full AI Evolution cycles."
         })),
         "pulse_darwin_discard" => {
-            let ids: Vec<String> = args
-                .get("ids")
-                .and_then(|v| v.as_array())
-                .map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())
-                .unwrap_or_default();
             let permanent = args.get("permanent").and_then(|v| v.as_bool()).unwrap_or(false);
-            let n = db.discard_darwin_nodes(&ids, permanent)?;
-            Ok(json!({ "ok": true, "discarded_count": n, "permanent": permanent }))
+            let delete_all = args.get("delete_all").and_then(|v| v.as_bool()).unwrap_or(false);
+            let domain = args.get("domain").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty());
+            let folder = args.get("folder").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty());
+            let tier = args.get("tier").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty());
+            if delete_all || domain.is_some() || folder.is_some() || tier.is_some() {
+                let n = db.clear_darwin_vault_scope(domain, folder, tier, permanent)?;
+                Ok(json!({ "ok": true, "discarded_count": n, "permanent": permanent, "scope": if delete_all { "all" } else { "section" } }))
+            } else {
+                let ids: Vec<String> = args
+                    .get("ids")
+                    .and_then(|v| v.as_array())
+                    .map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())
+                    .unwrap_or_default();
+                let n = db.discard_darwin_nodes(&ids, permanent)?;
+                Ok(json!({ "ok": true, "discarded_count": n, "permanent": permanent }))
+            }
         }
         "pulse_darwin_organize" => {
             if let Some(id) = args.get("node_id").and_then(|v| v.as_str()) {
@@ -3074,6 +3101,10 @@ pub fn execute_builtin_tool(db: &Database, name: &str, args: &Value) -> Result<V
                 crate::noca::uia::act_uia_element(act, lbl, rid, win, val, sub)
             }
         }
+        "pulse_wake_or_open_tab" => Ok(json!({
+            "ok": false,
+            "note": "Start the live Pulse desktop app to wake or open Browser/Social WebView2 tabs."
+        })),
         "inspect_pulse" => {
             let scope = args.get("scope").and_then(|v| v.as_str()).unwrap_or("tasks");
             let query = args.get("query").and_then(|v| v.as_str()).unwrap_or("");
@@ -4822,6 +4853,30 @@ pub async fn execute_live_cognitive_tool(
         "pulse_darwin_discard" => {
             let darwin = mcp.darwin_manager().await?;
             let permanent = args.get("permanent").and_then(|v| v.as_bool()).unwrap_or(false);
+            let delete_all = args.get("delete_all").and_then(|v| v.as_bool()).unwrap_or(false);
+            let domain = args.get("domain").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty());
+            let folder = args.get("folder").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty());
+            let tier = args.get("tier").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty());
+
+            if delete_all || domain.is_some() || folder.is_some() || tier.is_some() {
+                let res = darwin
+                    .clear_vault_scope(None, domain, folder, tier, permanent)
+                    .map(|r| json!({
+                        "ok": true,
+                        "discarded_count": r.discarded_count,
+                        "permanent": r.permanent,
+                        "scope": if delete_all { "all" } else { "section" },
+                        "domain": domain,
+                        "folder": folder,
+                        "tier": tier
+                    }));
+                if res.is_ok() {
+                    mcp.emit_event("pulse://darwin-updated", Value::Null).await;
+                    mcp.emit_event("pulse://external-data-mutated", Value::Null).await;
+                }
+                return Some(res);
+            }
+
             let auto_dups = args
                 .get("auto_clean_duplicates")
                 .and_then(|v| v.as_bool())
@@ -4915,8 +4970,18 @@ pub async fn execute_live_cognitive_tool(
         "pulse_deep_research" => {
             let research = mcp.research_engine().await?;
             let query = args.get("query").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let app_opt = mcp.app_handle().await;
+            // Visibly open DARWIN -> Deep Research so the user sees live progress streaming!
+            mcp.emit_event(
+                "pulse:copilot_ui",
+                json!({
+                    "command": "open_darwin_research",
+                    "payload": { "query": query, "running": true }
+                }),
+            )
+            .await;
             let req = crate::models::DeepResearchRequest {
-                query,
+                query: query.clone(),
                 depth: args.get("depth").and_then(|v| v.as_str()).map(str::to_string),
                 ai_engine: args.get("ai_engine").and_then(|v| v.as_str()).map(str::to_string),
                 research_mode: args.get("research_mode").and_then(|v| v.as_str()).map(str::to_string),
@@ -4925,11 +4990,21 @@ pub async fn execute_live_cognitive_tool(
                 domain: args.get("domain").and_then(|v| v.as_str()).map(str::to_string),
                 folder: args.get("folder").and_then(|v| v.as_str()).map(str::to_string),
             };
-            let res = research
-                .run_deep_research(None, req)
-                .await
-                .map(|run| {
-                    json!({
+            let run_res = research.run_deep_research(app_opt.as_ref(), req).await;
+            let res = match run_res {
+                Ok(run) => {
+                    mcp.emit_event("pulse://research-updated", Value::Null).await;
+                    mcp.emit_event("pulse://darwin-updated", Value::Null).await;
+                    mcp.emit_event("pulse://external-data-mutated", Value::Null).await;
+                    mcp.emit_event(
+                        "pulse:copilot_ui",
+                        json!({
+                            "command": "open_darwin_research",
+                            "payload": { "query": run.query, "run_id": run.id, "running": false }
+                        }),
+                    )
+                    .await;
+                    Ok(json!({
                         "ok": true,
                         "id": run.id,
                         "query": run.query,
@@ -4942,13 +5017,20 @@ pub async fn execute_live_cognitive_tool(
                         "executive_summary": run.executive_summary,
                         "key_findings": run.key_findings,
                         "report_preview": run.report_md.chars().take(1800).collect::<String>()
-                    })
-                });
-            if res.is_ok() {
-                mcp.emit_event("pulse://research-updated", Value::Null).await;
-                mcp.emit_event("pulse://darwin-updated", Value::Null).await;
-                mcp.emit_event("pulse://external-data-mutated", Value::Null).await;
-            }
+                    }))
+                }
+                Err(e) => {
+                    mcp.emit_event(
+                        "pulse:copilot_ui",
+                        json!({
+                            "command": "open_darwin_research",
+                            "payload": { "query": query, "running": false }
+                        }),
+                    )
+                    .await;
+                    Err(e)
+                }
+            };
             Some(res)
         }
         "pulse_noca_browse_and_gather" => {
@@ -5144,6 +5226,32 @@ pub async fn execute_live_cognitive_tool(
             let res = tokio::task::spawn_blocking(move || execute_builtin_tool(&db_c, &tool_c, &args_c))
                 .await
                 .unwrap_or_else(|e| Err(format!("OS agent worker failed: {e}")));
+            Some(res)
+        }
+        "pulse_wake_or_open_tab" => {
+            let noca = mcp.noca_manager().await?;
+            let Some(app) = mcp.app_handle().await else {
+                return Some(Err("Pulse UI window is not attached (headless mode).".to_string()));
+            };
+            let surface = args.get("surface").and_then(|v| v.as_str()).unwrap_or("browser");
+            let tab_query = args.get("tab_query").and_then(|v| v.as_str());
+            let url = args.get("url").and_then(|v| v.as_str());
+            let account = args
+                .get("account")
+                .or_else(|| args.get("social_account"))
+                .and_then(|v| v.as_str());
+            let res = noca
+                .ensure_webview_awake_and_ready(&app, surface, tab_query, url, account)
+                .await
+                .map(|(wv_label, active_url, woke)| {
+                    json!({
+                        "ok": true,
+                        "surface": surface,
+                        "webview_label": wv_label,
+                        "url": active_url,
+                        "woke_or_opened": woke
+                    })
+                });
             Some(res)
         }
         "inspect_pulse" => {
@@ -5715,6 +5823,7 @@ fn map_gateway_tool(domain: &str, action: &str) -> String {
         ("browser" | "web" | "scrape" | "scraper", "scrape" | "extract" | "analyze" | "fetch") => "pulse_scrape_url",
         ("browser" | "web" | "scrape" | "scraper", "list" | "snapshots" | "history") => "pulse_list_scrapes",
         ("browser" | "web" | "bookmarks", "bookmark" | "bookmarks" | "save_bookmark" | "delete_bookmark") => "pulse_manage_bookmarks",
+        ("browser" | "web" | "tab" | "tabs" | "social", "wake" | "wake_tab" | "open_tab" | "unhibernate" | "resume_tab") => "pulse_wake_or_open_tab",
         ("browser" | "web", "browse_and_gather" | "gather" | "research") => "pulse_noca_browse_and_gather",
         ("browser" | "web", _) => "pulse_browser_open",
         ("trend" | "trends" | "radar", "sweep" | "run" | "refresh" | "collect" | "scrape") => "pulse_run_trend_sweep",
@@ -5722,7 +5831,7 @@ fn map_gateway_tool(domain: &str, action: &str) -> String {
         ("trend" | "trends" | "radar", _) => "pulse_list_trends",
         ("darwin" | "brain" | "constellation" | "knowledge", "absorb" | "add" | "remember" | "save") => "pulse_darwin_absorb",
         ("darwin" | "brain" | "constellation" | "knowledge", "evolve" | "dream" | "synthesize") => "pulse_darwin_evolve",
-        ("darwin" | "brain" | "constellation" | "knowledge", "discard" | "delete" | "prune" | "clean" | "cleanup" | "deduplicate") => "pulse_darwin_discard",
+        ("darwin" | "brain" | "constellation" | "knowledge", "discard" | "delete" | "prune" | "clean" | "cleanup" | "deduplicate" | "clear" | "clear_all" | "delete_all" | "wipe") => "pulse_darwin_discard",
         ("darwin" | "brain" | "constellation" | "knowledge", "organize" | "classify" | "sort" | "folder" | "move") => "pulse_darwin_organize",
         ("darwin" | "brain" | "constellation" | "knowledge", "briefing" | "summary" | "status" | "catch_up") => "pulse_darwin_briefing",
         ("darwin" | "brain" | "constellation" | "knowledge", _) => "pulse_darwin_query",
@@ -7028,11 +7137,11 @@ pub fn resolve_navigation_target(
                 display_name: "Settings (Vault & Backups)".to_string(),
             });
         }
-        "manual" | "app manual" | "user manual" | "pulse manual" | "guide" => {
-            return Ok(ResolvedNavTarget::Modal {
-                modal: "settings".to_string(),
-                tab: Some("manual".to_string()),
-                display_name: "App Manual".to_string(),
+        "manual" | "app manual" | "user manual" | "pulse manual" | "guide" | "pulse guide"
+        | "playbook" | "prompt playbook" | "how to use" | "capabilities" | "prompts" | "help" => {
+            return Ok(ResolvedNavTarget::Section {
+                section: "guide".to_string(),
+                display_name: "Pulse Guide & Playbook".to_string(),
             });
         }
         "shortcuts" | "shortcut" | "keyboard shortcuts" | "hotkeys" | "keybinds" => {
@@ -7133,6 +7242,13 @@ pub fn resolve_navigation_target(
         | "constellation" | "constellations" | "second brain" | "home" => {
             Some(("darwin", "DARWIN"))
         }
+        "deep research" | "deep_research" | "openclaw" | "research" | "research lab"
+        | "darwin research" | "darwin deep research" => {
+            Some(("darwin_research", "DARWIN Deep Research"))
+        }
+        "darwin vault" | "knowledge vault" | "vault" | "brain vault" => {
+            Some(("darwin_vault", "DARWIN Knowledge Vault"))
+        }
         "automations" | "automation" | "workflows" | "workflow" | "flows" => {
             Some(("automations", "Automations"))
         }
@@ -7185,7 +7301,7 @@ pub fn resolve_navigation_target(
         .map(|a| a.name)
         .collect();
     Err(format!(
-        "Unknown Pulse navigation target '{}'. Valid sections: inbox, today, week, month, goals, filters, notes, analytics, storyboard, drafts, clipboard, social, browser, trends, darwin, automations, mcp. Valid modals: settings, shortcuts, command_palette, triage, copilot_drawer. Configured Social Spaces: [{}].",
+        "Unknown Pulse navigation target '{}'. Valid sections: inbox, today, week, month, goals, filters, notes, analytics, storyboard, drafts, clipboard, social, browser, trends, darwin, darwin_research, darwin_vault, guide, automations, mcp. Valid modals: settings, shortcuts, command_palette, triage, copilot_drawer. Configured Social Spaces: [{}].",
         raw,
         configured_social.join(", ")
     ))
@@ -7366,7 +7482,35 @@ mod bulk_task_tests {
             }
         );
 
-        // 5. Unknown destination returns clean error instead of jumping to a random tab!
+        // 5. Guide, Deep Research, and Vault resolve directly to dedicated sections
+        assert_eq!(
+            resolve_navigation_target(&db, Some("Pulse Guide"), None, None).unwrap(),
+            ResolvedNavTarget::Section {
+                section: "guide".into(),
+                display_name: "Pulse Guide & Playbook".into()
+            }
+        );
+        assert_eq!(
+            resolve_navigation_target(&db, Some("deep research"), None, None).unwrap(),
+            ResolvedNavTarget::Section {
+                section: "darwin_research".into(),
+                display_name: "DARWIN Deep Research".into()
+            }
+        );
+        assert_eq!(
+            resolve_navigation_target(&db, Some("knowledge vault"), None, None).unwrap(),
+            ResolvedNavTarget::Section {
+                section: "darwin_vault".into(),
+                display_name: "DARWIN Knowledge Vault".into()
+            }
+        );
+
+        // Verify 73rd tool (`pulse_wake_or_open_tab`) is registered in builtin definitions
+        let defs = builtin_tool_definitions();
+        assert_eq!(defs.len(), BUILT_IN_TOOL_COUNT);
+        assert!(defs.iter().any(|d| d["name"] == "pulse_wake_or_open_tab"));
+
+        // 6. Unknown destination returns clean error instead of jumping to a random tab!
         let bad = execute_builtin_tool(
             &db,
             "drive_ui",

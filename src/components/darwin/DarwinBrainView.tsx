@@ -239,22 +239,84 @@ export const DarwinBrainView: React.FC = () => {
   // 3D Constellation Local View State
   const [stageMode, setStageMode] = useState<"galaxy" | "vault" | "research">("galaxy");
   const [researchSeedQuery, setResearchSeedQuery] = useState("");
+  const [researchTrigger, setResearchTrigger] = useState<{
+    query?: string;
+    runId?: string;
+    running?: boolean;
+    autoRun?: boolean;
+    nonce: number;
+  } | null>(null);
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [constellationFilter, setConstellationFilter] = useState<string>("all");
   const [searchTerm, setSearchTerm] = useState("");
   const [showAbsorbBar, setShowAbsorbBar] = useState(false);
 
-  // Listen for cross-app Deep Research triggers (e.g. from Trends Radar!)
+  // Listen for cross-app Deep Research & Vault triggers (from Trends Radar, Voice, DARWIN Chat, MCP!)
   useEffect(() => {
+    const consumePending = () => {
+      try {
+        const raw = sessionStorage.getItem("pulse:pending_darwin_stage");
+        if (!raw) return;
+        sessionStorage.removeItem("pulse:pending_darwin_stage");
+        const parsed = JSON.parse(raw) as {
+          mode?: "galaxy" | "vault" | "research";
+          query?: string;
+          runId?: string;
+          running?: boolean;
+          autoRun?: boolean;
+        };
+        if (parsed.query) setResearchSeedQuery(parsed.query);
+        if (parsed.mode === "research") {
+          setStageMode("research");
+          setResearchTrigger({
+            query: parsed.query,
+            runId: parsed.runId,
+            running: parsed.running,
+            autoRun: parsed.autoRun,
+            nonce: Date.now(),
+          });
+        } else if (parsed.mode === "vault" || parsed.mode === "galaxy") {
+          setStageMode(parsed.mode);
+        }
+      } catch {
+        // ignore malformed storage
+      }
+    };
+    consumePending();
+
     const onDeepResearch = (ev: Event) => {
-      const detail = (ev as CustomEvent<{ query?: string }>).detail;
+      const detail = (
+        ev as CustomEvent<{
+          query?: string;
+          runId?: string;
+          running?: boolean;
+          autoRun?: boolean;
+        }>
+      ).detail;
+      sessionStorage.removeItem("pulse:pending_darwin_stage");
       if (detail?.query) {
         setResearchSeedQuery(detail.query);
       }
       setStageMode("research");
+      setResearchTrigger({
+        query: detail?.query,
+        runId: detail?.runId,
+        running: detail?.running,
+        autoRun: detail?.autoRun,
+        nonce: Date.now(),
+      });
+    };
+    const onStageMode = (ev: Event) => {
+      const mode = (ev as CustomEvent<{ mode?: "galaxy" | "vault" | "research" }>).detail?.mode;
+      sessionStorage.removeItem("pulse:pending_darwin_stage");
+      if (mode) setStageMode(mode);
     };
     window.addEventListener("pulse:darwin-deep-research", onDeepResearch);
-    return () => window.removeEventListener("pulse:darwin-deep-research", onDeepResearch);
+    window.addEventListener("pulse:darwin-stage-mode", onStageMode);
+    return () => {
+      window.removeEventListener("pulse:darwin-deep-research", onDeepResearch);
+      window.removeEventListener("pulse:darwin-stage-mode", onStageMode);
+    };
   }, []);
 
   // Instant Cosmic Absorb form
@@ -1403,6 +1465,7 @@ export const DarwinBrainView: React.FC = () => {
             ) : (
               <DarwinDeepResearchPanel
                 initialQuery={researchSeedQuery}
+                externalTrigger={researchTrigger}
                 defaultAiEngine={settings.ai_provider === "local" ? "auto" : settings.ai_provider}
                 onIsolateStar={(nid) => {
                   setStageMode("galaxy");

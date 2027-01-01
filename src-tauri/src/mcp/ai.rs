@@ -84,6 +84,11 @@ pub async fn run_ai_command(
     {
         return Ok(nav_reply);
     }
+    if let Some(research_reply) =
+        try_direct_deep_research_command(db, mcp, &last_user_text, false, None).await
+    {
+        return Ok(research_reply);
+    }
     if let Some(search_reply) =
         try_direct_browser_search_command(db, mcp, &last_user_text, false, None).await
     {
@@ -203,13 +208,13 @@ pub fn darwin_static_local_system_prompt() -> String {
     format!(
         "You are DARWIN, Pulse's omniscient J.A.R.V.I.S.-class AI operating intelligence inside Pulse Command OS (today: {}). \
          Live workspace snapshots (exact IDs, `[CURRENT/ACTIVE]` markers, Calendar Reference & semantic memories) attach cleanly to the active user turn.\n\
-         TOOLS: `inspect_pulse(scope,query)`, `execute_pulse_tool(domain,action,args_json)`, `drive_ui(command,payload)`, plus matched typed tools across all 72 native Pulse & Windows OS capabilities.\n\
+         TOOLS: `inspect_pulse(scope,query)`, `execute_pulse_tool(domain,action,args_json)`, `drive_ui(command,payload)`, plus matched typed tools across all 73 native Pulse & Windows OS capabilities.\n\
          RULES:\n\
          - Talk naturally like a sharp, warm human collaborator. NEVER output emojis or emoji bursts — reply cleanly in plain prose.\n\
          - ACT IMMEDIATELY with tool calls — NEVER narrate intentions without calling a tool, and NEVER claim you clicked/opened/completed an action if the tool returned `ok: false` or was not called! If a click fails, retry with an exact visible label from `visible_candidates` or tell the user honestly what IS visible.\n\
-         - Full-PC J.A.R.V.I.S. OS Mastery (0 MB VRAM): click/type/scroll ANYWHERE via `noca_act(action='click', label='...')` (auto-cascades active Pulse Browser WebView -> Social WebView -> Pulse App UI -> native Windows UI Automation across ALL desktop apps!), inspect any Windows app via `pulse_os_uia_control`, launch apps & snap/focus/close windows via `pulse_os_launch_app`, control volume/media/lock/screenshot/vitals via `pulse_os_system_control`, search/read/write/recycle files via `pulse_os_files`, run PowerShell/CLI scripts via `pulse_os_shell`, or glide physical mouse/keyboard via `noca_act(surface='screen', ...)`.\n\
-         - Live Web Browsing, News & Content Intelligence: call `pulse_browser_open` to open/search any site visibly, `pulse_noca_browse_and_gather` to visibly browse & gather breaking news/content hooks into DARWIN Brain, `pulse_darwin_content_studio` to build a connected Storyboard + Caption Drafts, `pulse_darwin_briefing` for an executive catch-up, and `pulse_deep_research` for technical dossiers.\n\
-         - Bulk task edits: `pulse_bulk_tasks` in ONE call. Navigation & Social Spaces: `pulse_switch_workspace` or `drive_ui('navigate', {{section}})`.\n\
+         - Full-PC J.A.R.V.I.S. OS Mastery (0 MB VRAM): click/type/scroll ANYWHERE via `noca_act(action='click', label='...')` (auto-cascades active Pulse Browser WebView -> Social WebView -> Pulse App UI -> native Windows UI Automation across ALL desktop apps AND automatically wakes hibernated tabs!), wake/open any Browser or Social tab on demand via `pulse_wake_or_open_tab`, inspect any Windows app via `pulse_os_uia_control`, launch apps & snap/focus/close windows via `pulse_os_launch_app`, control volume/media/lock/screenshot/vitals via `pulse_os_system_control`, search/read/write/recycle files via `pulse_os_files`, run PowerShell/CLI scripts via `pulse_os_shell`, or glide physical mouse/keyboard via `noca_act(surface='screen', ...)`.\n\
+         - Live Web Browsing, Deep Research, News & Content Intelligence: call `pulse_deep_research` to visibly open DARWIN Deep Research & run a full cited dossier into DARWIN Brain, `pulse_browser_open` to open/search any site visibly, `pulse_noca_browse_and_gather` to visibly browse & gather breaking news/content hooks, `pulse_darwin_content_studio` to build a connected Storyboard + Caption Drafts, `pulse_darwin_discard` (supports `ids`, `domain`, `folder`, `tier`, or `delete_all`) to clean the Knowledge Vault, and `pulse_darwin_briefing` for an executive catch-up.\n\
+         - Bulk task edits: `pulse_bulk_tasks` in ONE call. Navigation & Social Spaces (including `darwin_research`, `darwin_vault`, `guide`): `pulse_switch_workspace` or `drive_ui('navigate', {{section}})`.\n\
          - Dates/Times: copy exact `YYYY-MM-DD` from Calendar Reference; format times as 24h `HH:MM`. Keep JSON crisp (<140 chars).",
         chrono::Local::now().format("%Y-%m-%d (%A)")
     )
@@ -350,6 +355,41 @@ pub async fn run_ai_command_streaming(
             }),
         );
         return Ok(nav_reply);
+    }
+
+    if let Some(research_reply) = try_direct_deep_research_command(
+        db,
+        mcp,
+        &last_user_text,
+        voice_active,
+        voice_persona.as_deref(),
+    )
+    .await
+    {
+        if let Some(ref traces) = research_reply.tool_calls {
+            for trace in traces {
+                let _ = app.emit(
+                    "pulse://llm-stream-tool",
+                    json!({ "request_id": request_id, "trace": trace }),
+                );
+            }
+        }
+        if voice_active {
+            if let Some(v) = voice {
+                if let Some(gid) = v.begin_reply_stream(&app, db) {
+                    v.finish_reply_stream(db, gid, Some(&research_reply.content));
+                }
+            }
+        }
+        let _ = app.emit(
+            "pulse://llm-stream-done",
+            json!({
+                "request_id": request_id,
+                "message": research_reply,
+                "stats": { "ttft_ms": 5, "tok_per_sec": 0.0, "tokens": 0 }
+            }),
+        );
+        return Ok(research_reply);
     }
 
     if let Some(search_reply) = try_direct_browser_search_command(
@@ -513,7 +553,7 @@ pub async fn run_ai_command_streaming(
         let system_prompt = format!(
             "You are DARWIN, Pulse's omniscient AI co-pilot and creative powerhouse inside Pulse Command OS (today: {}). \
              Speak naturally like a sharp, warm human collaborator — never stiff or robotic, and NEVER output emojis or emoji bursts.\n\
-             You have FULL UNRESTRICTED AUTHORITY across ALL 72 native Pulse & Windows J.A.R.V.I.S. OS tools, NVIDIA-NOCA desktop mouse/keyboard/browser/UI-Automation control, AND all connected MCP servers. \
+             You have FULL UNRESTRICTED AUTHORITY across ALL 73 native Pulse & Windows J.A.R.V.I.S. OS tools, NVIDIA-NOCA desktop mouse/keyboard/browser/UI-Automation control (with automatic hibernated-tab waking via `pulse_wake_or_open_tab`), AND all connected MCP servers. \
              Below you have the live **Spatial World Map** (exact live IDs, `[CURRENT/ACTIVE]` markers, Tasks, Storyboards + Cards, Caption Drafts, Goals, Notes, Automations, Multi-Account Social Spaces, and Presets) plus the **Shared Workflow Action Ledger**.\n\
              CAPABILITIES & EXECUTION RULES:\n\
              - **Full-PC J.A.R.V.I.S. OS Control (0 MB VRAM):** Launch any Windows app or snap/focus/close windows (`pulse_os_launch_app`), control system volume/media/lock/screenshot/Windows Settings/PC vitals (`pulse_os_system_control`), search/list/read/write/recycle local files (`pulse_os_files`), execute controlled PowerShell/CLI commands (`pulse_os_shell`), and inspect/click/type inside ANY Windows desktop application via Windows UI Automation (`pulse_os_uia_control`).\n\
@@ -540,7 +580,7 @@ pub async fn run_ai_command_streaming(
             json!({
                 "request_id": request_id,
                 "phase": "prefilling_kv",
-                "detail": format!("Running {} ({}) with full 67-tool Pulse + NOCA authority...", effective_provider.to_uppercase(), model),
+                "detail": format!("Running {} ({}) with full 73-tool Pulse + NOCA authority...", effective_provider.to_uppercase(), model),
                 "round": 1,
                 "max_rounds": 10
             }),
@@ -1387,7 +1427,9 @@ async fn run_local_compat_loop(
                 "pulse_update_note" | "pulse_delete_note" if want_notes && want_task_edit => {
                     domain_tools.push(compress_tool_for_local_9b(t));
                 }
-                "pulse_browser_open" if want_browser || want_research => {
+                "pulse_browser_open" | "pulse_wake_or_open_tab"
+                    if want_browser || want_research || want_noca_gui || want_social =>
+                {
                     priority_domain_tools.push(compress_tool_for_local_9b(t));
                 }
                 "pulse_scrape_url"
@@ -4878,6 +4920,295 @@ pub fn extract_direct_browser_search_request(prompt: &str) -> Option<(String, St
     Some((query, site_override.unwrap_or("").to_string(), None))
 }
 
+/// Extract an explicit DARWIN Deep Research topic + depth from natural voice/chat commands such as:
+/// "do a deep research about NVFP4 quantization", "make a deep research on AI agents",
+/// "run deep research on Rust async runtimes", "deep research OpenClaw".
+/// Pure navigation ("open deep research") is already handled by `try_direct_navigation_command` before this runs.
+pub fn extract_direct_deep_research_request(prompt: &str) -> Option<(String, String)> {
+    let trimmed = prompt.trim();
+    if trimmed.is_empty() || trimmed.len() > 220 {
+        return None;
+    }
+    let mut s = trimmed.trim_end_matches(['.', '!', '?']).trim().to_string();
+    loop {
+        let low = s.to_ascii_lowercase();
+        let mut cut = 0usize;
+        for filler in [
+            "hey darwin, ",
+            "hey darwin ",
+            "darwin, ",
+            "darwin ",
+            "please ",
+            "can you please ",
+            "could you please ",
+            "can you ",
+            "could you ",
+            "would you ",
+            "i want you to ",
+            "go ahead and ",
+            "just ",
+        ] {
+            if low.starts_with(filler) {
+                cut = filler.len();
+                break;
+            }
+        }
+        if cut > 0 {
+            s = s[cut..].trim().to_string();
+        } else {
+            break;
+        }
+    }
+
+    let low = s.to_ascii_lowercase();
+    let depth = if low.contains("quick ") || low.contains("brief ") {
+        "quick"
+    } else if low.contains("thorough")
+        || low.contains("comprehensive")
+        || low.contains("exhaustive")
+        || low.contains("in-depth")
+        || low.contains("in depth")
+    {
+        "deep"
+    } else {
+        "standard"
+    };
+
+    // Normalize optional depth modifiers placed right before "deep research" (e.g. "make a thorough deep research on X")
+    let mut normalized = s.clone();
+    for adj in [
+        "thorough ",
+        "comprehensive ",
+        "exhaustive ",
+        "in-depth ",
+        "in depth ",
+        "quick ",
+        "brief ",
+    ] {
+        let low_n = normalized.to_ascii_lowercase();
+        let needle = format!("{adj}deep research");
+        if let Some(pos) = low_n.find(&needle) {
+            normalized = format!("{}{}", &normalized[..pos], &normalized[pos + adj.len()..]);
+        }
+    }
+    let low_norm = normalized.to_ascii_lowercase();
+
+    let prefixes = [
+        "open deep research and research ",
+        "open deep research on ",
+        "open deep research about ",
+        "open deep research for ",
+        "use deep research to research ",
+        "use deep research on ",
+        "use deep research about ",
+        "use deep research for ",
+        "make a deep research about ",
+        "make a deep research on ",
+        "make a deep research for ",
+        "make a deep research ",
+        "make deep research about ",
+        "make deep research on ",
+        "make deep research for ",
+        "make deep research ",
+        "do a deep research about ",
+        "do a deep research on ",
+        "do a deep research for ",
+        "do a deep research ",
+        "do deep research about ",
+        "do deep research on ",
+        "do deep research for ",
+        "do deep research ",
+        "run a deep research about ",
+        "run a deep research on ",
+        "run a deep research for ",
+        "run deep research about ",
+        "run deep research on ",
+        "run deep research for ",
+        "run deep research ",
+        "start a deep research about ",
+        "start a deep research on ",
+        "start deep research about ",
+        "start deep research on ",
+        "start deep research ",
+        "perform a deep research on ",
+        "perform deep research on ",
+        "perform deep research about ",
+        "deep research about ",
+        "deep research on ",
+        "deep research for ",
+        "deep research ",
+        "research deeply about ",
+        "research deeply on ",
+    ];
+
+    for pfx in prefixes {
+        if low_norm.starts_with(pfx) {
+            let topic = normalized[pfx.len()..]
+                .trim()
+                .trim_matches('"')
+                .trim_matches('\'')
+                .trim();
+            let topic_low = topic.to_ascii_lowercase();
+            if topic.len() >= 2
+                && !matches!(
+                    topic_low.as_str(),
+                    "tab" | "panel" | "view" | "page" | "function" | "feature" | "tool" | "lab"
+                )
+            {
+                return Some((topic.to_string(), depth.to_string()));
+            }
+        }
+    }
+    None
+}
+
+async fn try_direct_deep_research_command(
+    db: &Database,
+    mcp: &McpManager,
+    prompt: &str,
+    voice_active: bool,
+    voice_persona: Option<&str>,
+) -> Option<AiChatMessage> {
+    let (topic, depth) = extract_direct_deep_research_request(prompt)?;
+    let research = mcp.research_engine().await?;
+    let app_opt = mcp.app_handle().await;
+
+    // Open DARWIN -> Deep Research immediately so the user sees live streaming progress!
+    mcp.emit_event(
+        "pulse:copilot_ui",
+        json!({
+            "command": "open_darwin_research",
+            "payload": { "query": topic, "running": true }
+        }),
+    )
+    .await;
+
+    let args = json!({
+        "query": topic,
+        "depth": depth,
+        "absorb_darwin": true
+    });
+    let req = crate::models::DeepResearchRequest {
+        query: topic.clone(),
+        depth: Some(depth.clone()),
+        ai_engine: Some("auto".to_string()),
+        research_mode: Some("auto".to_string()),
+        openclaw_gateway_url: None,
+        absorb_darwin: Some(true),
+        domain: None,
+        folder: None,
+    };
+
+    let butler = voice_persona.unwrap_or("butler").eq_ignore_ascii_case("butler");
+    match research.run_deep_research(app_opt.as_ref(), req).await {
+        Ok(run) => {
+            mcp.emit_event("pulse://research-updated", Value::Null).await;
+            mcp.emit_event("pulse://darwin-updated", Value::Null).await;
+            mcp.emit_event("pulse://external-data-mutated", Value::Null).await;
+            mcp.emit_event(
+                "pulse:copilot_ui",
+                json!({
+                    "command": "open_darwin_research",
+                    "payload": { "query": run.query, "run_id": run.id, "running": false }
+                }),
+            )
+            .await;
+
+            let result = json!({
+                "ok": true,
+                "id": run.id,
+                "query": run.query,
+                "depth": run.depth,
+                "engine_used": run.engine_used,
+                "sources_count": run.sources.len(),
+                "absorbed_stars": run.absorbed_node_ids.len(),
+                "executive_summary": run.executive_summary,
+                "key_findings": run.key_findings,
+            });
+            let _ = record_tool_mutation_to_ledger(db, "local_ai", "pulse_deep_research", &args, &result);
+
+            let content = if voice_active {
+                let lead = if butler {
+                    format!(
+                        "Deep research on {} is complete, sir. I verified {} sources and absorbed {} stars into your Constellation.",
+                        run.query,
+                        run.sources.len(),
+                        run.absorbed_node_ids.len()
+                    )
+                } else {
+                    format!(
+                        "Deep research on {} is finished. I verified {} sources and saved {} stars to DARWIN.",
+                        run.query,
+                        run.sources.len(),
+                        run.absorbed_node_ids.len()
+                    )
+                };
+                if run.executive_summary.trim().is_empty() {
+                    lead
+                } else {
+                    format!("{lead} {}", run.executive_summary.chars().take(280).collect::<String>())
+                }
+            } else {
+                let findings_md = if run.key_findings.is_empty() {
+                    String::new()
+                } else {
+                    let items: Vec<String> = run
+                        .key_findings
+                        .iter()
+                        .take(5)
+                        .map(|f| format!("- {f}"))
+                        .collect();
+                    format!("\n\n**Key Findings:**\n{}", items.join("\n"))
+                };
+                format!(
+                    "Completed **DARWIN Deep Research** on **{}** (`{}` sources verified, `{}` stars absorbed into DARWIN Brain, engine: `{}`).\n\n{}{}",
+                    run.query,
+                    run.sources.len(),
+                    run.absorbed_node_ids.len(),
+                    run.engine_used,
+                    run.executive_summary,
+                    findings_md
+                )
+            };
+
+            Some(AiChatMessage {
+                role: "assistant".to_string(),
+                content,
+                tool_calls: Some(vec![AiToolCallTrace {
+                    server_name: "Pulse Engine".to_string(),
+                    tool_name: "pulse_deep_research".to_string(),
+                    arguments: args,
+                    result,
+                    is_error: false,
+                }]),
+                timestamp: Utc::now().to_rfc3339(),
+            })
+        }
+        Err(err) => {
+            mcp.emit_event(
+                "pulse:copilot_ui",
+                json!({
+                    "command": "open_darwin_research",
+                    "payload": { "query": topic, "running": false }
+                }),
+            )
+            .await;
+            Some(AiChatMessage {
+                role: "assistant".to_string(),
+                content: format!("Deep Research on **{topic}** ran into an error: {err}"),
+                tool_calls: Some(vec![AiToolCallTrace {
+                    server_name: "Pulse Engine".to_string(),
+                    tool_name: "pulse_deep_research".to_string(),
+                    arguments: args,
+                    result: json!({ "ok": false, "error": err }),
+                    is_error: true,
+                }]),
+                timestamp: Utc::now().to_rfc3339(),
+            })
+        }
+    }
+}
+
 async fn try_direct_browser_search_command(
     db: &Database,
     mcp: &McpManager,
@@ -5173,6 +5504,64 @@ pub async fn try_direct_os_or_click_command(
                 }]),
                 timestamp: Utc::now().to_rfc3339(),
             });
+        }
+    }
+
+    // 1.5 Direct Tab Wake / New Browser Tab shortcut ("wake browser tab", "wake github tab", "open a new tab")
+    if low.starts_with("wake ") || matches!(low.as_str(), "open a new tab" | "open new tab" | "new browser tab" | "open new browser tab") {
+        if let (Some(noca), Some(app)) = (mcp.noca_manager().await, mcp.app_handle().await) {
+            let (surface, tab_q, url_opt, account_opt) = if matches!(
+                low.as_str(),
+                "open a new tab" | "open new tab" | "new browser tab" | "open new browser tab"
+            ) {
+                ("browser", None, Some("https://www.google.com"), None)
+            } else {
+                let target_raw = s[5..].trim();
+                let tl = target_raw.to_ascii_lowercase();
+                let is_social = ["telegram", "tiktok", "instagram", "twitter", "youtube", "discord", "facebook", "linkedin", "reddit", "social"]
+                    .iter()
+                    .any(|k| tl.contains(k));
+                let cleaned = target_raw
+                    .trim_end_matches(" tab")
+                    .trim_end_matches(" browser")
+                    .trim();
+                if is_social {
+                    ("social", None, None, if cleaned.is_empty() || cleaned.eq_ignore_ascii_case("social") { None } else { Some(cleaned) })
+                } else {
+                    let q = if cleaned.is_empty() || cleaned.eq_ignore_ascii_case("browser") || cleaned.eq_ignore_ascii_case("the") {
+                        None
+                    } else {
+                        Some(cleaned)
+                    };
+                    ("browser", q, None, None)
+                }
+            };
+            let args = json!({ "surface": surface, "tab_query": tab_q, "url": url_opt, "account": account_opt });
+            if let Ok((lbl, url, woke)) = noca
+                .ensure_webview_awake_and_ready(&app, surface, tab_q, url_opt, account_opt)
+                .await
+            {
+                let res = json!({ "ok": true, "surface": surface, "webview_label": lbl, "url": url, "woke_or_opened": woke });
+                let msg = if voice_active && butler {
+                    format!("Right away, sir. The {surface} tab is awake and ready.")
+                } else if voice_active {
+                    format!("Your {surface} tab is awake and ready.")
+                } else {
+                    format!("Awoke **{surface}** tab (`{url}`).")
+                };
+                return Some(AiChatMessage {
+                    role: "assistant".to_string(),
+                    content: msg,
+                    tool_calls: Some(vec![AiToolCallTrace {
+                        server_name: "Pulse Engine".to_string(),
+                        tool_name: "pulse_wake_or_open_tab".to_string(),
+                        arguments: args,
+                        result: res,
+                        is_error: false,
+                    }]),
+                    timestamp: Utc::now().to_rfc3339(),
+                });
+            }
         }
     }
 
@@ -7820,5 +8209,23 @@ mod tests {
             extract_direct_type_command("type hello world"),
             Some(("hello world".to_string(), false))
         );
+    }
+
+    #[test]
+    fn extracts_direct_deep_research_requests_cleanly() {
+        assert_eq!(
+            extract_direct_deep_research_request("do a deep research about Rust Tauri v2"),
+            Some(("Rust Tauri v2".to_string(), "standard".to_string()))
+        );
+        assert_eq!(
+            extract_direct_deep_research_request("Hey DARWIN, please make a thorough deep research on NVFP4 kernels!"),
+            Some(("NVFP4 kernels".to_string(), "deep".to_string()))
+        );
+        assert_eq!(
+            extract_direct_deep_research_request("deep research OpenClaw"),
+            Some(("OpenClaw".to_string(), "standard".to_string()))
+        );
+        // Pure tab navigation must NOT trigger a research execution on the word "tab"
+        assert_eq!(extract_direct_deep_research_request("open deep research"), None);
     }
 }

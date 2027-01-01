@@ -3,6 +3,24 @@
 All notable changes to **Pulse** will be documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.1.0] - 2027-01-01
+
+### Added & Optimized — Full Potential Engine, Voice/Chat Deep Research, Vault Bulk Clear, In-App Guide & Playbook, Accurate Customizable Trends Radar & Auto-Wake Tabs
+- **Voice & Chat DARWIN Deep Research Execution (`src-tauri/src/mcp/ai.rs`, `src-tauri/src/mcp/server.rs`, `DarwinBrainView.tsx`, `DarwinDeepResearchPanel.tsx`):**
+  - Asking DARWIN to *"open deep research"* jumps straight into **DARWIN → Deep Research**, and asking *"do a deep research about [topic]"* / *"make a deep research on [topic]"* visibly opens Deep Research, streams live multi-stage `pulse://research-progress` bars, absorbs verified stars into the 3D Constellation, selects the finished dossier automatically, and replies with a grounded executive summary.
+- **DARWIN Knowledge Vault Section & Full Bulk Delete (`src-tauri/src/db/darwin.rs`, `src-tauri/src/darwin/mod.rs`, `src-tauri/src/commands/mod.rs`, `DarwinVaultPanel.tsx`, `mcp/server.rs`):**
+  - Added per-Domain and per-Folder inline delete controls, a contextual **Delete Section (N)** button in the Vault toolbar, and a **Delete Everything** button in the Vault footer — all offering a safe 2-choice confirmation (*Move All to Trash (Recoverable)* vs *Delete Permanently*), with full AI & MCP parity (`pulse_darwin_discard` supports `domain`, `folder`, `tier`, and `delete_all`).
+- **In-App Pulse Guide & Interactive DARWIN Prompt Playbook (`src/components/common/PulseGuideView.tsx`, `LeftRail.tsx`, `App.tsx`, `CommandPalette.tsx`):**
+  - Added a dedicated first-class **Pulse Guide & Playbook** tab (`BookOpen` button in the Left Rail + `F1` hotkey + Command Palette + voice *"open pulse guide"*) documenting every Chamber, all **73 native tools**, shortcuts, hardware performance tuning, and **Copy / Run in DARWIN** 1-click prompt recipes.
+- **Full Potential Hardware Performance Engine & Overlooked Optimizations (`src-tauri/src/db/mod.rs`, `llm/mod.rs`, `trends/mod.rs`, `research/mod.rs`, `darwin/mod.rs`, `ConstellationCanvas.tsx`, `vite.config.ts`):**
+  - Added hardware-universal `performance_mode` (`full_potential` / `balanced` / `eco`) scaling SQLite RAM page cache (12 MB → 128 MB) and `mmap_size` (32 MB → 512 MB) from detected system RAM, passing `--threads-batch` + full-headroom `2048/512` GPU prefill batching + OS scheduler priority to `llama-server`, and scaling concurrent Trends & Deep Research sweeps dynamically.
+  - Replaced per-request `reqwest::Client::builder()` allocations with persistent HTTP/2 pooled clients (`TREND_HTTP_CLIENT`, `RESEARCH_HTTP_CLIENT`), parallelized DARWIN synapse scoring via `rayon`, halted hidden 3D canvas `requestAnimationFrame` loops on `visibilitychange`, and split heavy Vite frontend bundles into clean manual chunks.
+- **Accurate & Customizable Trends Radar + Better DARWIN Synergy (`src-tauri/src/db/trends.rs`, `src-tauri/src/trends/mod.rs`, `src-tauri/src/darwin/mod.rs`, `TrendsDashboardView.tsx`):**
+  - Calibrated all 13 collector engagement scales fairly (`normalize_source_engagement`), removed stale `seen_count * 2.5` inflation, eliminated fabricated `+76%` first-seen surge percentages and fake `[0.58x, 0.82x, 1.0x]` sparklines (rendering honest `"NEW"` + baseline markers until multi-sweep history is measured), fixed hourly velocity timeline double-counting, fixed `+-X%` formatting, and expanded stopwords.
+  - Added a collapsible **Customize Radar** studio with 1-click presets (*AI Builder*, *Viral Creator*, *Dev & OSS*, *All Signals*), Time Window (`12h`–`7d`), Min Momentum, Min Source Convergence, Exclude Keywords blocklist, per-source Weight Multipliers (`0.5×–2.0×`), DARWIN Auto-Absorb Quality Gate (`darwin_min_momentum` & `darwin_max_absorb`), and 1-click auto-running Deep Research from any trend.
+- **AI Automatic Tab Waking & Opening — Tool #73 (`src-tauri/src/browser/mod.rs`, `src-tauri/src/noca/mod.rs`, `src-tauri/src/mcp/server.rs`, `PulseContext.tsx`, `BrowserView.tsx`):**
+  - Added `NocaManager::ensure_webview_awake_and_ready` and **Tool #73 (`pulse_wake_or_open_tab`)**: DARWIN and Pulse-NOCA now transparently wake hibernated Browser tabs or Social Spaces — or open a new tab automatically — whenever AI needs to observe, click, or type inside them.
+
 ## [3.0.1] - 2027-01-01
 
 ### Fixed — Zero Self-Continuation Loops, Instant Open-Speaker Voice Interruption & Direct Browser Typing

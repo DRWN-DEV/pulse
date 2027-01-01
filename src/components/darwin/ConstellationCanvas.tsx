@@ -698,9 +698,9 @@ const ConstellationCanvasInner: React.FC<ConstellationCanvasProps> = ({
     };
 
     const draw = (now: number) => {
-      // Zero GPU work when window is hidden/minimized
+      // Truly halt RAF timer when window/tab is hidden so background Pulse uses ~0% GPU/CPU
       if (document.visibilityState !== "visible") {
-        rafId = window.requestAnimationFrame(draw);
+        rafId = 0;
         return;
       }
 
@@ -1290,9 +1290,17 @@ const ConstellationCanvasInner: React.FC<ConstellationCanvasProps> = ({
       rafId = window.requestAnimationFrame(draw);
     };
 
+    const onVisChange = () => {
+      if (document.visibilityState === "visible" && rafId === 0) {
+        rafId = window.requestAnimationFrame(draw);
+      }
+    };
+    document.addEventListener("visibilitychange", onVisChange);
+
     rafId = window.requestAnimationFrame(draw);
     return () => {
-      window.cancelAnimationFrame(rafId);
+      if (rafId) window.cancelAnimationFrame(rafId);
+      document.removeEventListener("visibilitychange", onVisChange);
       ro.disconnect();
       canvas.removeEventListener("contextmenu", onContextMenu);
       canvas.removeEventListener("mousedown", onMouseDown);

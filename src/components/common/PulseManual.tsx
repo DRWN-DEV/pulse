@@ -226,7 +226,7 @@ const MANUAL_SECTIONS: ManualSection[] = [
       },
       {
         heading: "Connect External AI Agents to Pulse MCP",
-        body: "Pulse runs a built-in MCP server exposing all 60 tools, 10 resources, and 5 prompts over Streamable HTTP (http://127.0.0.1:41937/mcp) or headless stdio (pulse.exe --mcp-stdio) for Antigravity, Claude Desktop, or Cursor.",
+        body: "Pulse runs a built-in MCP server exposing all 73 native Pulse & Windows OS tools, 10 resources, and 5 prompts over Streamable HTTP (http://127.0.0.1:41937/mcp) or headless stdio (pulse.exe --mcp-stdio) for Antigravity, Claude Desktop, or Cursor. Press F1 anytime to open the full interactive Pulse Guide & DARWIN Prompt Playbook.",
         example: "http://127.0.0.1:41937/mcp",
         shortcut: "M",
       },
@@ -241,7 +241,7 @@ const MANUAL_SECTIONS: ManualSection[] = [
     items: [
       {
         heading: "Core Navigation Hotkeys",
-        body: "1 Inbox · 2 Today · 3 Week · 4 Month · 5 Goals · 6 Storyboard · 7 Caption Vault · 8 Clipboard · Y Trends Radar · G Browser · D / L DARWIN (3D Constellations + AI Chat) · W Automations · M MCP Protocol · A Co-Pilot Drawer · ? All Shortcuts.",
+        body: "F1 Pulse Guide & Playbook · 1 Inbox · 2 Today · 3 Week · 4 Month · 5 Goals · 6 Storyboard · 7 Caption Vault · 8 Clipboard · Y Trends Radar · G Browser · D / L DARWIN (3D Constellations, Vault, Deep Research & Voice) · W Automations · M MCP Protocol · A Co-Pilot Drawer · ? All Shortcuts.",
       },
       {
         heading: "Local-First Privacy & Encrypted Vault",
@@ -309,7 +309,7 @@ export const PulseManual: React.FC = () => {
             className="text-[10px] font-mono px-2 py-0.5 rounded-full shrink-0 flex items-center gap-1"
             style={{ backgroundColor: "var(--accent-soft)", color: "var(--accent-hover)" }}
           >
-            <Sparkles className="w-2.5 h-2.5" /> 60 AI/MCP Tools
+            <Sparkles className="w-2.5 h-2.5" /> 73 AI/MCP Tools
           </span>
         </div>
 

@@ -18,7 +18,7 @@ export const CHAMBERS: ChamberMeta[] = [
     tagline: "Beating heart — 3D Constellations, AI Chat, Flows & MCP",
     accent: "#22D3EE",
     defaultSection: "darwin",
-    sections: ["darwin", "local_ai", "automations", "mcp"],
+    sections: ["darwin", "local_ai", "automations", "mcp", "guide"],
   },
   {
     id: "plan",
@@ -73,6 +73,7 @@ export const SECTION_LABELS: Record<AppSection, string> = {
   local_ai: "DARWIN",
   automations: "Automations",
   mcp: "MCP Protocol",
+  guide: "Pulse Guide & Playbook",
 };
 
 export function chamberForSection(section: AppSection): PulseChamber {

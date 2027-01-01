@@ -782,6 +782,18 @@ export const api = {
     invoke<DarwinSettings>("darwin_update_settings", { settings }),
   darwinDiscardNodes: (ids: string[], permanent = false) =>
     invoke<import("../types").DarwinDiscardResult>("darwin_discard_nodes", { ids, permanent }),
+  darwinClearVaultScope: (params: {
+    domain?: string | null;
+    folder?: string | null;
+    tier?: string | null;
+    permanent?: boolean;
+  }) =>
+    invoke<import("../types").DarwinDiscardResult>("darwin_clear_vault_scope", {
+      domain: params.domain ?? null,
+      folder: params.folder ?? null,
+      tier: params.tier ?? null,
+      permanent: params.permanent ?? false,
+    }),
   darwinRestoreNodes: (ids: string[]) =>
     invoke<number>("darwin_restore_nodes", { ids }),
   darwinListDiscarded: () =>

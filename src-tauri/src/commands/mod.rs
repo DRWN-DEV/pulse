@@ -2694,6 +2694,24 @@ pub fn darwin_discard_nodes(
 }
 
 #[tauri::command]
+pub fn darwin_clear_vault_scope(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    domain: Option<String>,
+    folder: Option<String>,
+    tier: Option<String>,
+    permanent: Option<bool>,
+) -> Result<DarwinDiscardResult, String> {
+    state.darwin.clear_vault_scope(
+        Some(&app),
+        domain.as_deref(),
+        folder.as_deref(),
+        tier.as_deref(),
+        permanent.unwrap_or(false),
+    )
+}
+
+#[tauri::command]
 pub fn darwin_restore_nodes(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -3026,6 +3044,7 @@ pub async fn copilot_build_automation(
             theme: "dark".into(),
             accent: "indigo".into(),
             motion_intensity: "snappy".into(),
+            performance_mode: "full_potential".into(),
             global_hotkey: "Ctrl+Shift+Space".into(),
             default_sleep_mins: 15,
             focus_shield_auto: true,

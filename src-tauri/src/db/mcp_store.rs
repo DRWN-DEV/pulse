@@ -227,6 +227,7 @@ impl Database {
             theme: get("theme", "dark"),
             accent: get("accent", "indigo"),
             motion_intensity: get("motion_intensity", "hyper"),
+            performance_mode: get("performance_mode", "full_potential"),
             global_hotkey: get("global_hotkey", "Ctrl+Shift+Space"),
             default_sleep_mins: get("default_sleep_mins", "15").parse().unwrap_or(15),
             focus_shield_auto: get("focus_shield_auto", "true") == "true",
@@ -252,6 +253,15 @@ impl Database {
         }
         if let Some(v) = input.motion_intensity {
             self.set_setting("motion_intensity", &v)?;
+        }
+        if let Some(v) = input.performance_mode {
+            let clean = match v.trim().to_ascii_lowercase().as_str() {
+                "eco" => "eco",
+                "balanced" => "balanced",
+                _ => "full_potential",
+            };
+            self.set_setting("performance_mode", clean)?;
+            self.apply_performance_mode(clean);
         }
         if let Some(v) = input.global_hotkey {
             self.set_setting("global_hotkey", &v)?;

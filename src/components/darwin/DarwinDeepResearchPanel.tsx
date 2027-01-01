@@ -26,6 +26,13 @@ import { BorderBeam, BorderGlow, GlareHover, HyperText, MagicCard } from "../fx"
 
 interface DarwinDeepResearchPanelProps {
   initialQuery?: string;
+  externalTrigger?: {
+    query?: string;
+    runId?: string;
+    running?: boolean;
+    autoRun?: boolean;
+    nonce: number;
+  } | null;
   defaultAiEngine?: string;
   onIsolateStar: (nodeId: string) => void;
   onOpenBrowserUrl: (url: string) => void;
@@ -62,6 +69,7 @@ const DOMAIN_OPTIONS = [
 
 export const DarwinDeepResearchPanel: React.FC<DarwinDeepResearchPanelProps> = ({
   initialQuery = "",
+  externalTrigger = null,
   defaultAiEngine = "auto",
   onIsolateStar,
   onOpenBrowserUrl,
@@ -75,6 +83,7 @@ export const DarwinDeepResearchPanel: React.FC<DarwinDeepResearchPanelProps> = (
   const [domain, setDomain] = useState("Deep Research");
   const [absorbDarwin, setAbsorbDarwin] = useState(true);
   const [running, setRunning] = useState(false);
+  const [externalRunning, setExternalRunning] = useState(false);
   const [progress, setProgress] = useState<DeepResearchProgressEvent | null>(null);
   const [runs, setRuns] = useState<DeepResearchRun[]>([]);
   const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
@@ -82,6 +91,7 @@ export const DarwinDeepResearchPanel: React.FC<DarwinDeepResearchPanelProps> = (
   const [connectingOc, setConnectingOc] = useState(false);
   const [liveBrowseNews, setLiveBrowseNews] = useState(false);
   const [makingKit, setMakingKit] = useState(false);
+  const lastHandledNonceRef = React.useRef<number>(0);
 
   useEffect(() => {
     if (initialQuery && initialQuery.trim()) {
@@ -89,11 +99,13 @@ export const DarwinDeepResearchPanel: React.FC<DarwinDeepResearchPanelProps> = (
     }
   }, [initialQuery]);
 
-  const loadHistory = async () => {
+  const loadHistory = async (preferRunId?: string) => {
     try {
       const list = await api.darwinListResearchRuns(25);
       setRuns(list);
-      if (!selectedRunId && list.length > 0) {
+      if (preferRunId) {
+        setSelectedRunId(preferRunId);
+      } else if (!selectedRunId && list.length > 0) {
         setSelectedRunId(list[0].id);
       }
     } catch {
@@ -113,12 +125,18 @@ export const DarwinDeepResearchPanel: React.FC<DarwinDeepResearchPanelProps> = (
     void api
       .onEvent<DeepResearchProgressEvent>("pulse://research-progress", (ev) => {
         setProgress(ev);
+        if (ev.percent >= 100) {
+          setExternalRunning(false);
+        } else {
+          setExternalRunning(true);
+        }
       })
       .then((fn) => {
         unlistenProg = fn;
       });
     void api
       .onEvent("pulse://research-updated", () => {
+        setExternalRunning(false);
         void loadHistory();
       })
       .then((fn) => {
@@ -131,9 +149,8 @@ export const DarwinDeepResearchPanel: React.FC<DarwinDeepResearchPanelProps> = (
     };
   }, []);
 
-  const handleRunResearch = async (e?: React.FormEvent) => {
-    e?.preventDefault();
-    const clean = query.trim();
+  const executeResearchQuery = async (rawTopic: string) => {
+    const clean = rawTopic.trim();
     if (!clean || running) return;
     setRunning(true);
     setProgress({
@@ -164,7 +181,7 @@ export const DarwinDeepResearchPanel: React.FC<DarwinDeepResearchPanelProps> = (
             absorb_darwin: absorbDarwin,
             domain,
           });
-      await loadHistory();
+      await loadHistory(run.id);
       setSelectedRunId(run.id);
       if (absorbDarwin) {
         await onRefreshDarwin();
@@ -182,6 +199,40 @@ export const DarwinDeepResearchPanel: React.FC<DarwinDeepResearchPanelProps> = (
     } finally {
       setRunning(false);
     }
+  };
+
+  useEffect(() => {
+    if (!externalTrigger || externalTrigger.nonce === lastHandledNonceRef.current) return;
+    lastHandledNonceRef.current = externalTrigger.nonce;
+    if (externalTrigger.query && externalTrigger.query.trim()) {
+      setQuery(externalTrigger.query);
+    }
+    if (externalTrigger.running === true) {
+      setExternalRunning(true);
+      setProgress((prev) =>
+        prev ?? {
+          query: externalTrigger.query ?? "",
+          stage: "planning",
+          percent: 10,
+          detail: `DARWIN started live Deep Research on "${externalTrigger.query ?? "topic"}"...`,
+          sources_found: 0,
+        }
+      );
+    } else if (externalTrigger.running === false) {
+      setExternalRunning(false);
+      void loadHistory(externalTrigger.runId);
+    }
+    if (externalTrigger.runId) {
+      setSelectedRunId(externalTrigger.runId);
+    }
+    if (externalTrigger.autoRun && externalTrigger.query && externalTrigger.query.trim() && !running) {
+      void executeResearchQuery(externalTrigger.query);
+    }
+  }, [externalTrigger]);
+
+  const handleRunResearch = async (e?: React.FormEvent) => {
+    e?.preventDefault();
+    await executeResearchQuery(query);
   };
 
   const handleTurnIntoContentKit = async (runId: string, topicTitle: string) => {
@@ -399,8 +450,8 @@ export const DarwinDeepResearchPanel: React.FC<DarwinDeepResearchPanelProps> = (
           </label>
         </div>
 
-        {/* Live Research Progress Bar */}
-        {running && progress && (
+        {/* Live Research Progress Bar (shows for BOTH UI clicks and AI/Voice-triggered Deep Research!) */}
+        {(running || externalRunning) && progress && (
           <motion.div
             initial={{ opacity: 0, y: -4 }}
             animate={{ opacity: 1, y: 0 }}

@@ -24,6 +24,7 @@ import {
   Upload,
   Volume2,
   X,
+  Zap,
 } from "lucide-react";
 import { backdropVariants, modalVariants, springs } from "../../lib/motion";
 import { api } from "../../lib/tauri";
@@ -633,6 +634,55 @@ export const SettingsModal: React.FC = () => {
                           >
                             <div className="font-semibold">{m.label}</div>
                             <div className="text-[10px] mt-0.5 opacity-70">{m.desc}</div>
+                          </motion.button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="space-y-1.5 pt-2">
+                      <span className="flex items-center gap-1.5 font-medium" style={{ color: "var(--text-secondary)" }}>
+                        <Zap className="w-3.5 h-3.5 text-emerald-400" /> Hardware Performance Engine
+                      </span>
+                      <div className="grid grid-cols-3 gap-2">
+                        {(
+                          [
+                            {
+                              id: "full_potential",
+                              label: "Full Potential",
+                              desc: "Max CPU batch threads, 2048/512 GPU prefill & up to 128 MB SQLite RAM cache",
+                            },
+                            {
+                              id: "balanced",
+                              label: "Balanced",
+                              desc: "Smooth daily speed with moderate RAM cache & concurrency",
+                            },
+                            {
+                              id: "eco",
+                              label: "Eco / Quiet",
+                              desc: "Lower background concurrency & battery-friendly priority",
+                            },
+                          ] as const
+                        ).map((pm) => (
+                          <motion.button
+                            key={pm.id}
+                            type="button"
+                            whileTap={{ scale: 0.98 }}
+                            transition={springs.snappy}
+                            onClick={() => void updateSettings({ performance_mode: pm.id })}
+                            className="p-2.5 rounded-xl border text-left cursor-pointer transition-colors"
+                            style={{
+                              backgroundColor:
+                                (settings.performance_mode ?? "full_potential") === pm.id
+                                  ? "var(--accent-soft)"
+                                  : "var(--bg-surface)",
+                              borderColor:
+                                (settings.performance_mode ?? "full_potential") === pm.id
+                                  ? "var(--accent)"
+                                  : "var(--border-subtle)",
+                            }}
+                          >
+                            <div className="font-semibold">{pm.label}</div>
+                            <div className="text-[10px] mt-0.5 opacity-70">{pm.desc}</div>
                           </motion.button>
                         ))}
                       </div>

@@ -208,7 +208,21 @@ impl Database {
         let (id, delta, velocity, seen_count, first_seen) = if let Some((eid, prev_eng, prev_seen, first)) = existing {
             let d = (engagement_score - prev_eng).max(0.0);
             let next_seen = prev_seen + 1;
-            let vel = ((engagement_score.max(1.0).ln() * 14.0) + (d.max(0.0).ln_1p() * 18.0) + (next_seen as f64 * 2.5)).min(100.0);
+            // Source-normalized engagement percentile (0..100) + real positive engagement growth + honest age decay
+            // (NEVER inflate stale unchanged items just because they were re-swept!).
+            let norm_eng = crate::trends::normalize_source_engagement(&source.source_type, engagement_score);
+            let age_hours = chrono::DateTime::parse_from_rfc3339(&first)
+                .ok()
+                .map(|dt| (Utc::now() - dt.with_timezone(&Utc)).num_minutes().max(0) as f64 / 60.0)
+                .unwrap_or(0.0);
+            let recency_factor = (-age_hours / 36.0).exp().clamp(0.45, 1.0);
+            let growth_boost = if prev_eng > 1.0 && d > 0.0 {
+                let pct_gain = (d / prev_eng).clamp(0.0, 4.0);
+                (pct_gain * 24.0).min(28.0)
+            } else {
+                0.0
+            };
+            let vel = ((norm_eng * 0.78 * recency_factor) + growth_boost).clamp(8.0, 99.0);
             conn.execute(
                 "UPDATE trend_signals
                  SET title = ?2, summary = CASE WHEN length(?3) > length(summary) THEN ?3 ELSE summary END,
@@ -231,8 +245,9 @@ impl Database {
             (eid, d, vel, next_seen, first)
         } else {
             let nid = format!("tsig-{}", &Uuid::new_v4().to_string()[..10]);
-            // Fresh signals start with a recency boost + log-scaled engagement
-            let vel = (26.0 + engagement_score.max(1.0).ln() * 12.5).min(98.0);
+            // First-seen signal: honest source-normalized score (0..100) with modest fresh-discovery boost
+            let norm_eng = crate::trends::normalize_source_engagement(&source.source_type, engagement_score);
+            let vel = (10.0 + norm_eng * 0.80).clamp(12.0, 95.0);
             conn.execute(
                 "INSERT INTO trend_signals
                  (id, source_id, source_name, source_type, category, title, url, summary, author, image_url,
@@ -423,11 +438,8 @@ impl Database {
                 if keep_ai && !prev_eng.is_empty() { prev_eng } else { cluster.ai_engine_used.clone() },
             )
         } else {
-            let sp = vec![
-                ((cluster.momentum_score * 0.58) * 10.0).round() / 10.0,
-                ((cluster.momentum_score * 0.82) * 10.0).round() / 10.0,
-                (cluster.momentum_score * 10.0).round() / 10.0,
-            ];
+            // Honest single measured snapshot on sweep #1 (NEVER fabricate fake 58% -> 82% -> 100% history!)
+            let sp = vec![(cluster.momentum_score * 10.0).round() / 10.0];
             (
                 cluster.id.clone(),
                 cluster.velocity_delta_pct,
@@ -640,10 +652,17 @@ impl Database {
         let mut stmt = conn
             .prepare(
                 "SELECT substr(recorded_at, 6, 11) AS bucket,
-                        SUM(signal_count) AS total_sigs,
-                        AVG(momentum_score) AS avg_mom,
-                        SUM(CASE WHEN momentum_score >= 70.0 THEN 1 ELSE 0 END) AS breakouts
-                 FROM trend_velocity_history
+                        CAST(ROUND(AVG(sweep_sigs)) AS INTEGER) AS total_sigs,
+                        AVG(sweep_mom) AS avg_mom,
+                        CAST(ROUND(AVG(sweep_breakouts)) AS INTEGER) AS breakouts
+                 FROM (
+                     SELECT recorded_at,
+                            SUM(signal_count) AS sweep_sigs,
+                            AVG(momentum_score) AS sweep_mom,
+                            SUM(CASE WHEN momentum_score >= 70.0 THEN 1 ELSE 0 END) AS sweep_breakouts
+                     FROM trend_velocity_history
+                     GROUP BY substr(recorded_at, 1, 16)
+                 )
                  GROUP BY substr(recorded_at, 1, 13)
                  ORDER BY substr(recorded_at, 1, 13) DESC
                  LIMIT ?1",

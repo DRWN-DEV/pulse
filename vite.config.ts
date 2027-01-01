@@ -11,11 +11,32 @@ export default defineConfig({
     target: "es2022",
     rollupOptions: {
       output: {
-        manualChunks: {
-          "react-vendor": ["react", "react-dom"],
-          "motion-vendor": ["motion"],
-          "gsap-vendor": ["gsap", "@gsap/react"],
-          "icons-vendor": ["lucide-react"],
+        manualChunks(id) {
+          if (id.includes("node_modules")) {
+            if (id.includes("react-dom") || id.includes("react/") || id.includes("scheduler")) {
+              return "react-vendor";
+            }
+            if (id.includes("framer-motion") || id.includes("/motion/")) {
+              return "motion-vendor";
+            }
+            if (id.includes("gsap") || id.includes("@gsap")) {
+              return "gsap-vendor";
+            }
+            if (id.includes("lucide-react")) {
+              return "icons-vendor";
+            }
+            if (id.includes("@tauri-apps")) {
+              return "tauri-vendor";
+            }
+            return "vendor-misc";
+          }
+          if (id.includes("/src/store/PulseContext")) {
+            return "pulse-store";
+          }
+          if (id.includes("/src/components/layout/LeftRail")) {
+            return "pulse-rail";
+          }
+          return undefined;
         },
       },
     },

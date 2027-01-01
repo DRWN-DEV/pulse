@@ -1525,8 +1525,29 @@ impl LocalLlmManager {
             ("q8_0", "8")
         };
 
+        let perf_mode = db
+            .get_setting("performance_mode")
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| "full_potential".to_string());
+        if matched_dflash.is_none()
+            && perf_mode == "full_potential"
+            && backend != "cpu"
+            && hw.vram_free_mb > 0
+            && (hw.vram_free_mb as f64) >= (model_mb + 1200.0)
+        {
+            // Full Potential Mode: unlock 2048/512 Tensor-Core prefill batching whenever GPU VRAM headroom permits
+            batch_size = "2048";
+            ubatch_size = "512";
+        }
+
         let port = DEFAULT_LLM_PORT;
         let threads = config.threads.min(hw.cpu_threads.max(4)).clamp(2, 32);
+        let threads_batch = match perf_mode.as_str() {
+            "eco" => threads,
+            "balanced" => ((hw.cpu_threads * 3) / 4).max(threads).clamp(2, 24),
+            _ => hw.cpu_threads.max(threads).clamp(4, 32),
+        };
 
         {
             let mut rt = self.runtime.lock().map_err(|e| e.to_string())?;
@@ -1562,6 +1583,8 @@ impl LocalLlmManager {
                     ubatch_size,
                     "--threads",
                     &threads.to_string(),
+                    "--threads-batch",
+                    &threads_batch.to_string(),
                     "--parallel",
                     "1",
                     "--cont-batching",
@@ -1576,7 +1599,7 @@ impl LocalLlmManager {
             if turbo_level >= 1 {
                 // High-speed 2026 llama-server flags verified against BOTH upstream CUDA 13.5+ AND PrismML
                 // (never pass removed flags like `--defrag-thold` or `--no-mmap`!):
-                cmd.args(llama_server_turbo_args());
+                cmd.args(llama_server_turbo_args_for_mode(&perf_mode));
 
                 if turbo_level >= 2 {
                     if let Some((ref dflash_path, _)) = matched_dflash {
@@ -2724,19 +2747,45 @@ fn extract_flat_zip(zip_path: &Path, dest_dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn llama_server_turbo_args() -> &'static [&'static str] {
-    &[
-        "--prio",
-        "2",
-        "--prio-batch",
-        "2",
-        "--cache-reuse",
-        "256",
-        "--slot-prompt-similarity",
-        "0.4",
-        "--kv-unified",
-        "--no-warmup",
-    ]
+fn llama_server_turbo_args_for_mode(performance_mode: &str) -> &'static [&'static str] {
+    match performance_mode {
+        "full_potential" => &[
+            "--prio",
+            "3",
+            "--prio-batch",
+            "3",
+            "--cache-reuse",
+            "256",
+            "--slot-prompt-similarity",
+            "0.4",
+            "--kv-unified",
+            "--no-warmup",
+        ],
+        "eco" => &[
+            "--prio",
+            "0",
+            "--prio-batch",
+            "0",
+            "--cache-reuse",
+            "256",
+            "--slot-prompt-similarity",
+            "0.4",
+            "--kv-unified",
+            "--no-warmup",
+        ],
+        _ => &[
+            "--prio",
+            "2",
+            "--prio-batch",
+            "2",
+            "--cache-reuse",
+            "256",
+            "--slot-prompt-similarity",
+            "0.4",
+            "--kv-unified",
+            "--no-warmup",
+        ],
+    }
 }
 
 fn should_step_down_turbo_launch(turbo_level: u8, log_tail: &str, elapsed_secs: f32) -> bool {
@@ -3278,15 +3327,19 @@ mod tests {
 
     #[test]
     fn turbo_cli_args_exclude_removed_llama_cpp_flags_and_step_down_recovers() {
-        let args = llama_server_turbo_args();
-        for forbidden in ["--defrag-thold", "--no-mmap", "--draft-max", "--draft-n", "--draft"] {
-            assert!(
-                !args.contains(&forbidden),
-                "llama_server_turbo_args must never pass removed flag {forbidden}"
-            );
+        for mode in ["full_potential", "balanced", "eco"] {
+            let args = llama_server_turbo_args_for_mode(mode);
+            for forbidden in ["--defrag-thold", "--no-mmap", "--draft-max", "--draft-n", "--draft"] {
+                assert!(
+                    !args.contains(&forbidden),
+                    "llama_server_turbo_args_for_mode({mode}) must never pass removed flag {forbidden}"
+                );
+            }
+            assert!(args.contains(&"--kv-unified"));
+            assert!(args.contains(&"--no-warmup"));
         }
-        assert!(args.contains(&"--kv-unified"));
-        assert!(args.contains(&"--no-warmup"));
+        assert!(llama_server_turbo_args_for_mode("full_potential").contains(&"3"));
+        assert!(llama_server_turbo_args_for_mode("eco").contains(&"0"));
 
         // Immediate startup crashes or flag rejections must step down 2 -> 1 -> 0, never loop at 0
         assert!(should_step_down_turbo_launch(2, "error: invalid argument: --foo", 0.2));

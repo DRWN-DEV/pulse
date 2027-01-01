@@ -78,6 +78,13 @@ export const DarwinVaultPanel: React.FC<DarwinVaultPanelProps> = ({
   const [busy, setBusy] = useState(false);
   const [bulkDomain, setBulkDomain] = useState("Strategy & Goals");
   const [bulkTier, setBulkTier] = useState("core");
+  const [confirmClearScope, setConfirmClearScope] = useState<{
+    label: string;
+    domain?: string | null;
+    folder?: string | null;
+    tier?: string | null;
+    count: number;
+  } | null>(null);
   const [vaultListRef] = useAutoAnimate<HTMLDivElement>({ duration: 220, easing: "ease-out" });
 
   const degreeMap = useMemo(() => {
@@ -203,6 +210,44 @@ export const DarwinVaultPanel: React.FC<DarwinVaultPanelProps> = ({
     }
   };
 
+  const clearScope = async (
+    scope: { label: string; domain?: string | null; folder?: string | null; tier?: string | null },
+    permanent: boolean
+  ) => {
+    setBusy(true);
+    try {
+      const res = await api.darwinClearVaultScope({
+        domain: scope.domain ?? null,
+        folder: scope.folder ?? null,
+        tier: scope.tier ?? null,
+        permanent,
+      });
+      setConfirmClearScope(null);
+      setSelectedIds(new Set());
+      if (!scope.domain && !scope.folder && !scope.tier) {
+        setSelectedDomain("all");
+        setSelectedFolder("all");
+        setTierFilter("all");
+      } else if (scope.folder) {
+        setSelectedFolder("all");
+      } else if (scope.domain) {
+        setSelectedDomain("all");
+        setSelectedFolder("all");
+      }
+      await onRefresh();
+      onToast(
+        permanent
+          ? `Permanently deleted ${res.discarded_count} star(s) from ${scope.label}.`
+          : `Moved ${res.discarded_count} star(s) from ${scope.label} to DARWIN Trash (recoverable).`,
+        "info"
+      );
+    } catch (err) {
+      onToast(`Clear failed: ${String(err)}`, "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const restoreIds = async (ids: string[]) => {
     if (ids.length === 0) return;
     setBusy(true);
@@ -291,41 +336,91 @@ export const DarwinVaultPanel: React.FC<DarwinVaultPanelProps> = ({
             const activeDom = !showTrash && selectedDomain === dom.domain;
             return (
               <div key={dom.domain} className="space-y-0.5">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowTrash(false);
-                    setSelectedDomain(dom.domain);
-                    setSelectedFolder("all");
-                  }}
-                  className={`w-full px-2.5 py-1.5 rounded-xl text-[11px] font-medium flex items-center justify-between cursor-pointer transition-colors ${
+                <div
+                  className={`group w-full px-2 py-1.5 rounded-xl text-[11px] font-medium flex items-center justify-between transition-colors ${
                     activeDom && selectedFolder === "all"
                       ? "bg-cyan-500/16 text-cyan-200 border border-cyan-400/30"
                       : "text-slate-300 hover:bg-white/5 border border-transparent"
                   }`}
                 >
-                  <span className="truncate flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowTrash(false);
+                      setSelectedDomain(dom.domain);
+                      setSelectedFolder("all");
+                      setConfirmClearScope(null);
+                    }}
+                    className="flex-1 min-w-0 truncate flex items-center gap-1.5 text-left cursor-pointer"
+                  >
                     <FolderKanban className="w-3 h-3 text-emerald-400/80 shrink-0" />
                     <span className="truncate">{dom.domain}</span>
-                  </span>
-                  <span className="font-mono text-[10px] text-slate-400 ml-1">{dom.count}</span>
-                </button>
+                  </button>
+                  <div className="flex items-center gap-1 shrink-0 ml-1">
+                    <span className="font-mono text-[10px] text-slate-400">{dom.count}</span>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setConfirmClearScope({
+                          label: `Domain "${dom.domain}"`,
+                          domain: dom.domain,
+                          count: dom.count,
+                        });
+                      }}
+                      title={`Delete all ${dom.count} stars in ${dom.domain}`}
+                      className="p-0.5 rounded text-slate-500 opacity-0 group-hover:opacity-100 hover:text-rose-300 hover:bg-rose-500/15 cursor-pointer transition-opacity"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                    </button>
+                  </div>
+                </div>
                 {activeDom && dom.folders.length > 0 && (
                   <div className="pl-5 space-y-0.5">
-                    {dom.folders.map((folder) => (
-                      <button
-                        key={folder}
-                        type="button"
-                        onClick={() => setSelectedFolder(folder)}
-                        className={`w-full px-2 py-1 rounded-lg text-[10.5px] text-left truncate cursor-pointer transition-colors ${
-                          selectedFolder === folder
-                            ? "bg-emerald-500/15 text-emerald-300 font-semibold"
-                            : "text-slate-400 hover:text-slate-200 hover:bg-white/5"
-                        }`}
-                      >
-                        └ {folder}
-                      </button>
-                    ))}
+                    {dom.folders.map((folder) => {
+                      const folderCount = nodes.filter(
+                        (n) => (n.domain || "General") === dom.domain && (n.folder || "Inbox") === folder
+                      ).length;
+                      return (
+                        <div
+                          key={folder}
+                          className={`group w-full px-2 py-1 rounded-lg text-[10.5px] flex items-center justify-between transition-colors ${
+                            selectedFolder === folder
+                              ? "bg-emerald-500/15 text-emerald-300 font-semibold"
+                              : "text-slate-400 hover:text-slate-200 hover:bg-white/5"
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSelectedFolder(folder);
+                              setConfirmClearScope(null);
+                            }}
+                            className="flex-1 min-w-0 text-left truncate cursor-pointer"
+                          >
+                            └ {folder}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setConfirmClearScope({
+                                label: `Folder "${dom.domain} / ${folder}"`,
+                                domain: dom.domain,
+                                folder,
+                                count: folderCount,
+                              });
+                            }}
+                            title={`Delete all ${folderCount} stars in folder "${folder}"`}
+                            className="p-0.5 rounded text-slate-500 opacity-0 group-hover:opacity-100 hover:text-rose-300 hover:bg-rose-500/15 cursor-pointer shrink-0 transition-opacity"
+                          >
+                            <Trash2 className="w-2.5 h-2.5" />
+                          </button>
+                        </div>
+                      );
+                    })}
                   </div>
                 )}
               </div>
@@ -333,8 +428,32 @@ export const DarwinVaultPanel: React.FC<DarwinVaultPanelProps> = ({
           })}
         </div>
 
-        {/* Trash Bin Footer */}
-        <div className="p-2 border-t border-cyan-500/15">
+        {/* Delete Everything + Trash Bin Footer */}
+        <div className="p-2 border-t border-cyan-500/15 space-y-1.5">
+          {nodes.length > 0 && (
+            <button
+              type="button"
+              data-noca-label="Delete All Vault Knowledge"
+              disabled={busy}
+              onClick={() => {
+                setShowTrash(false);
+                setConfirmClearScope({
+                  label: "the ENTIRE DARWIN Knowledge Vault",
+                  domain: null,
+                  folder: null,
+                  tier: null,
+                  count: nodes.length,
+                });
+              }}
+              className="w-full px-2.5 py-1.5 rounded-xl text-[10.5px] font-semibold flex items-center justify-between cursor-pointer border border-rose-500/25 bg-rose-500/8 text-rose-300/90 hover:bg-rose-500/18 transition-colors"
+            >
+              <span className="flex items-center gap-1.5">
+                <Trash2 className="w-3 h-3" />
+                Delete Everything
+              </span>
+              <span className="font-mono text-[9.5px]">{nodes.length}</span>
+            </button>
+          )}
           <button
             type="button"
             data-noca-label="DARWIN Trash Bin"
@@ -452,10 +571,83 @@ export const DarwinVaultPanel: React.FC<DarwinVaultPanelProps> = ({
                   <Wand2 className="w-3.5 h-3.5" />
                   Auto-Organize
                 </button>
+                {activeList.length > 0 && (
+                  <button
+                    type="button"
+                    data-noca-label="Delete All In Section"
+                    disabled={busy}
+                    onClick={() => {
+                      const hasScope =
+                        selectedDomain !== "all" || selectedFolder !== "all" || tierFilter !== "all";
+                      const parts: string[] = [];
+                      if (selectedDomain !== "all") parts.push(selectedDomain);
+                      if (selectedFolder !== "all") parts.push(selectedFolder);
+                      if (tierFilter !== "all") parts.push(`${tierFilter.toUpperCase()} tier`);
+                      setConfirmClearScope({
+                        label: hasScope ? `section "${parts.join(" · ")}"` : "All Knowledge Vault",
+                        domain: selectedDomain !== "all" ? selectedDomain : null,
+                        folder: selectedFolder !== "all" ? selectedFolder : null,
+                        tier: tierFilter !== "all" ? tierFilter : null,
+                        count: activeList.length,
+                      });
+                    }}
+                    className="h-8 px-2.5 rounded-xl border border-rose-500/35 bg-rose-500/12 text-rose-300 text-[11px] font-semibold flex items-center gap-1.5 cursor-pointer hover:bg-rose-500/22"
+                    title="Delete every star in the currently filtered Vault section"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    Delete Section ({activeList.length})
+                  </button>
+                )}
               </>
             )}
           </div>
         </div>
+
+        {/* INLINE 2-CHOICE SECTION / FULL-VAULT DELETE CONFIRMATION BAR */}
+        <AnimatePresence>
+          {confirmClearScope && !showTrash && (
+            <motion.div
+              initial={{ opacity: 0, height: 0 }}
+              animate={{ opacity: 1, height: "auto" }}
+              exit={{ opacity: 0, height: 0 }}
+              transition={springs.snappy}
+              className="border-b border-rose-500/40 bg-rose-950/35 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 shrink-0"
+            >
+              <div className="flex items-center gap-2 text-[11.5px] font-semibold text-rose-200">
+                <Trash2 className="w-4 h-4 text-rose-400 shrink-0" />
+                <span>
+                  Clear <strong>{confirmClearScope.count}</strong> star(s) in{" "}
+                  <strong>{confirmClearScope.label}</strong>?
+                </span>
+              </div>
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void clearScope(confirmClearScope, false)}
+                  className="px-2.5 py-1 rounded-lg bg-amber-500/20 border border-amber-400/45 text-amber-200 text-[11px] font-semibold cursor-pointer hover:bg-amber-500/30"
+                >
+                  Move All to Trash (Recoverable)
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void clearScope(confirmClearScope, true)}
+                  className="px-2.5 py-1 rounded-lg bg-rose-500/25 border border-rose-400/55 text-rose-100 text-[11px] font-semibold cursor-pointer hover:bg-rose-500/40"
+                >
+                  Delete Permanently
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmClearScope(null)}
+                  className="px-2 py-1 rounded-lg text-[11px] text-slate-300 hover:text-white cursor-pointer"
+                >
+                  Cancel
+                </button>
+              </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
 
         {/* NOISE & DUPLICATES AUDIT BANNER */}
         <AnimatePresence>

@@ -188,6 +188,65 @@ impl BrowserManager {
         Some((lbl, tab.url.clone()))
     }
 
+    /// Find an open OR hibernated (sleeping) tab matching `query` by URL/title/id.
+    /// When `query` is empty/None, prefers the active real tab (even if sleeping), then
+    /// the most-recently-active real tab, so DARWIN/NOCA can wake it seamlessly.
+    /// Returns `(tab_id, title, url, is_awake)`.
+    pub fn find_matching_tab(&self, query: Option<&str>) -> Option<(String, String, String, bool)> {
+        let rt = self.inner.lock().ok()?;
+        let q = query.unwrap_or("").trim().to_ascii_lowercase();
+        if !q.is_empty() {
+            let mut candidates: Vec<&TabRecord> = rt
+                .tabs
+                .iter()
+                .filter(|t| {
+                    t.id.to_ascii_lowercase() == q
+                        || t.url.to_ascii_lowercase().contains(&q)
+                        || t.title.to_ascii_lowercase().contains(&q)
+                })
+                .collect();
+            candidates.sort_by(|a, b| {
+                let a_real = a.url != NEWTAB_URL;
+                let b_real = b.url != NEWTAB_URL;
+                b_real
+                    .cmp(&a_real)
+                    .then_with(|| b.webview_label.is_some().cmp(&a.webview_label.is_some()))
+                    .then_with(|| b.last_active_at.cmp(&a.last_active_at))
+            });
+            return candidates.first().map(|t| {
+                (
+                    t.id.clone(),
+                    t.title.clone(),
+                    t.url.clone(),
+                    t.webview_label.is_some(),
+                )
+            });
+        }
+
+        if let Some(active_id) = rt.active_tab_id.as_deref() {
+            if let Some(tab) = rt.tabs.iter().find(|t| t.id == active_id && t.url != NEWTAB_URL) {
+                return Some((
+                    tab.id.clone(),
+                    tab.title.clone(),
+                    tab.url.clone(),
+                    tab.webview_label.is_some(),
+                ));
+            }
+        }
+        rt.tabs
+            .iter()
+            .filter(|t| t.url != NEWTAB_URL)
+            .max_by_key(|t| (t.webview_label.is_some(), t.last_active_at))
+            .map(|t| {
+                (
+                    t.id.clone(),
+                    t.title.clone(),
+                    t.url.clone(),
+                    t.webview_label.is_some(),
+                )
+            })
+    }
+
     pub fn is_active_webview_visible(&self) -> bool {
         let Ok(rt) = self.inner.lock() else {
             return false;

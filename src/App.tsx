@@ -112,6 +112,9 @@ const ClipboardVaultView = lazy(() =>
 const ContentDraftsView = lazy(() =>
   import("./components/studio/ContentDraftsView").then((m) => ({ default: m.ContentDraftsView }))
 );
+const PulseGuideView = lazy(() =>
+  import("./components/common/PulseGuideView").then((m) => ({ default: m.PulseGuideView }))
+);
 const PopoutCardWindow = lazy(() =>
   import("./components/windows/PopoutCardWindow").then((m) => ({ default: m.PopoutCardWindow }))
 );
@@ -371,6 +374,11 @@ const PulseShell: React.FC = () => {
           target.tagName === "SELECT" ||
           target.isContentEditable);
 
+      if (e.key === "F1") {
+        e.preventDefault();
+        setSection("guide");
+        return;
+      }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
         setCommandPaletteOpen(true);
@@ -556,6 +564,8 @@ const PulseShell: React.FC = () => {
       case "automations":
       case "mcp":
         return <DarwinHubView />;
+      case "guide":
+        return <PulseGuideView />;
       default:
         return <TodayView />;
     }

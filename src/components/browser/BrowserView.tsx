@@ -160,6 +160,46 @@ export const BrowserView: React.FC = () => {
     }
   }, [activeBrowserTabId, browserTabs.length, createBrowserTab, section]);
 
+  // AI / Pulse-NOCA automatic hibernated-tab wake listener
+  useEffect(() => {
+    const wakeById = (tabId: string) => {
+      if (!tabId) return;
+      selectBrowserTab(tabId);
+      const attemptWake = (triesLeft: number) => {
+        const bounds = measureBounds();
+        if (!bounds) {
+          if (triesLeft > 0) {
+            window.setTimeout(() => attemptWake(triesLeft - 1), 90);
+          }
+          return;
+        }
+        activeIdRef.current = tabId;
+        lastBoundsKeyRef.current = `${tabId}:${bounds.x},${bounds.y},${bounds.width},${bounds.height}`;
+        void api
+          .browserActivateTab(tabId, bounds)
+          .then(() => refreshBrowser())
+          .catch(() => {});
+      };
+      window.setTimeout(() => attemptWake(8), 30);
+    };
+
+    const pendingWake = sessionStorage.getItem("pulse:pending_wake_tab");
+    if (pendingWake && section === "browser") {
+      sessionStorage.removeItem("pulse:pending_wake_tab");
+      wakeById(pendingWake);
+    }
+
+    const onWakeEv = (ev: Event) => {
+      const tabId = (ev as CustomEvent<{ tabId?: string }>).detail?.tabId;
+      if (tabId) {
+        sessionStorage.removeItem("pulse:pending_wake_tab");
+        wakeById(tabId);
+      }
+    };
+    window.addEventListener("pulse:wake-browser-tab", onWakeEv);
+    return () => window.removeEventListener("pulse:wake-browser-tab", onWakeEv);
+  }, [measureBounds, refreshBrowser, section, selectBrowserTab]);
+
   // Native WebView2 activation & live ResizeObserver bounds synchronization
   useEffect(() => {
     if (section !== "browser") {

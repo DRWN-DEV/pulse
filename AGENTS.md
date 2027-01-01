@@ -11,7 +11,7 @@ This file is the **single source of truth** for safely understanding, modifying,
 
 - **Runtime footprint:** ~38–44 MB native Rust binary (zero Electron bloat).
 - **Local-first storage:** SQLite (`rusqlite` with `bundled-full` in **WAL mode** + **FTS5** + **`sqlite-vec`** semantic embeddings) at `%LOCALAPPDATA%\com.pulse.command\pulse.db`.
-- **Bidirectional MCP & Pulse-NOCA:** Built-in MCP Server (`http://127.0.0.1:41937/mcp` + headless `pulse.exe --mcp-stdio`) with **72 native tools**, **10 live resources**, and **5 prompts**, native **Pulse-NOCA** full app, WebView2 & Windows UIA control endpoints (`http://127.0.0.1:41937/noca/*`), PLUS a native MCP Client Hub for connecting external stdio/HTTP MCP servers.
+- **Bidirectional MCP & Pulse-NOCA:** Built-in MCP Server (`http://127.0.0.1:41937/mcp` + headless `pulse.exe --mcp-stdio`) with **73 native tools**, **10 live resources**, and **5 prompts**, native **Pulse-NOCA** full app, WebView2 & Windows UIA control endpoints (`http://127.0.0.1:41937/noca/*`), PLUS a native MCP Client Hub for connecting external stdio/HTTP MCP servers.
 
 ---
 
@@ -26,7 +26,7 @@ This file is the **single source of truth** for safely understanding, modifying,
 | `db/` | Local SQLite WAL + FTS5 persistence (`mod.rs`, `tasks.rs`, `studio.rs`, `social.rs`, `automations.rs`). |
 | `commands/mod.rs` | All `#[tauri::command]` IPC handlers invoked from `src/lib/tauri.ts`. |
 | `brain/mod.rs` | **3-Layer Pulse OS Brain:** Layer 1 Spatial World Map (`[CURRENT/ACTIVE]` markers), Layer 2 Event Ring-Buffer + Shared Action Ledger, Layer 3 `sqlite-vec` Semantic Memory & MCP Tool Router. |
-| `mcp/server.rs` | **72-Tool Built-In MCP Server** (Axum HTTP `:41937` + stdio JSON-RPC 2.0) + Pulse-NOCA HTTP controller (`/noca/*`) + streaming binary media upload endpoint (`POST /vault/upload`) + local webhook triggers (`/webhook/:id`). |
+| `mcp/server.rs` | **73-Tool Built-In MCP Server** (Axum HTTP `:41937` + stdio JSON-RPC 2.0) + Pulse-NOCA HTTP controller (`/noca/*`) + streaming binary media upload endpoint (`POST /vault/upload`) + local webhook triggers (`/webhook/:id`). |
 | `noca/` | **Pulse-NOCA Full App, WebView2 & Windows UIA Control Engine** (`mod.rs`, `screen.rs`, `uia.rs`, 0 MB VRAM) — external Separation-of-Authority policy guard (`full` / `supervised` / `read_only`), `obs_id` action-to-observation binding, Smart Auto-Surface Cascade (`Browser WebView2 → Social WebView2 → Pulse React App → Native Windows UIA`), multi-step `batch` reconciliation with Escape kill switch, CSP-immune WebView2 `WebMessageReceived` bridge, password redaction, and 100-entry live audit trail. |
 | `os_agent/mod.rs` | **Full-PC Native Windows J.A.R.V.I.S. OS Command Engine** (0 MB VRAM) — Start Menu `.lnk` + URI app launcher (`pulse_os_launch_app`), Win32 system/volume/media/screenshot/vitals controller (`pulse_os_system_control`), safe Recycle Bin file manager (`pulse_os_files`), blocklist-hardened shell runner (`pulse_os_shell`), and Windows UIA cross-app controller (`pulse_os_uia_control`). |
 | `mcp/ai.rs` | Autonomous AI Orchestrator for **Local GPU GGUF** AND **9 Cloud/API Providers** (Gemini, Claude, OpenAI, OpenRouter, DeepSeek, Groq, Ollama, Custom), context budget governor, Deep Think non-empty recovery guard, prefill watchdog, live tool traces, and UI driving (`pulse://copilot-ui`). |

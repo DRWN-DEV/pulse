@@ -323,6 +323,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   theme: "dark",
   accent: "indigo",
   motion_intensity: "hyper",
+  performance_mode: "full_potential",
   global_hotkey: "Ctrl+Shift+Space",
   default_sleep_mins: 15,
   focus_shield_auto: true,
@@ -406,6 +407,7 @@ const VALID_APP_SECTIONS: ReadonlySet<AppSection> = new Set<AppSection>([
   "browser",
   "trends",
   "darwin",
+  "guide",
 ]);
 
 function normalizeFrontendSection(raw?: string | null): AppSection | null {
@@ -447,6 +449,17 @@ function normalizeFrontendSection(raw?: string | null): AppSection | null {
     workflows: "automations",
     "mcp hub": "mcp",
     "mcp protocol": "mcp",
+    "darwin research": "darwin",
+    "deep research": "darwin",
+    "darwin vault": "darwin",
+    "knowledge vault": "darwin",
+    manual: "guide",
+    "app manual": "guide",
+    "pulse guide": "guide",
+    playbook: "guide",
+    "how to use": "guide",
+    capabilities: "guide",
+    help: "guide",
   };
   return aliases[norm] ?? null;
 }
@@ -1478,6 +1491,31 @@ export const PulseProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           if (ev.date && /^\d{4}-\d{2}-\d{2}/.test(ev.date)) {
             setSelectedCalendarDate(ev.date.slice(0, 10));
           }
+          const rawSecLow = (ev.section ?? "").trim().toLowerCase();
+          if (rawSecLow === "darwin_research" || rawSecLow === "deep_research") {
+            sessionStorage.setItem(
+              "pulse:pending_darwin_stage",
+              JSON.stringify({ mode: "research" })
+            );
+            setSectionRaw("darwin");
+            await api.hideAllSocial(true);
+            await api.browserHideAll();
+            window.dispatchEvent(new CustomEvent("pulse:darwin-stage-mode", { detail: { mode: "research" } }));
+            pushToast("AI opened DARWIN → Deep Research", "info");
+            return;
+          }
+          if (rawSecLow === "darwin_vault" || rawSecLow === "knowledge_vault") {
+            sessionStorage.setItem(
+              "pulse:pending_darwin_stage",
+              JSON.stringify({ mode: "vault" })
+            );
+            setSectionRaw("darwin");
+            await api.hideAllSocial(true);
+            await api.browserHideAll();
+            window.dispatchEvent(new CustomEvent("pulse:darwin-stage-mode", { detail: { mode: "vault" } }));
+            pushToast("AI opened DARWIN → Knowledge Vault", "info");
+            return;
+          }
           const matchedSocial =
             ev.social_account_id || ev.social_platform
               ? matchSocialAccountInList(
@@ -1577,6 +1615,29 @@ export const PulseProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       switch (ev.command) {
         case "navigate": {
           const rawTarget = String(p.section ?? p.tab ?? p.target ?? "");
+          const rawLow = rawTarget.trim().toLowerCase();
+          if (rawLow === "darwin_research" || rawLow === "deep_research" || rawLow === "deep research") {
+            sessionStorage.setItem(
+              "pulse:pending_darwin_stage",
+              JSON.stringify({ mode: "research" })
+            );
+            void api.hideAllSocial(true);
+            void api.browserHideAll();
+            setSectionRaw("darwin");
+            window.dispatchEvent(new CustomEvent("pulse:darwin-stage-mode", { detail: { mode: "research" } }));
+            break;
+          }
+          if (rawLow === "darwin_vault" || rawLow === "knowledge_vault" || rawLow === "darwin vault") {
+            sessionStorage.setItem(
+              "pulse:pending_darwin_stage",
+              JSON.stringify({ mode: "vault" })
+            );
+            void api.hideAllSocial(true);
+            void api.browserHideAll();
+            setSectionRaw("darwin");
+            window.dispatchEvent(new CustomEvent("pulse:darwin-stage-mode", { detail: { mode: "vault" } }));
+            break;
+          }
           const navDate =
             typeof p.date === "string"
               ? p.date
@@ -1627,6 +1688,56 @@ export const PulseProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           const url = String(p.url ?? "pulse://newtab");
           const title = typeof p.title === "string" ? p.title : undefined;
           void openBrowserUrl(url, title);
+          break;
+        }
+        case "wake_browser_tab": {
+          const tabId = String(p.tab_id ?? p.id ?? "");
+          void api.hideAllSocial(true);
+          if (tabId) {
+            sessionStorage.setItem("pulse:pending_wake_tab", tabId);
+            setActiveBrowserTabId(tabId);
+          }
+          setSectionRaw("browser");
+          if (tabId) {
+            window.dispatchEvent(
+              new CustomEvent("pulse:wake-browser-tab", { detail: { tabId } })
+            );
+            window.setTimeout(() => {
+              window.dispatchEvent(
+                new CustomEvent("pulse:wake-browser-tab", { detail: { tabId } })
+              );
+            }, 140);
+          }
+          break;
+        }
+        case "open_darwin_research": {
+          const query = typeof p.query === "string" ? p.query : "";
+          const runId = typeof p.run_id === "string" ? p.run_id : undefined;
+          const running = typeof p.running === "boolean" ? p.running : undefined;
+          const autoRun = typeof p.auto_run === "boolean" ? p.auto_run : undefined;
+          const detail = { query, runId, running, autoRun };
+          sessionStorage.setItem(
+            "pulse:pending_darwin_stage",
+            JSON.stringify({ mode: "research", ...detail })
+          );
+          void api.hideAllSocial(true);
+          void api.browserHideAll();
+          setSectionRaw("darwin");
+          window.dispatchEvent(new CustomEvent("pulse:darwin-deep-research", { detail }));
+          window.setTimeout(() => {
+            window.dispatchEvent(new CustomEvent("pulse:darwin-deep-research", { detail }));
+          }, 150);
+          break;
+        }
+        case "open_darwin_vault": {
+          sessionStorage.setItem(
+            "pulse:pending_darwin_stage",
+            JSON.stringify({ mode: "vault" })
+          );
+          void api.hideAllSocial(true);
+          void api.browserHideAll();
+          setSectionRaw("darwin");
+          window.dispatchEvent(new CustomEvent("pulse:darwin-stage-mode", { detail: { mode: "vault" } }));
           break;
         }
         case "open_automation": {

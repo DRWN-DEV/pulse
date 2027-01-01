@@ -21,7 +21,8 @@ export type AppSection =
   | "social"
   | "browser"
   | "trends"
-  | "darwin";
+  | "darwin"
+  | "guide";
 
 export interface Tag {
   id: string;
@@ -308,6 +309,7 @@ export interface AppSettings {
   theme: ThemeMode;
   accent: AccentTheme;
   motion_intensity: "hyper" | "snappy" | "reduced";
+  performance_mode?: "full_potential" | "balanced" | "eco";
   global_hotkey: string;
   default_sleep_mins: number;
   focus_shield_auto: boolean;
@@ -1367,6 +1369,14 @@ export interface TrendSettings {
   ai_engine: string;
   focus_niches: string[];
   geo: string;
+  time_window_hours?: number;
+  min_momentum?: number;
+  min_convergence?: number;
+  exclude_keywords?: string[];
+  darwin_min_momentum?: number;
+  darwin_max_absorb?: number;
+  max_clusters?: number;
+  source_weights?: Record<string, number>;
 }
 
 export interface TrendTimelineBucket {

@@ -17,6 +17,47 @@ use std::sync::{Arc, LazyLock};
 use tauri::{AppHandle, Emitter};
 use uuid::Uuid;
 
+static TREND_HTTP_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
+    reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(14))
+        .connect_timeout(std::time::Duration::from_secs(7))
+        .pool_max_idle_per_host(12)
+        .pool_idle_timeout(std::time::Duration::from_secs(90))
+        .tcp_keepalive(std::time::Duration::from_secs(30))
+        .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) PulseTrendRadar/3.1 (+https://github.com/DRWN-DEV/pulse)")
+        .build()
+        .unwrap_or_else(|_| reqwest::Client::new())
+});
+
+/// Source-normalized engagement percentile (0.0..=100.0) so Wikipedia's 100k pageviews and
+/// Hacker News's 300 points are compared on a truthful, mathematically calibrated scale!
+pub fn normalize_source_engagement(source_type: &str, raw_engagement: f64) -> f64 {
+    let raw = raw_engagement.max(0.0);
+    // Calibration reference (raw value that represents a strong ~70th-percentile hit on that platform)
+    let ref_scale: f64 = match source_type.trim().to_ascii_lowercase().as_str() {
+        "wikipedia_spikes" => 120_000.0,
+        "google_trends_rss" => 35_000.0,
+        "reddit_json" => 850.0,
+        "hackernews_api" => 260.0,
+        "github_trending" => 280.0,
+        "huggingface_trending" => 120.0,
+        "bluesky_trending" => 240.0,
+        "mastodon_trending" => 140.0,
+        "lobsters_json" => 120.0,
+        "devto_api" => 140.0,
+        "arxiv_live" => 100.0,
+        "rss_atom" => 110.0,
+        _ => 120.0,
+    };
+    if raw <= 0.0 {
+        return 15.0;
+    }
+    let ratio = raw / ref_scale;
+    // Smooth logarithmic curve: ratio=0.1 -> ~22, ratio=1.0 -> ~70, ratio=5.0 -> ~94, ratio=20.0 -> ~100
+    let score = 70.0 * (1.0 + ratio * 3.0).ln() / (4.0f64).ln();
+    score.clamp(10.0, 100.0)
+}
+
 static TREND_STOPWORDS: LazyLock<HashSet<&'static str>> = LazyLock::new(|| {
     [
         "the", "and", "for", "with", "that", "this", "from", "are", "was", "were", "have", "has",
@@ -28,6 +69,12 @@ static TREND_STOPWORDS: LazyLock<HashSet<&'static str>> = LazyLock::new(|| {
         "watch", "read", "news", "post", "thread", "video", "update", "launches", "launch",
         "introducing", "release", "released", "2024", "2025", "2026", "2027", "http", "https",
         "www", "com", "org", "net", "amp", "quot",
+        // Prevent false cross-source convergence on ultra-generic single nouns/verbs
+        "open", "data", "world", "people", "report", "shows", "says", "said", "time", "year",
+        "years", "work", "working", "build", "building", "code", "system", "users", "user",
+        "app", "apps", "web", "free", "full", "next", "back", "still", "need", "want", "good",
+        "great", "big", "high", "real", "live", "daily", "weekly", "month", "company", "global",
+        "market", "study", "paper", "model", "models", "tool", "tools", "project", "guide",
     ]
     .into_iter()
     .collect()
@@ -255,11 +302,20 @@ impl TrendEngine {
             }
         }
 
-        let client = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(14))
-            .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) PulseTrendRadar/2.0 (+https://github.com/DRWN-DEV/pulse)")
-            .build()
-            .map_err(|e| format!("HTTP client error: {e}"))?;
+        let client = TREND_HTTP_CLIENT.clone();
+        let perf_mode = self
+            .db
+            .get_setting("performance_mode")
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| "full_potential".to_string());
+        let sweep_concurrency: usize = match perf_mode.as_str() {
+            "eco" => 6,
+            "balanced" => 10,
+            _ => std::thread::available_parallelism()
+                .map(|n| (n.get() * 2).clamp(12, 20))
+                .unwrap_or(16),
+        };
 
         let geo = settings.geo.clone();
         let results: Vec<(TrendSource, Result<Vec<RawCollectedSignal>, String>)> =
@@ -271,7 +327,7 @@ impl TrendEngine {
                     (src, fetched)
                 }
             }))
-            .buffer_unordered(10)
+            .buffer_unordered(sweep_concurrency)
             .collect()
             .await;
 
@@ -334,11 +390,20 @@ impl TrendEngine {
         let now_iso = Utc::now().to_rfc3339();
         let _ = self.db.set_trend_last_sweep(&now_iso);
 
-        // Cluster recent 48h signals into cross-source Breakout Trend Clusters
-        let recent_signals = self.db.list_recent_trend_signals(48, 280)?;
-        let built_clusters = build_trend_clusters(&recent_signals, &settings.focus_niches);
+        // Cluster recent signals using user-customized window, exclude list, source weights & thresholds!
+        let window_h = settings.time_window_hours.clamp(6, 168);
+        let recent_signals = self.db.list_recent_trend_signals(window_h, 360)?;
+        let built_clusters = build_trend_clusters_with_options(
+            &recent_signals,
+            &settings.focus_niches,
+            &settings.exclude_keywords,
+            &settings.source_weights,
+            settings.min_momentum,
+            settings.min_convergence,
+        );
+        let max_keep = (settings.max_clusters as usize).clamp(8, 50);
         let mut persisted_clusters = Vec::new();
-        for c in built_clusters.into_iter().take(32) {
+        for c in built_clusters.into_iter().take(max_keep) {
             if let Ok(saved) = self.db.upsert_trend_cluster(&c) {
                 persisted_clusters.push(saved);
             }
@@ -354,9 +419,10 @@ impl TrendEngine {
                 .await;
         }
 
-        // Auto-absorb breakout trends straight into DARWIN's evolving Constellation Brain
+        // Auto-absorb high-signal breakout trends straight into DARWIN's evolving Constellation Brain
         if absorb_into_darwin && total_ingested > 0 {
-            let latest_clusters = self.db.list_trend_clusters(14).unwrap_or_default();
+            let cap = (settings.darwin_max_absorb as usize).clamp(4, 24);
+            let latest_clusters = self.db.list_trend_clusters(cap).unwrap_or_default();
             let _ = self.darwin.absorb_trend_clusters(&latest_clusters);
             if let Some(a) = app {
                 let _ = a.emit("pulse://darwin-updated", ());
@@ -1376,9 +1442,46 @@ pub fn build_trend_clusters(
     signals: &[TrendSignal],
     focus_niches: &[String],
 ) -> Vec<TrendCluster> {
+    build_trend_clusters_with_options(
+        signals,
+        focus_niches,
+        &[],
+        &HashMap::new(),
+        0.0,
+        1,
+    )
+}
+
+pub fn build_trend_clusters_with_options(
+    signals: &[TrendSignal],
+    focus_niches: &[String],
+    exclude_keywords: &[String],
+    source_weights: &HashMap<String, f64>,
+    min_momentum: f64,
+    min_convergence: i64,
+) -> Vec<TrendCluster> {
     if signals.is_empty() {
         return Vec::new();
     }
+    let excluded_lower: Vec<String> = exclude_keywords
+        .iter()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect();
+    let filtered_signals: Vec<&TrendSignal> = signals
+        .iter()
+        .filter(|sig| {
+            if excluded_lower.is_empty() {
+                return true;
+            }
+            let hay = format!("{} {}", sig.title, sig.summary).to_ascii_lowercase();
+            !excluded_lower.iter().any(|ex| hay.contains(ex))
+        })
+        .collect();
+    if filtered_signals.is_empty() {
+        return Vec::new();
+    }
+
     let niches_lower: Vec<String> = focus_niches
         .iter()
         .map(|s| s.trim().to_ascii_lowercase())
@@ -1387,7 +1490,7 @@ pub fn build_trend_clusters(
 
     // Step 1: Index signals by keyword to discover cross-source convergent themes
     let mut kw_to_sigs: HashMap<String, Vec<usize>> = HashMap::new();
-    for (idx, sig) in signals.iter().enumerate() {
+    for (idx, sig) in filtered_signals.iter().enumerate() {
         let mut seen_local = HashSet::new();
         for kw in &sig.keywords {
             if seen_local.insert(kw.clone()) {
@@ -1396,14 +1499,27 @@ pub fn build_trend_clusters(
         }
     }
 
-    // Score candidate cluster keys by cross-source convergence & total velocity
+    // Score candidate cluster keys by cross-source convergence & weighted velocity
     let mut candidate_keys: Vec<(String, Vec<usize>, f64)> = kw_to_sigs
         .into_iter()
         .filter(|(_, idxs)| idxs.len() >= 2)
         .map(|(kw, idxs)| {
-            let unique_sources: HashSet<&str> =
-                idxs.iter().map(|&i| signals[i].source_name.as_str()).collect();
-            let sum_vel: f64 = idxs.iter().map(|&i| signals[i].velocity_score).sum();
+            let unique_sources: HashSet<&str> = idxs
+                .iter()
+                .map(|&i| filtered_signals[i].source_name.as_str())
+                .collect();
+            let sum_vel: f64 = idxs
+                .iter()
+                .map(|&i| {
+                    let s = filtered_signals[i];
+                    let w = source_weights
+                        .get(&s.source_type)
+                        .copied()
+                        .unwrap_or(1.0)
+                        .clamp(0.25, 2.5);
+                    s.velocity_score * w
+                })
+                .sum();
             let is_bigram = kw.contains(' ');
             let niche_bonus = if niches_lower.iter().any(|n| kw.contains(n) || n.contains(&kw)) {
                 18.0
@@ -1412,14 +1528,14 @@ pub fn build_trend_clusters(
             };
             let score = sum_vel
                 + (unique_sources.len() as f64 * 32.0)
-                + if is_bigram { 16.0 } else { 0.0 }
+                + if is_bigram { 18.0 } else { 0.0 }
                 + niche_bonus;
             (kw, idxs, score)
         })
         .collect();
     candidate_keys.sort_by(|a, b| b.2.partial_cmp(&a.2).unwrap_or(std::cmp::Ordering::Equal));
 
-    let mut assigned = vec![false; signals.len()];
+    let mut assigned = vec![false; filtered_signals.len()];
     let mut clusters: Vec<TrendCluster> = Vec::new();
     let now = Utc::now().to_rfc3339();
 
@@ -1431,26 +1547,49 @@ pub fn build_trend_clusters(
         for &i in &fresh_idxs {
             assigned[i] = true;
         }
-        clusters.push(assemble_cluster(&kw, &fresh_idxs, signals, &niches_lower, &now));
-        if clusters.len() >= 22 {
+        clusters.push(assemble_cluster(
+            &kw,
+            &fresh_idxs,
+            &filtered_signals,
+            &niches_lower,
+            source_weights,
+            &now,
+        ));
+        if clusters.len() >= 26 {
             break;
         }
     }
 
     // Step 2: Promote top unassigned high-velocity breakout singles (e.g. Google Trends spikes / viral GitHub launches)
-    let mut singles: Vec<usize> = (0..signals.len()).filter(|&i| !assigned[i]).collect();
+    let mut singles: Vec<usize> = (0..filtered_signals.len()).filter(|&i| !assigned[i]).collect();
     singles.sort_by(|a, b| {
-        signals[*b]
-            .velocity_score
-            .partial_cmp(&signals[*a].velocity_score)
+        let wa = source_weights
+            .get(&filtered_signals[*a].source_type)
+            .copied()
+            .unwrap_or(1.0);
+        let wb = source_weights
+            .get(&filtered_signals[*b].source_type)
+            .copied()
+            .unwrap_or(1.0);
+        (filtered_signals[*b].velocity_score * wb)
+            .partial_cmp(&(filtered_signals[*a].velocity_score * wa))
             .unwrap_or(std::cmp::Ordering::Equal)
     });
-    for i in singles.into_iter().take(12) {
-        let sig = &signals[i];
+    for i in singles.into_iter().take(16) {
+        let sig = filtered_signals[i];
         let topic = sig.title.chars().take(68).collect::<String>();
-        clusters.push(assemble_cluster(&topic, &[i], signals, &niches_lower, &now));
+        clusters.push(assemble_cluster(
+            &topic,
+            &[i],
+            &filtered_signals,
+            &niches_lower,
+            source_weights,
+            &now,
+        ));
     }
 
+    let min_conv = min_convergence.max(1);
+    clusters.retain(|c| c.momentum_score >= min_momentum && c.convergence_count >= min_conv);
     clusters.sort_by(|a, b| {
         b.momentum_score
             .partial_cmp(&a.momentum_score)
@@ -1462,8 +1601,9 @@ pub fn build_trend_clusters(
 fn assemble_cluster(
     raw_topic: &str,
     idxs: &[usize],
-    signals: &[TrendSignal],
+    signals: &[&TrendSignal],
     niches_lower: &[String],
+    source_weights: &HashMap<String, f64>,
     now: &str,
 ) -> TrendCluster {
     let mut best_idx = idxs[0];
@@ -1472,21 +1612,30 @@ fn assemble_cluster(
     let mut kw_freq: HashMap<String, usize> = HashMap::new();
     let mut cat_freq: HashMap<&str, usize> = HashMap::new();
     let mut urls: Vec<String> = Vec::new();
-    let mut total_vel = 0.0;
+    let mut weighted_vel_sum = 0.0;
+    let mut weight_total = 0.0;
+    let mut total_prev_eng = 0.0;
     let mut total_delta = 0.0;
 
     for &i in idxs {
-        let s = &signals[i];
-        if s.velocity_score > best_vel {
-            best_vel = s.velocity_score;
+        let s = signals[i];
+        let w = source_weights
+            .get(&s.source_type)
+            .copied()
+            .unwrap_or(1.0)
+            .clamp(0.25, 2.5);
+        if s.velocity_score * w > best_vel {
+            best_vel = s.velocity_score * w;
             best_idx = i;
         }
-        total_vel += s.velocity_score;
-        total_delta += s.engagement_delta;
+        weighted_vel_sum += s.velocity_score * w;
+        weight_total += w;
+        total_delta += s.engagement_delta.max(0.0);
+        total_prev_eng += (s.engagement_score - s.engagement_delta).max(0.0);
         if !sources_set.contains(&s.source_name) {
             sources_set.push(s.source_name.clone());
         }
-        if urls.len() < 6 {
+        if urls.len() < 8 {
             urls.push(s.url.clone());
         }
         *cat_freq.entry(s.category.as_str()).or_insert(0) += 1;
@@ -1495,17 +1644,18 @@ fn assemble_cluster(
         }
     }
 
-    let avg_vel = total_vel / (idxs.len().max(1) as f64);
+    let avg_vel = weighted_vel_sum / weight_total.max(0.1);
     let convergence = sources_set.len() as i64;
     let niche_match = niches_lower.iter().any(|n| {
         raw_topic.to_ascii_lowercase().contains(n)
             || kw_freq.keys().any(|k| k.contains(n))
     });
-    let momentum = (avg_vel * 0.72
-        + (convergence.min(5) as f64 * 11.5)
-        + ((idxs.len().min(10) as f64) * 2.8)
-        + if niche_match { 8.0 } else { 0.0 })
-    .clamp(12.0, 99.5);
+    // Calibrated 0..100 momentum: base weighted velocity + cross-source confirmation + volume + focus niche boost
+    let momentum = (avg_vel * 0.68
+        + ((convergence.saturating_sub(1)).min(4) as f64 * 9.5)
+        + (((idxs.len().saturating_sub(1)).min(8) as f64) * 2.2)
+        + if niche_match { 6.5 } else { 0.0 })
+    .clamp(10.0, 99.5);
 
     let stage = if convergence >= 3 || momentum >= 82.0 {
         "breakout"
@@ -1544,15 +1694,17 @@ fn assemble_cluster(
         slug
     };
 
-    let vel_delta_pct = if total_delta > 0.0 {
-        (15.0 + total_delta.ln_1p() * 14.0).min(420.0)
-    } else if convergence >= 2 {
-        (38.0 * convergence as f64).min(280.0)
+    // Honest velocity delta: ONLY report real measured engagement growth %!
+    // Brand-new first-seen trends with zero prior sweep delta stay at 0.0 (displayed cleanly as "NEW").
+    let vel_delta_pct = if total_delta > 0.0 && total_prev_eng > 1.0 {
+        ((total_delta / total_prev_eng) * 100.0).clamp(0.1, 450.0)
+    } else if total_delta > 0.0 {
+        (total_delta.ln_1p() * 12.0).clamp(1.0, 250.0)
     } else {
-        (momentum * 0.45).round()
+        0.0
     };
 
-    let top_sig = &signals[best_idx];
+    let top_sig = signals[best_idx];
     TrendCluster {
         id: format!("tclust-{}", &Uuid::new_v4().to_string()[..10]),
         topic: topic_display,
@@ -1793,13 +1945,7 @@ pub fn extract_article_lead_snippet(html: &str) -> Option<String> {
 }
 
 async fn enrich_clusters_with_article_context(clusters: &[&TrendCluster]) -> HashMap<String, String> {
-    let Ok(client) = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_millis(4000))
-        .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) PulseTrendEnricher/2.1")
-        .build()
-    else {
-        return HashMap::new();
-    };
+    let client = TREND_HTTP_CLIENT.clone();
 
     let targets: Vec<(String, String)> = clusters
         .iter()
@@ -1976,5 +2122,53 @@ mod tests {
         assert!(lead.contains("32K context"));
         assert!(lead.contains("95 tokens per second"));
         assert!(!lead.contains("Cookie consent"));
+    }
+
+    #[test]
+    fn normalizes_source_scales_honestly_and_applies_custom_radar_filters() {
+        // Wikipedia massive raw pageviews should NOT dwarf a viral Hacker News / GitHub launch
+        let hn_norm = normalize_source_engagement("hackernews_api", 350.0);
+        let wiki_norm = normalize_source_engagement("wikipedia_pageviews", 1500.0);
+        assert!(hn_norm > 60.0 && hn_norm <= 100.0, "hn_norm={hn_norm}");
+        assert!(wiki_norm > 40.0 && wiki_norm <= 100.0, "wiki_norm={wiki_norm}");
+        assert!((hn_norm - wiki_norm).abs() < 35.0);
+
+        let now = Utc::now().to_rfc3339();
+        let make_sig = |id: &str, src_type: &str, src: &str, title: &str, vel: f64, delta: f64| TrendSignal {
+            id: id.into(),
+            source_id: src.into(),
+            source_name: src.into(),
+            source_type: src_type.into(),
+            category: "ai_tech".into(),
+            title: title.into(),
+            url: format!("https://example.com/{id}"),
+            summary: title.into(),
+            author: String::new(),
+            image_url: String::new(),
+            engagement_score: 250.0,
+            engagement_delta: delta,
+            velocity_score: vel,
+            keywords: extract_topic_keywords(title, title),
+            cluster_id: None,
+            first_seen_at: now.clone(),
+            last_seen_at: now.clone(),
+            seen_count: 1,
+        };
+
+        let sigs = vec![
+            make_sig("1", "hackernews_api", "HN", "NVFP4 Quantization Benchmark for Local GPUs", 76.0, 0.0),
+            make_sig("2", "github_trending", "GitHub", "Crypto Scam Pump Alert", 85.0, 0.0),
+        ];
+
+        let mut weights = HashMap::new();
+        weights.insert("hackernews_api".to_string(), 1.5);
+        let focus = vec!["NVFP4".to_string()];
+        let excludes = vec!["crypto".to_string()];
+        let clusters =
+            build_trend_clusters_with_options(&sigs, &focus, &excludes, &weights, 0.0, 1);
+        assert_eq!(clusters.len(), 1, "excluded keyword cluster must be filtered out");
+        assert!(clusters[0].topic.contains("NVFP4"));
+        // First-seen signal with 0.0 engagement delta must report honest 0.0% delta (never synthetic +76%)!
+        assert_eq!(clusters[0].velocity_delta_pct, 0.0);
     }
 }

@@ -411,6 +411,82 @@ impl Database {
         Ok(count)
     }
 
+    /// Bulk-clear DARWIN Vault stars either in a specific section (`domain` / `folder` / `tier`)
+    /// or across the ENTIRE Vault (`domain=None, folder=None, tier=None`).
+    /// Supports both recoverable soft-discard (`permanent=false`) and permanent wipe (`permanent=true`).
+    pub fn clear_darwin_vault_scope(
+        &self,
+        domain: Option<&str>,
+        folder: Option<&str>,
+        tier: Option<&str>,
+        permanent: bool,
+    ) -> Result<i64, String> {
+        let dom = domain
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("all"));
+        let fol = folder
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("all"));
+        let tr = tier
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("all"));
+
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let mut clauses: Vec<String> = vec!["discarded = 0".to_string()];
+        let mut binds: Vec<String> = Vec::new();
+        if let Some(d) = dom {
+            binds.push(d.to_string());
+            clauses.push(format!("LOWER(COALESCE(domain, 'General')) = LOWER(?{})", binds.len()));
+        }
+        if let Some(f) = fol {
+            binds.push(f.to_string());
+            clauses.push(format!("LOWER(COALESCE(folder, 'Inbox')) = LOWER(?{})", binds.len()));
+        }
+        if let Some(t) = tr {
+            binds.push(t.to_string());
+            clauses.push(format!("LOWER(COALESCE(tier, 'inbox')) = LOWER(?{})", binds.len()));
+        }
+        let where_sql = clauses.join(" AND ");
+
+        let select_sql = format!("SELECT id FROM darwin_nodes WHERE {where_sql}");
+        let ids: Vec<String> = {
+            let mut stmt = conn.prepare(&select_sql).map_err(|e| e.to_string())?;
+            let param_refs: Vec<&dyn rusqlite::ToSql> =
+                binds.iter().map(|s| s as &dyn rusqlite::ToSql).collect();
+            let rows = stmt
+                .query_map(param_refs.as_slice(), |r| r.get::<_, String>(0))
+                .map_err(|e| e.to_string())?;
+            rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?
+        };
+        if ids.is_empty() {
+            return Ok(0);
+        }
+
+        let now = Utc::now().to_rfc3339();
+        let mut count = 0i64;
+        for id in &ids {
+            if permanent {
+                let _ = conn.execute(
+                    "DELETE FROM darwin_edges WHERE source_id = ?1 OR target_id = ?1",
+                    params![id],
+                );
+                let n = conn
+                    .execute("DELETE FROM darwin_nodes WHERE id = ?1", params![id])
+                    .map_err(|e| e.to_string())?;
+                count += n as i64;
+            } else {
+                let n = conn
+                    .execute(
+                        "UPDATE darwin_nodes SET discarded = 1, updated_at = ?2 WHERE id = ?1 AND discarded = 0",
+                        params![id, now],
+                    )
+                    .map_err(|e| e.to_string())?;
+                count += n as i64;
+            }
+        }
+        Ok(count)
+    }
+
     pub fn restore_darwin_nodes(&self, ids: &[String]) -> Result<i64, String> {
         if ids.is_empty() {
             return Ok(0);

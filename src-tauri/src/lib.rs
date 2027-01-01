@@ -489,6 +489,7 @@ pub fn run() {
             commands::darwin_ask,
             commands::darwin_update_settings,
             commands::darwin_discard_nodes,
+            commands::darwin_clear_vault_scope,
             commands::darwin_restore_nodes,
             commands::darwin_list_discarded,
             commands::darwin_purge_trash,

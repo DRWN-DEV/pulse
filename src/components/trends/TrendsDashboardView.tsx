@@ -23,6 +23,7 @@ import {
   Radio,
   RefreshCw,
   Search,
+  SlidersHorizontal,
   Sparkles,
   Target,
   Trash2,
@@ -76,13 +77,141 @@ const AI_ENGINES = [
   { id: "ollama", label: "Ollama" },
 ];
 
+const formatVelocityBadge = (deltaPct: number, sparkline: number[]): { text: string; color: string } => {
+  const rounded = Math.round(deltaPct);
+  if ((sparkline?.length ?? 0) <= 1 && rounded === 0) {
+    return { text: "NEW", color: "#38BDF8" };
+  }
+  if (rounded > 0) return { text: `+${rounded}%`, color: "#34D399" };
+  if (rounded < 0) return { text: `${rounded}%`, color: "#FB7185" };
+  return { text: "0%", color: "#94A3B8" };
+};
+
+const RADAR_PRESETS: Array<{
+  id: string;
+  label: string;
+  desc: string;
+  patch: Partial<TrendSettings>;
+}> = [
+  {
+    id: "ai_builder",
+    label: "AI Builder",
+    desc: "Models, Agents, Rust, GitHub, arXiv & HuggingFace",
+    patch: {
+      focus_niches: ["AI", "LLM", "Agents", "Rust", "Local AI", "Open Source"],
+      time_window_hours: 48,
+      min_momentum: 30,
+      min_convergence: 1,
+      darwin_min_momentum: 55,
+      darwin_max_absorb: 10,
+      source_weights: {
+        hackernews_api: 1.35,
+        github_trending: 1.4,
+        huggingface_papers: 1.45,
+        arxiv_rss: 1.3,
+        reddit_json: 1.0,
+        wikipedia_pageviews: 0.75,
+      },
+    },
+  },
+  {
+    id: "viral_creator",
+    label: "Viral Creator",
+    desc: "Fast-moving culture, YouTube, Bluesky, Reddit & Google Trends",
+    patch: {
+      focus_niches: ["Creator", "TikTok", "YouTube", "AI Video", "Viral", "Tech"],
+      time_window_hours: 24,
+      min_momentum: 25,
+      min_convergence: 1,
+      darwin_min_momentum: 50,
+      darwin_max_absorb: 12,
+      source_weights: {
+        google_trends_rss: 1.4,
+        reddit_json: 1.3,
+        youtube_rss: 1.35,
+        bluesky_trends: 1.25,
+        wikipedia_pageviews: 1.15,
+        arxiv_rss: 0.65,
+      },
+    },
+  },
+  {
+    id: "dev_oss",
+    label: "Dev & OSS",
+    desc: "High-signal engineering releases, frameworks & security",
+    patch: {
+      focus_niches: ["Rust", "TypeScript", "Tauri", "DevTools", "Systems", "Security"],
+      time_window_hours: 72,
+      min_momentum: 35,
+      min_convergence: 1,
+      darwin_min_momentum: 60,
+      darwin_max_absorb: 8,
+      source_weights: {
+        github_trending: 1.5,
+        hackernews_api: 1.4,
+        lobsters_rss: 1.35,
+        devto_api: 1.2,
+        google_trends_rss: 0.7,
+      },
+    },
+  },
+  {
+    id: "all_balanced",
+    label: "All Signals (Balanced)",
+    desc: "Equal calibration across every enabled collector",
+    patch: {
+      time_window_hours: 48,
+      min_momentum: 0,
+      min_convergence: 1,
+      exclude_keywords: [],
+      darwin_min_momentum: 55,
+      darwin_max_absorb: 10,
+      max_clusters: 32,
+      source_weights: {},
+    },
+  },
+];
+
+const WEIGHTABLE_SOURCES: Array<{ id: string; label: string }> = [
+  { id: "hackernews_api", label: "Hacker News" },
+  { id: "github_trending", label: "GitHub Rising" },
+  { id: "huggingface_papers", label: "HuggingFace Papers" },
+  { id: "reddit_json", label: "Reddit" },
+  { id: "google_trends_rss", label: "Google Trends" },
+  { id: "arxiv_rss", label: "arXiv" },
+  { id: "producthunt_rss", label: "Product Hunt" },
+  { id: "wikipedia_pageviews", label: "Wikipedia Spikes" },
+  { id: "bluesky_trends", label: "Bluesky" },
+  { id: "devto_api", label: "Dev.to" },
+];
+
 const SparklineSvg: React.FC<{ points: number[]; color: string }> = ({ points, color }) => {
-  const vals = points.length >= 2 ? points : [45, 62, 74];
+  const w = 96;
+  const h = 28;
+  // Never fabricate a fake upward curve on first-seen clusters: render an honest single-point baseline!
+  if (!points || points.length < 2) {
+    const val = Math.max(0, Math.min(100, points?.[0] ?? 50));
+    const y = h - (val / 100) * (h - 6) - 3;
+    return (
+      <svg width={w} height={h} viewBox={`0 0 ${w} ${h}`} className="shrink-0 overflow-visible">
+        <line
+          x1="4"
+          y1={y.toFixed(1)}
+          x2={(w - 8).toFixed(1)}
+          y2={y.toFixed(1)}
+          stroke={color}
+          strokeWidth="1.5"
+          strokeDasharray="3 3"
+          opacity="0.5"
+        />
+        <circle cx={(w - 6).toFixed(1)} cy={y.toFixed(1)} r="3" fill={color} />
+      </svg>
+    );
+  }
+  const vals = points;
   const max = Math.max(100, ...vals);
   const min = Math.min(0, ...vals);
   const span = Math.max(1, max - min);
-  const w = 96;
-  const h = 28;
   const coords = vals.map((v, i) => {
     const x = (i / (vals.length - 1)) * w;
     const y = h - ((v - min) / span) * (h - 4) - 2;
@@ -136,6 +265,8 @@ export const TrendsDashboardView: React.FC = () => {
   const [clusterGridRef] = useAutoAnimate<HTMLDivElement>({ duration: 240, easing: "ease-out" });
   const [platformFilter, setPlatformFilter] = useState<string>("all");
   const [newNiche, setNewNiche] = useState("");
+  const [newExclude, setNewExclude] = useState("");
+  const [customizeOpen, setCustomizeOpen] = useState(false);
 
   // Add Source Form
   const [addingSource, setAddingSource] = useState(false);
@@ -150,7 +281,7 @@ export const TrendsDashboardView: React.FC = () => {
   const clusters = trendDashboard?.clusters ?? [];
   const signals = trendDashboard?.signals ?? [];
   const timeline = trendDashboard?.velocity_timeline ?? [];
-  const settings: TrendSettings = trendDashboard?.settings ?? {
+  const settings: TrendSettings = {
     auto_sync_enabled: true,
     sync_interval_mins: 180,
     auto_ai_synthesize: true,
@@ -158,6 +289,15 @@ export const TrendsDashboardView: React.FC = () => {
     ai_engine: "auto",
     focus_niches: ["AI", "Rust", "Creator Tools", "Automation"],
     geo: "US",
+    time_window_hours: 48,
+    min_momentum: 0,
+    min_convergence: 1,
+    exclude_keywords: [],
+    darwin_min_momentum: 55,
+    darwin_max_absorb: 10,
+    max_clusters: 32,
+    source_weights: {},
+    ...(trendDashboard?.settings ?? {}),
   };
 
   const handleUpdateSettings = async (patch: Partial<TrendSettings>) => {
@@ -226,11 +366,14 @@ export const TrendsDashboardView: React.FC = () => {
   };
 
   const handleDeepResearchTopic = (topic: string) => {
+    const detail = { query: topic, autoRun: true };
+    sessionStorage.setItem(
+      "pulse:pending_darwin_stage",
+      JSON.stringify({ mode: "research", ...detail })
+    );
     setSection("darwin");
     window.setTimeout(() => {
-      window.dispatchEvent(
-        new CustomEvent("pulse:darwin-deep-research", { detail: { query: topic } })
-      );
+      window.dispatchEvent(new CustomEvent("pulse:darwin-deep-research", { detail }));
     }, 90);
   };
 
@@ -857,6 +1000,23 @@ export const TrendsDashboardView: React.FC = () => {
           <div className="ml-auto flex items-center gap-1.5">
             <button
               type="button"
+              data-noca-label="Customize Trends Radar"
+              onClick={() => setCustomizeOpen((v) => !v)}
+              className={`flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[10.5px] font-semibold cursor-pointer transition-colors ${
+                customizeOpen
+                  ? "bg-cyan-500/20 text-cyan-200 border-cyan-400/45"
+                  : "hover:bg-white/5"
+              }`}
+              style={{
+                borderColor: customizeOpen ? undefined : "var(--border-subtle)",
+                color: customizeOpen ? undefined : "var(--text-secondary)",
+              }}
+            >
+              <SlidersHorizontal className="w-3 h-3 text-cyan-400" />
+              Customize Radar
+            </button>
+            <button
+              type="button"
               onClick={() => setSection("automations")}
               className="flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[10.5px] hover:bg-white/5 cursor-pointer"
               style={{ borderColor: "var(--border-subtle)", color: "var(--text-secondary)" }}
@@ -875,6 +1035,241 @@ export const TrendsDashboardView: React.FC = () => {
             </button>
           </div>
         </div>
+
+        {/* COLLAPSIBLE RADAR CUSTOMIZATION & DARWIN SYNERGY STUDIO */}
+        <AnimatePresence>
+          {customizeOpen && (
+            <motion.div
+              initial={{ opacity: 0, height: 0 }}
+              animate={{ opacity: 1, height: "auto" }}
+              exit={{ opacity: 0, height: 0 }}
+              transition={springs.snappy}
+              className="overflow-hidden"
+            >
+              <div
+                className="p-4 rounded-2xl border space-y-4"
+                style={{ backgroundColor: "var(--bg-surface)", borderColor: "rgba(34, 211, 238, 0.28)" }}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <SlidersHorizontal className="w-4 h-4 text-cyan-400" />
+                    <span className="text-[12.5px] font-bold">Trends Radar Calibration &amp; DARWIN Brain Synergy</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void handleRunSweep()}
+                    disabled={trendsSweeping}
+                    className="px-3 py-1 rounded-xl bg-cyan-500/20 border border-cyan-400/45 text-cyan-200 text-[11px] font-semibold flex items-center gap-1.5 cursor-pointer hover:bg-cyan-500/30 disabled:opacity-50"
+                  >
+                    <RefreshCw className={`w-3 h-3 ${trendsSweeping ? "animate-spin" : ""}`} />
+                    Apply &amp; Resweep Now
+                  </button>
+                </div>
+
+                {/* 1-Click Radar Presets */}
+                <div className="space-y-1.5">
+                  <div className="text-[10px] font-bold uppercase tracking-wider" style={{ color: "var(--text-muted)" }}>
+                    1-Click Radar Presets
+                  </div>
+                  <div className="grid grid-cols-2 lg:grid-cols-4 gap-2">
+                    {RADAR_PRESETS.map((preset) => (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        onClick={async () => {
+                          await handleUpdateSettings(preset.patch);
+                          pushToast(`Applied "${preset.label}" Radar preset — run a sweep to recalibrate clusters!`, "success");
+                        }}
+                        className="p-2.5 rounded-xl border text-left hover:border-cyan-400/50 hover:bg-cyan-500/8 cursor-pointer transition-colors"
+                        style={{ backgroundColor: "var(--bg-canvas)", borderColor: "var(--border-subtle)" }}
+                      >
+                        <div className="text-[11.5px] font-bold text-cyan-200">{preset.label}</div>
+                        <div className="text-[10px] mt-0.5 leading-snug" style={{ color: "var(--text-muted)" }}>
+                          {preset.desc}
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Signal Calibration Controls + DARWIN Quality Gate */}
+                <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3 text-[11px]">
+                  <label className="space-y-1">
+                    <span className="font-semibold block" style={{ color: "var(--text-secondary)" }}>
+                      Signal Time Window
+                    </span>
+                    <select
+                      value={settings.time_window_hours ?? 48}
+                      onChange={(e) => void handleUpdateSettings({ time_window_hours: Number(e.target.value) })}
+                      className="w-full h-8 px-2.5 rounded-xl border outline-none cursor-pointer"
+                      style={{ backgroundColor: "var(--bg-canvas)", borderColor: "var(--border-subtle)" }}
+                    >
+                      <option value={12}>Last 12 hours (Breaking)</option>
+                      <option value={24}>Last 24 hours (Daily)</option>
+                      <option value={48}>Last 48 hours (Default)</option>
+                      <option value={72}>Last 72 hours (3 Days)</option>
+                      <option value={168}>Last 7 days (Weekly)</option>
+                    </select>
+                  </label>
+
+                  <label className="space-y-1">
+                    <div className="flex justify-between font-semibold" style={{ color: "var(--text-secondary)" }}>
+                      <span>Min Cluster Momentum</span>
+                      <span className="font-mono text-cyan-300">{Math.round(settings.min_momentum ?? 0)}</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={80}
+                      step={5}
+                      value={settings.min_momentum ?? 0}
+                      onChange={(e) => void handleUpdateSettings({ min_momentum: Number(e.target.value) })}
+                      className="w-full accent-cyan-400 cursor-pointer"
+                    />
+                  </label>
+
+                  <label className="space-y-1">
+                    <span className="font-semibold block" style={{ color: "var(--text-secondary)" }}>
+                      Min Source Convergence
+                    </span>
+                    <select
+                      value={settings.min_convergence ?? 1}
+                      onChange={(e) => void handleUpdateSettings({ min_convergence: Number(e.target.value) })}
+                      className="w-full h-8 px-2.5 rounded-xl border outline-none cursor-pointer"
+                      style={{ backgroundColor: "var(--bg-canvas)", borderColor: "var(--border-subtle)" }}
+                    >
+                      <option value={1}>1+ Sources (All Valid Topics)</option>
+                      <option value={2}>2+ Converging Sources (Verified)</option>
+                      <option value={3}>3+ Converging Sources (Mega Breakouts)</option>
+                    </select>
+                  </label>
+
+                  <label className="space-y-1">
+                    <div className="flex justify-between font-semibold" style={{ color: "var(--text-secondary)" }}>
+                      <span>DARWIN Absorb Gate</span>
+                      <span className="font-mono text-emerald-300">
+                        ≥{Math.round(settings.darwin_min_momentum ?? 55)} · max {settings.darwin_max_absorb ?? 10}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="range"
+                        min={20}
+                        max={90}
+                        step={5}
+                        value={settings.darwin_min_momentum ?? 55}
+                        onChange={(e) =>
+                          void handleUpdateSettings({ darwin_min_momentum: Number(e.target.value) })
+                        }
+                        className="flex-1 accent-emerald-400 cursor-pointer"
+                        title="Minimum cluster momentum score required before auto-absorbing into DARWIN 3D Brain"
+                      />
+                      <input
+                        type="number"
+                        min={1}
+                        max={30}
+                        value={settings.darwin_max_absorb ?? 10}
+                        onChange={(e) =>
+                          void handleUpdateSettings({
+                            darwin_max_absorb: Math.max(1, Math.min(30, Number(e.target.value) || 10)),
+                          })
+                        }
+                        className="w-14 h-7 px-2 rounded-lg border font-mono text-center outline-none"
+                        style={{ backgroundColor: "var(--bg-canvas)", borderColor: "var(--border-subtle)" }}
+                        title="Max trend stars absorbed into DARWIN per sweep"
+                      />
+                    </div>
+                  </label>
+                </div>
+
+                {/* Excluded Keywords Blocklist */}
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <span className="text-[10.5px] font-semibold uppercase tracking-wider shrink-0 text-rose-300/85">
+                    Exclude Keywords (Noise Blocklist):
+                  </span>
+                  {(settings.exclude_keywords ?? []).map((kw) => (
+                    <span
+                      key={kw}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[10.5px] bg-rose-500/14 text-rose-200 border border-rose-500/30"
+                    >
+                      {kw}
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void handleUpdateSettings({
+                            exclude_keywords: (settings.exclude_keywords ?? []).filter((x) => x !== kw),
+                          })
+                        }
+                        className="hover:text-white cursor-pointer"
+                      >
+                        <X className="w-2.5 h-2.5" />
+                      </button>
+                    </span>
+                  ))}
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      const clean = newExclude.trim();
+                      const cur = settings.exclude_keywords ?? [];
+                      if (!clean || cur.includes(clean)) return;
+                      void handleUpdateSettings({ exclude_keywords: [...cur, clean] });
+                      setNewExclude("");
+                    }}
+                    className="inline-flex items-center gap-1"
+                  >
+                    <input
+                      value={newExclude}
+                      onChange={(e) => setNewExclude(e.target.value)}
+                      placeholder="+ Block keyword..."
+                      className="h-6 w-32 px-2 rounded-lg border text-[11px] outline-none"
+                      style={{ backgroundColor: "var(--bg-canvas)", borderColor: "var(--border-subtle)" }}
+                    />
+                  </form>
+                </div>
+
+                {/* Source Weight Boosters */}
+                <div className="space-y-1.5 pt-1">
+                  <div className="text-[10px] font-bold uppercase tracking-wider" style={{ color: "var(--text-muted)" }}>
+                    Collector Weight Multipliers (0.5× Mute → 2.0× Priority Boost)
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2">
+                    {WEIGHTABLE_SOURCES.map((src) => {
+                      const weight = settings.source_weights?.[src.id] ?? 1.0;
+                      return (
+                        <div
+                          key={src.id}
+                          className="px-2.5 py-1.5 rounded-xl border space-y-1"
+                          style={{ backgroundColor: "var(--bg-canvas)", borderColor: "var(--border-subtle)" }}
+                        >
+                          <div className="flex items-center justify-between text-[10px]">
+                            <span className="truncate font-medium">{src.label}</span>
+                            <span className="font-mono text-cyan-300">{weight.toFixed(1)}×</span>
+                          </div>
+                          <input
+                            type="range"
+                            min={0.5}
+                            max={2.0}
+                            step={0.1}
+                            value={weight}
+                            onChange={(e) =>
+                              void handleUpdateSettings({
+                                source_weights: {
+                                  ...(settings.source_weights ?? {}),
+                                  [src.id]: Number(e.target.value),
+                                },
+                              })
+                            }
+                            className="w-full h-1 accent-cyan-400 cursor-pointer"
+                          />
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
 
         {/* NAVIGATION TABS + FILTERS */}
         <div className="flex flex-wrap items-center justify-between gap-2.5">
@@ -1082,9 +1477,14 @@ export const TrendsDashboardView: React.FC = () => {
                               <span className="text-[18px] font-bold font-mono" style={{ color: st.text }}>
                                 {Math.round(cluster.momentum_score)}
                               </span>
-                              <span className="text-[10px] font-mono text-emerald-400">
-                                +{Math.round(cluster.velocity_delta_pct)}%
-                              </span>
+                              {(() => {
+                                const vb = formatVelocityBadge(cluster.velocity_delta_pct, cluster.sparkline);
+                                return (
+                                  <span className="text-[10px] font-mono font-semibold" style={{ color: vb.color }}>
+                                    {vb.text}
+                                  </span>
+                                );
+                              })()}
                             </div>
                             <SparklineSvg points={cluster.sparkline} color={st.text} />
                           </div>
@@ -1733,9 +2133,12 @@ export const TrendsDashboardView: React.FC = () => {
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
                   {[
                     { label: "Momentum", val: `${Math.round(selectedCluster.momentum_score)}/100`, color: "#22D3EE" },
-                    { label: "Velocity Surge", val: `+${Math.round(selectedCluster.velocity_delta_pct)}%`, color: "#34D399" },
+                    (() => {
+                      const vb = formatVelocityBadge(selectedCluster.velocity_delta_pct, selectedCluster.sparkline);
+                      return { label: "Velocity Delta", val: vb.text, color: vb.color };
+                    })(),
                     { label: "Opportunity", val: `${Math.round(selectedCluster.opportunity_score)}/100`, color: "#FBBF24" },
-                    { label: "Matched Signals", val: `${Math.max(selectedCluster.signal_count, selectedClusterSignals.length)}`, color: "#A78BFA" },
+                    { label: "Cluster Signals", val: `${selectedCluster.signal_count}`, color: "#A78BFA" },
                   ].map((m) => (
                     <div
                       key={m.label}

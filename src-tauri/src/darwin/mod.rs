@@ -202,16 +202,45 @@ impl DarwinManager {
         Ok(updated)
     }
 
-    /// Absorb breakout trend clusters directly from the Autonomous Trend Engine.
+    /// Absorb breakout trend clusters directly from the Autonomous Trend Engine,
+    /// honoring customizable DARWIN quality gates (`darwin_min_momentum`, `darwin_max_absorb`)
+    /// so DARWIN's 3D brain stays sharp, accurate, and high-signal.
     pub fn absorb_trend_clusters(&self, clusters: &[TrendCluster]) -> Result<i64, String> {
         let gen = self.db.get_darwin_generation();
+        let t_settings = self.db.get_trend_settings();
+        let min_mom = t_settings.darwin_min_momentum.clamp(0.0, 95.0);
+        let max_take = (t_settings.darwin_max_absorb as usize).clamp(1, 32);
         let mut added = 0i64;
-        for c in clusters.iter().take(16) {
+        let eligible: Vec<&TrendCluster> = if clusters.len() == 1 {
+            // Single explicit user-clicked "Absorb -> DARWIN" always succeeds regardless of threshold!
+            clusters.iter().collect()
+        } else {
+            let filtered: Vec<&TrendCluster> = clusters
+                .iter()
+                .filter(|c| c.momentum_score >= min_mom || c.convergence_count >= 2)
+                .take(max_take)
+                .collect();
+            if filtered.is_empty() {
+                clusters.iter().take(max_take.min(6)).collect()
+            } else {
+                filtered
+            }
+        };
+        for c in eligible {
             let sref = format!("trend:{}", c.slug);
+            let delta_str = if c.velocity_delta_pct.abs() < 0.05 && c.sparkline.len() <= 1 {
+                "NEW".to_string()
+            } else if c.velocity_delta_pct >= 0.0 {
+                format!("+{:.1}%", c.velocity_delta_pct)
+            } else {
+                format!("{:.1}%", c.velocity_delta_pct)
+            };
             let mut body_parts = vec![format!(
-                "Stage: {} · Momentum: {:.0}/100 · Cross-Source Convergence: {} ({})",
+                "Stage: {} · Momentum: {:.1}/100 ({}) · Signals: {} · Cross-Source Convergence: {} ({})",
                 c.stage,
                 c.momentum_score,
+                delta_str,
+                c.signal_count,
                 c.convergence_count,
                 c.sources.join(", ")
             )];
@@ -992,32 +1021,59 @@ impl DarwinManager {
             }
         }
 
-        // 2. Semantic + Concept Overlap Synapses (top 4 strongest neighbors)
+        // 2. Semantic + Concept Overlap Synapses (top 4 strongest neighbors) — Rayon multi-core parallelized!
         let star_concepts: HashSet<String> = star
             .concepts
             .iter()
             .map(|c| c.to_ascii_lowercase())
             .collect();
-        let mut scored: Vec<(&DarwinNode, f64, Vec<String>)> = Vec::new();
-        for other in all_nodes {
-            if other.id == star.id {
-                continue;
+        let mut scored: Vec<(&DarwinNode, f64, Vec<String>)> = if all_nodes.len() >= 32 {
+            use rayon::prelude::*;
+            all_nodes
+                .par_iter()
+                .filter(|other| other.id != star.id)
+                .filter_map(|other| {
+                    let cos = all_embs
+                        .get(&other.id)
+                        .map(|ov| cosine_sim(emb, ov))
+                        .unwrap_or(0.0);
+                    let shared: Vec<String> = other
+                        .concepts
+                        .iter()
+                        .filter(|c| star_concepts.contains(&c.to_ascii_lowercase()))
+                        .cloned()
+                        .collect();
+                    let hybrid = cos * 0.72 + (shared.len().min(4) as f64 * 0.14);
+                    if hybrid >= 0.36 || shared.len() >= 2 {
+                        Some((other, hybrid.clamp(0.32, 0.96), shared))
+                    } else {
+                        None
+                    }
+                })
+                .collect()
+        } else {
+            let mut v = Vec::new();
+            for other in all_nodes {
+                if other.id == star.id {
+                    continue;
+                }
+                let cos = all_embs
+                    .get(&other.id)
+                    .map(|ov| cosine_sim(emb, ov))
+                    .unwrap_or(0.0);
+                let shared: Vec<String> = other
+                    .concepts
+                    .iter()
+                    .filter(|c| star_concepts.contains(&c.to_ascii_lowercase()))
+                    .cloned()
+                    .collect();
+                let hybrid = cos * 0.72 + (shared.len().min(4) as f64 * 0.14);
+                if hybrid >= 0.36 || shared.len() >= 2 {
+                    v.push((other, hybrid.clamp(0.32, 0.96), shared));
+                }
             }
-            let cos = all_embs
-                .get(&other.id)
-                .map(|ov| cosine_sim(emb, ov))
-                .unwrap_or(0.0);
-            let shared: Vec<String> = other
-                .concepts
-                .iter()
-                .filter(|c| star_concepts.contains(&c.to_ascii_lowercase()))
-                .cloned()
-                .collect();
-            let hybrid = cos * 0.72 + (shared.len().min(4) as f64 * 0.14);
-            if hybrid >= 0.36 || shared.len() >= 2 {
-                scored.push((other, hybrid.clamp(0.32, 0.96), shared));
-            }
-        }
+            v
+        };
         scored.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
 
         for (other, weight, shared) in scored.into_iter().take(4) {
@@ -1047,6 +1103,31 @@ impl DarwinManager {
         permanent: bool,
     ) -> Result<DarwinDiscardResult, String> {
         let count = self.db.discard_darwin_nodes(ids, permanent)?;
+        let gen = self.db.get_darwin_generation();
+        let _ = self.rebuild_constellations(gen);
+        if let Some(a) = app {
+            let _ = a.emit("pulse://darwin-updated", ());
+            let _ = a.emit("pulse://external-data-mutated", ());
+        }
+        Ok(DarwinDiscardResult {
+            discarded_count: count,
+            permanent,
+        })
+    }
+
+    /// Bulk-clear a specific DARWIN Knowledge Vault section (`domain` / `folder` / `tier`)
+    /// OR wipe the entire Vault (`domain=None, folder=None, tier=None`).
+    pub fn clear_vault_scope(
+        &self,
+        app: Option<&AppHandle>,
+        domain: Option<&str>,
+        folder: Option<&str>,
+        tier: Option<&str>,
+        permanent: bool,
+    ) -> Result<DarwinDiscardResult, String> {
+        let count = self
+            .db
+            .clear_darwin_vault_scope(domain, folder, tier, permanent)?;
         let gen = self.db.get_darwin_generation();
         let _ = self.rebuild_constellations(gen);
         if let Some(a) = app {
@@ -1785,6 +1866,26 @@ mod tests {
             let org = darwin.auto_organize_vault(None).expect("organize vault");
             assert!(org.organized_count >= 4);
             assert!(org.domains_count >= 2);
+
+            // Section-scoped and full Knowledge Vault bulk deletion
+            let pre_nodes = db.list_darwin_nodes().expect("list before scope clear");
+            let first_dom = pre_nodes[0].domain.clone();
+            let cleared_sec = darwin
+                .clear_vault_scope(None, Some(&first_dom), None, None, false)
+                .expect("clear domain scope");
+            assert!(cleared_sec.discarded_count >= 1);
+            let after_sec = db.list_darwin_nodes().expect("list after domain clear");
+            assert!(!after_sec.iter().any(|n| n.domain == first_dom));
+
+            let cleared_all = darwin
+                .clear_vault_scope(None, None, None, None, true)
+                .expect("permanent clear all vault");
+            assert_eq!(
+                cleared_all.discarded_count as usize,
+                after_sec.len(),
+                "clear_vault_scope(None, None, None) must remove every remaining active star"
+            );
+            assert!(db.list_darwin_nodes().expect("empty vault").is_empty());
         });
 
         let _ = std::fs::remove_dir_all(&dir);

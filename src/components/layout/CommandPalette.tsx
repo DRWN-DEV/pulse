@@ -138,6 +138,12 @@ export const CommandPalette: React.FC = () => {
     const q = query.trim().toLowerCase();
     const all = [
       {
+        id: "act-guide",
+        label: "Open Pulse Guide & DARWIN Prompt Playbook [F1]",
+        icon: <Sparkles className="w-4 h-4 text-emerald-400" />,
+        run: () => setSection("guide"),
+      },
+      {
         id: "act-darwin",
         label: "Open DARWIN — Unified 3D Constellations & AI Chat [D / L]",
         icon: <Brain className="w-4 h-4 text-emerald-400" />,

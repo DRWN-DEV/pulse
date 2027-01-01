@@ -405,11 +405,17 @@ pub struct SystemMetrics {
     pub uptime_secs: u64,
 }
 
+fn default_performance_mode() -> String {
+    "full_potential".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppSettings {
     pub theme: String,
     pub accent: String,
     pub motion_intensity: String, // "hyper" | "snappy" | "reduced"
+    #[serde(default = "default_performance_mode")]
+    pub performance_mode: String, // "full_potential" | "balanced" | "eco"
     pub global_hotkey: String,
     pub default_sleep_mins: i64,
     pub focus_shield_auto: bool,
@@ -430,6 +436,7 @@ pub struct UpdateSettingsInput {
     pub theme: Option<String>,
     pub accent: Option<String>,
     pub motion_intensity: Option<String>,
+    pub performance_mode: Option<String>,
     pub global_hotkey: Option<String>,
     pub default_sleep_mins: Option<i64>,
     pub focus_shield_auto: Option<bool>,
@@ -1494,6 +1501,14 @@ pub struct TrendSettings {
     pub ai_engine: String,
     pub focus_niches: Vec<String>,
     pub geo: String,
+    pub time_window_hours: i64,
+    pub min_momentum: f64,
+    pub min_convergence: i64,
+    pub exclude_keywords: Vec<String>,
+    pub darwin_min_momentum: f64,
+    pub darwin_max_absorb: i64,
+    pub max_clusters: i64,
+    pub source_weights: std::collections::HashMap<String, f64>,
 }
 
 impl Default for TrendSettings {
@@ -1511,6 +1526,14 @@ impl Default for TrendSettings {
                 "Automation".to_string(),
             ],
             geo: "US".to_string(),
+            time_window_hours: 48,
+            min_momentum: 0.0,
+            min_convergence: 1,
+            exclude_keywords: Vec::new(),
+            darwin_min_momentum: 55.0,
+            darwin_max_absorb: 10,
+            max_clusters: 32,
+            source_weights: std::collections::HashMap::new(),
         }
     }
 }

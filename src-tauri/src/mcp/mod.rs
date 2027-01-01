@@ -91,6 +91,10 @@ impl McpManager {
         *self.app_handle.write().await = Some(app);
     }
 
+    pub async fn app_handle(&self) -> Option<AppHandle> {
+        self.app_handle.read().await.clone()
+    }
+
     pub async fn attach_automations(&self, mgr: crate::automations::AutomationManager) {
         *self.automations.write().await = Some(mgr);
     }

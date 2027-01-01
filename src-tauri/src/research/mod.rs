@@ -58,6 +58,35 @@ static RE_URL_IN_TEXT: LazyLock<Regex> =
 static RE_ARXIV_ENTRY: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?is)<entry>(.*?)</entry>").expect("arxiv entry regex"));
 
+/// Persistent HTTP/2 pooled client reused across all DARWIN Deep Research & web crawls.
+static RESEARCH_HTTP_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
+    reqwest::Client::builder()
+        .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36")
+        .pool_max_idle_per_host(12)
+        .tcp_keepalive(Duration::from_secs(30))
+        .connect_timeout(Duration::from_secs(7))
+        .timeout(Duration::from_secs(14))
+        .build()
+        .expect("research http client")
+});
+
+static OPENCLAW_PROBE_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
+    reqwest::Client::builder()
+        .pool_max_idle_per_host(4)
+        .timeout(Duration::from_millis(1200))
+        .build()
+        .expect("openclaw probe client")
+});
+
+static OPENCLAW_BRIDGE_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
+    reqwest::Client::builder()
+        .pool_max_idle_per_host(4)
+        .tcp_keepalive(Duration::from_secs(30))
+        .timeout(Duration::from_secs(35))
+        .build()
+        .expect("openclaw bridge client")
+});
+
 #[derive(Clone)]
 pub struct ResearchEngine {
     db: Database,
@@ -92,10 +121,8 @@ impl ResearchEngine {
 
         let (cli_detected, cli_path, cli_version) = detect_openclaw_cli();
 
-        let gateway_reachable = if let Ok(client) = reqwest::Client::builder()
-            .timeout(Duration::from_millis(1200))
-            .build()
-        {
+        let gateway_reachable = {
+            let client = &*OPENCLAW_PROBE_CLIENT;
             match client.get(format!("{gateway_url}/health")).send().await {
                 Ok(r) => r.status().is_success() || r.status().as_u16() == 401,
                 Err(_) => match client.get(&gateway_url).send().await {
@@ -103,8 +130,6 @@ impl ResearchEngine {
                     Err(_) => false,
                 },
             }
-        } else {
-            false
         };
 
         let mcp_connected = self
@@ -256,12 +281,7 @@ impl ResearchEngine {
             0,
         );
 
-        let client = reqwest::Client::builder()
-            .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36")
-            .connect_timeout(Duration::from_secs(7))
-            .timeout(Duration::from_secs(14))
-            .build()
-            .map_err(|e| format!("HTTP client error: {e}"))?;
+        let client = RESEARCH_HTTP_CLIENT.clone();
 
         // 2A. Optional OpenClaw Agent Bridge (runs when CLI is installed or Gateway is reachable)
         let mut openclaw_used = false;
@@ -330,9 +350,21 @@ impl ResearchEngine {
         }
 
         let mut sources = deduplicate_and_rank_sources(collected, query);
-        let crawl_cap: usize = match depth.as_str() {
-            "quick" => 4,
-            "deep" => 10,
+        let perf_mode = self
+            .db
+            .get_setting("performance_mode")
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| "full_potential".to_string());
+        let crawl_cap: usize = match (depth.as_str(), perf_mode.as_str()) {
+            ("quick", "eco") => 3,
+            ("quick", "full_potential") => 5,
+            ("quick", _) => 4,
+            ("deep", "eco") => 7,
+            ("deep", "full_potential") => 14,
+            ("deep", _) => 10,
+            (_, "eco") => 5,
+            (_, "full_potential") => 9,
             _ => 7,
         };
         sources.truncate(crawl_cap + 4);
@@ -407,7 +439,7 @@ impl ResearchEngine {
             if let Ok(master) = self
                 .darwin
                 .absorb_thought(
-                    None,
+                    app,
                     DarwinAbsorbInput {
                         title: master_title,
                         content: report_md.clone(),
@@ -665,12 +697,7 @@ impl ResearchEngine {
             collected.len(),
         );
 
-        let client = reqwest::Client::builder()
-            .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36")
-            .connect_timeout(Duration::from_secs(7))
-            .timeout(Duration::from_secs(14))
-            .build()
-            .map_err(|e| format!("HTTP client error: {e}"))?;
+        let client = RESEARCH_HTTP_CLIENT.clone();
 
         let mut openclaw_used = false;
         let mut openclaw_notes = String::new();
@@ -1387,29 +1414,25 @@ async fn run_openclaw_research_bridge(
 ) -> Option<(String, Vec<DeepResearchSource>)> {
     // 1. Try OpenClaw HTTP Gateway (OpenAI-compatible /v1/chat/completions or /api/agent)
     if status.gateway_reachable {
-        if let Ok(client) = reqwest::Client::builder()
-            .timeout(Duration::from_secs(35))
-            .build()
-        {
-            let url = format!("{}/v1/chat/completions", status.gateway_url);
-            let body = json!({
-                "model": "openclaw",
-                "messages": [{
-                    "role": "user",
-                    "content": format!("Perform {depth} web research on: {query}. Return concrete facts, numbers, and source URLs.")
-                }]
-            });
-            if let Ok(resp) = client.post(&url).json(&body).send().await {
-                if resp.status().is_success() {
-                    if let Ok(val) = resp.json::<Value>().await {
-                        if let Some(txt) = val
-                            .pointer("/choices/0/message/content")
-                            .and_then(|v| v.as_str())
-                            .filter(|s| s.trim().len() >= 40)
-                        {
-                            let srcs = extract_sources_from_openclaw_text(txt);
-                            return Some((txt.to_string(), srcs));
-                        }
+        let client = &*OPENCLAW_BRIDGE_CLIENT;
+        let url = format!("{}/v1/chat/completions", status.gateway_url);
+        let body = json!({
+            "model": "openclaw",
+            "messages": [{
+                "role": "user",
+                "content": format!("Perform {depth} web research on: {query}. Return concrete facts, numbers, and source URLs.")
+            }]
+        });
+        if let Ok(resp) = client.post(&url).json(&body).send().await {
+            if resp.status().is_success() {
+                if let Ok(val) = resp.json::<Value>().await {
+                    if let Some(txt) = val
+                        .pointer("/choices/0/message/content")
+                        .and_then(|v| v.as_str())
+                        .filter(|s| s.trim().len() >= 40)
+                    {
+                        let srcs = extract_sources_from_openclaw_text(txt);
+                        return Some((txt.to_string(), srcs));
                     }
                 }
             }

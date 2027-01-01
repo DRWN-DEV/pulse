@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { AnimatePresence, motion } from "motion/react";
 import {
   BarChart3,
+  BookOpen,
   Bot,
   Calendar,
   CalendarDays,
@@ -673,6 +674,21 @@ export const LeftRail: React.FC = () => {
             title="Switch Dark / Light theme (Hexagonal GPU View Transition)"
             aria-label="Toggle Dark or Light theme"
           />
+
+          <button
+            type="button"
+            data-noca-label="Pulse Guide and Playbook"
+            onClick={() => setSection("guide")}
+            className="w-9 h-9 rounded-xl flex items-center justify-center hover:bg-white/5 cursor-pointer transition-colors"
+            style={{
+              color: section === "guide" ? "#22D3EE" : "var(--text-muted)",
+              backgroundColor: section === "guide" ? "rgba(34, 211, 238, 0.14)" : undefined,
+            }}
+            title="Pulse Guide & DARWIN Prompt Playbook (F1)"
+            aria-label="Pulse Guide and Prompt Playbook"
+          >
+            <BookOpen className="w-4 h-4" />
+          </button>
 
           <button
             type="button"

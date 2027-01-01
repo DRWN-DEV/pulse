@@ -946,24 +946,151 @@ impl NocaManager {
         }
     }
 
+    /// Ensure the target `"browser"` or `"social"` WebView2 is awake, attached, and ready.
+    /// Automatically wakes hibernated tabs or opens a requested URL / Social account so DARWIN
+    /// never fails with "WebView is hibernated" or "No active tab is open"!
+    /// Returns `(webview_label, url, woke_or_opened)`.
+    pub async fn ensure_webview_awake_and_ready(
+        &self,
+        app: &AppHandle,
+        surface: &str,
+        tab_query: Option<&str>,
+        url_fallback: Option<&str>,
+        social_target: Option<&str>,
+    ) -> Result<(String, String, bool), String> {
+        let state = app.state::<crate::commands::AppState>();
+        let norm_surface = if surface.eq_ignore_ascii_case("social") {
+            "social"
+        } else {
+            "browser"
+        };
+
+        if norm_surface == "browser" {
+            let query_clean = tab_query.map(str::trim).filter(|s| !s.is_empty());
+            let url_clean = url_fallback.map(str::trim).filter(|s| !s.is_empty());
+
+            // Fast path: already awake & matching (zero delay!)
+            if query_clean.is_none() && url_clean.is_none() {
+                if let Some((lbl, url)) = state.browser.active_webview_label() {
+                    if app.get_webview(&lbl).is_some() {
+                        return Ok((lbl, url, false));
+                    }
+                }
+            }
+
+            if let Some((tab_id, _title, url, is_awake)) = state.browser.find_matching_tab(query_clean) {
+                if query_clean.is_some() && is_awake {
+                    if let Some((active_lbl, active_url)) = state.browser.active_webview_label() {
+                        if active_url == url && app.get_webview(&active_lbl).is_some() {
+                            return Ok((active_lbl, active_url, false));
+                        }
+                    }
+                }
+                let _ = app.emit(
+                    "pulse:copilot_ui",
+                    json!({
+                        "command": "wake_browser_tab",
+                        "payload": { "tab_id": tab_id }
+                    }),
+                );
+            } else {
+                let target_url = url_clean
+                    .or(query_clean.filter(|q| q.contains('.') || q.starts_with("http")))
+                    .unwrap_or("https://www.google.com");
+                let _ = app.emit(
+                    "pulse:copilot_ui",
+                    json!({
+                        "command": "open_browser_url",
+                        "payload": { "url": target_url }
+                    }),
+                );
+            }
+
+            // Wait up to 2.6s for BrowserView to mount/wake the WebView2 with live viewport bounds
+            let deadline = std::time::Instant::now() + Duration::from_millis(2600);
+            while std::time::Instant::now() < deadline {
+                if let Some((lbl, url)) = state.browser.active_webview_label() {
+                    if app.get_webview(&lbl).is_some() {
+                        tokio::time::sleep(Duration::from_millis(260)).await;
+                        return Ok((lbl, url, true));
+                    }
+                }
+                tokio::time::sleep(Duration::from_millis(120)).await;
+            }
+            return Err("Timed out waking Pulse Browser tab (ensure Pulse main window is visible).".to_string());
+        }
+
+        // Social surface auto-wake
+        let target_clean = social_target
+            .or(tab_query)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+
+        if target_clean.is_none() {
+            if let Some((lbl, url)) = state.social.active_webview_label() {
+                if app.get_webview(&lbl).is_some() {
+                    return Ok((lbl, url, false));
+                }
+            }
+        }
+
+        let accounts = state.db.list_social_accounts().unwrap_or_default();
+        let chosen = if let Some(q) = target_clean {
+            let ql = q.to_ascii_lowercase();
+            accounts.iter().find(|a| {
+                a.id.eq_ignore_ascii_case(q)
+                    || a.platform.to_ascii_lowercase().contains(&ql)
+                    || a.name.to_ascii_lowercase().contains(&ql)
+                    || a.account_label.to_ascii_lowercase().contains(&ql)
+            })
+        } else {
+            accounts.first()
+        };
+
+        let acc = chosen.ok_or_else(|| {
+            if let Some(q) = target_clean {
+                format!("No Social Space matching `{q}` was found. Add it in Social Spaces first.")
+            } else {
+                "No Social Spaces configured yet. Add a social account first.".to_string()
+            }
+        })?;
+
+        let _ = app.emit(
+            "pulse:copilot_ui",
+            json!({
+                "command": "navigate",
+                "payload": {
+                    "section": "social",
+                    "social_account_id": acc.id,
+                }
+            }),
+        );
+
+        let deadline = std::time::Instant::now() + Duration::from_millis(2600);
+        while std::time::Instant::now() < deadline {
+            if let Some((lbl, url)) = state.social.active_webview_label() {
+                if app.get_webview(&lbl).is_some() {
+                    tokio::time::sleep(Duration::from_millis(260)).await;
+                    return Ok((lbl, url, true));
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(120)).await;
+        }
+        Err(format!(
+            "Timed out waking Social Space `{}` (ensure Pulse main window is visible).",
+            acc.name
+        ))
+    }
+
     async fn dispatch_webview_observe(
         &self,
         app: &AppHandle,
         surface: &str,
         query: Option<&str>,
     ) -> Result<Value, String> {
-        let state = app.state::<crate::commands::AppState>();
-        let (wv_label, url) = if surface == "browser" {
-            state
-                .browser
-                .active_webview_label()
-                .ok_or_else(|| "No active Pulse Browser tab is currently open. Navigate to Browser or open a URL first.".to_string())?
-        } else {
-            state
-                .social
-                .active_webview_label()
-                .ok_or_else(|| "No active Social Space is currently open. Switch to a Social account first.".to_string())?
-        };
+        let (wv_label, url, woke_tab) = self
+            .ensure_webview_awake_and_ready(app, surface, None, None, None)
+            .await?;
 
         let wv = app
             .get_webview(&wv_label)
@@ -989,6 +1116,9 @@ impl NocaManager {
                 if let Some(obj) = val.as_object_mut() {
                     obj.entry("url").or_insert_with(|| json!(url));
                     obj.insert("surface".to_string(), json!(surface));
+                    if woke_tab {
+                        obj.insert("auto_woke_tab".to_string(), json!(true));
+                    }
                 }
                 Ok(val)
             }
@@ -1013,8 +1143,6 @@ impl NocaManager {
         merged: &Value,
         highlight: bool,
     ) -> Result<Value, String> {
-        let state = app.state::<crate::commands::AppState>();
-
         // Native URL navigation shortcut for Browser
         if surface == "browser" && matches!(web_action, "navigate" | "open_url" | "goto") {
             let url = merged
@@ -1042,17 +1170,19 @@ impl NocaManager {
             }));
         }
 
-        let (wv_label, _url) = if surface == "browser" {
-            state
-                .browser
-                .active_webview_label()
-                .ok_or_else(|| "No active Pulse Browser tab is open.".to_string())?
-        } else {
-            state
-                .social
-                .active_webview_label()
-                .ok_or_else(|| "No active Social Space is open.".to_string())?
-        };
+        let tab_hint = merged
+            .get("tab")
+            .or_else(|| merged.get("tab_query"))
+            .and_then(|v| v.as_str());
+        let url_hint = merged.get("url").and_then(|v| v.as_str());
+        let account_hint = merged
+            .get("account")
+            .or_else(|| merged.get("social_account"))
+            .and_then(|v| v.as_str());
+
+        let (wv_label, _url, _woke) = self
+            .ensure_webview_awake_and_ready(app, surface, tab_hint, url_hint, account_hint)
+            .await?;
 
         let wv = app
             .get_webview(&wv_label)

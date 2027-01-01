@@ -55,9 +55,8 @@ impl Database {
             PRAGMA foreign_keys = ON;
             PRAGMA busy_timeout = 5000;
             PRAGMA temp_store = MEMORY;
-            PRAGMA cache_size = -16000;
-            PRAGMA mmap_size = 67108864;
-            PRAGMA journal_size_limit = 16777216;
+            PRAGMA wal_autocheckpoint = 2000;
+            PRAGMA journal_size_limit = 33554432;
             ",
         )
         .map_err(|e| format!("SQLite pragmas failed: {e}"))?;
@@ -67,6 +66,12 @@ impl Database {
         };
         db.run_migrations()?;
         db.seed_if_empty()?;
+        let perf_mode = db
+            .get_setting("performance_mode")
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| "full_potential".to_string());
+        db.apply_performance_mode(&perf_mode);
         db.seed_default_automations_if_empty()?;
         let _ = db.ensure_studio_video_automation_seeded();
         db.repair_task_dates_and_times();
@@ -74,6 +79,43 @@ impl Database {
             let _ = c.execute_batch("PRAGMA optimize;");
         }
         Ok(db)
+    }
+
+    /// Dynamically tune SQLite RAM page cache & memory-mapped I/O from the user's real installed
+    /// system memory and chosen performance profile (`full_potential` | `balanced` | `eco`).
+    pub fn apply_performance_mode(&self, mode: &str) {
+        let total_ram_gb = sysinfo::System::new_with_specifics(
+            sysinfo::RefreshKind::nothing()
+                .with_memory(sysinfo::MemoryRefreshKind::nothing().with_ram()),
+        )
+        .map(|s| s.total_memory() / 1_073_741_824)
+        .unwrap_or(16);
+
+        let (cache_kb, mmap_bytes): (i64, i64) = match mode.trim().to_ascii_lowercase().as_str() {
+            "eco" => (-12_288, 33_554_432), // 12 MB RAM cache, 32 MB mmap
+            "balanced" => {
+                if total_ram_gb >= 16 {
+                    (-32_768, 134_217_728) // 32 MB cache, 128 MB mmap
+                } else {
+                    (-16_384, 67_108_864)
+                }
+            }
+            _ => {
+                // Full Potential: hardware-adaptive RAM page cache & memory-mapped I/O
+                if total_ram_gb >= 32 {
+                    (-131_072, 536_870_912) // 128 MB cache, 512 MB mmap
+                } else if total_ram_gb >= 16 {
+                    (-65_536, 268_435_456) // 64 MB cache, 256 MB mmap
+                } else {
+                    (-32_768, 134_217_728) // 32 MB cache, 128 MB mmap
+                }
+            }
+        };
+        if let Ok(c) = self.conn.lock() {
+            let _ = c.execute_batch(&format!(
+                "PRAGMA cache_size = {cache_kb}; PRAGMA mmap_size = {mmap_bytes};"
+            ));
+        }
     }
 
     /// Lightweight integer check incremented automatically by SQLite whenever an EXTERNAL
@@ -1177,6 +1219,7 @@ impl Database {
             ("theme", "dark"),
             ("accent", "indigo"),
             ("motion_intensity", "hyper"),
+            ("performance_mode", "full_potential"),
             ("global_hotkey", "Ctrl+Shift+Space"),
             ("default_sleep_mins", "15"),
             ("focus_shield_auto", "true"),
