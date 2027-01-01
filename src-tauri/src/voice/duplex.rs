@@ -72,12 +72,12 @@ impl FarEndPlaybackRef {
 
     pub fn set_duck_gain(&self, gain: f32) {
         self.duck_gain_bits
-            .store(gain.clamp(0.05, 1.0).to_bits(), Ordering::Relaxed);
+            .store(gain.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
     }
 
     #[inline]
     pub fn duck_gain(&self) -> f32 {
-        f32::from_bits(self.duck_gain_bits.load(Ordering::Relaxed)).clamp(0.05, 1.0)
+        f32::from_bits(self.duck_gain_bits.load(Ordering::Relaxed)).clamp(0.0, 1.0)
     }
 
     pub fn push_16k_block(&self, block: &[f32]) {
@@ -155,6 +155,11 @@ impl FarEndPlaybackRef {
 
     pub fn is_actively_playing(&self) -> bool {
         self.active_sources.load(Ordering::Relaxed) > 0
+    }
+
+    /// Drain up to `max_samples` from the far-end playback ring (fallback render tap when WASAPI loopback is absent).
+    pub fn take_recent_block(&self, max_samples: usize) -> Vec<f32> {
+        self.snapshot_tail(max_samples)
     }
 
     fn snapshot_tail(&self, max_len: usize) -> Vec<f32> {

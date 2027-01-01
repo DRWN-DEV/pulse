@@ -188,6 +188,20 @@ impl BrowserManager {
         Some((lbl, tab.url.clone()))
     }
 
+    pub fn is_active_webview_visible(&self) -> bool {
+        let Ok(rt) = self.inner.lock() else {
+            return false;
+        };
+        let Some(active_id) = rt.active_tab_id.as_deref() else {
+            return false;
+        };
+        rt.tabs
+            .iter()
+            .find(|t| t.id == active_id)
+            .map(|t| t.visible && t.webview_label.is_some() && t.url != NEWTAB_URL)
+            .unwrap_or(false)
+    }
+
     pub fn list_tabs(&self) -> Vec<BrowserTab> {
         let rt = match self.inner.lock() {
             Ok(g) => g,

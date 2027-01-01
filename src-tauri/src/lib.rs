@@ -9,6 +9,7 @@ pub mod mcp;
 pub mod models;
 pub mod nlp;
 pub mod noca;
+pub mod os_agent;
 pub mod research;
 pub mod social;
 pub mod system;

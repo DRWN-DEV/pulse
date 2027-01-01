@@ -1679,7 +1679,7 @@ export interface VoiceConfig {
   global_voice_hotkey: string;
   volume: number;
   input_device?: string | null;
-  audio_output_profile?: "auto" | "headphones" | "speakers" | string;
+  audio_output_profile?: "auto" | "headphones" | "speakers" | "safe" | string;
   barge_in_sensitivity?: "high" | "balanced" | "low" | string;
 }
 
@@ -1721,6 +1721,10 @@ export interface VoiceStatus {
   muted: boolean;
   speaking: boolean;
   last_error: string | null;
+  aec3_active?: boolean;
+  loopback_active?: boolean;
+  aec_erle_db?: number;
+  aec_delay_ms?: number;
   config: VoiceConfig;
   custom_voices: CustomVoiceProfile[];
 }

@@ -2002,6 +2002,15 @@ pub struct VoiceStatus {
     pub muted: bool,
     pub speaking: bool,
     pub last_error: Option<String>,
+    /// Live WebRTC AEC3 + WASAPI System Loopback telemetry (0 MB GPU VRAM)
+    #[serde(default)]
+    pub aec3_active: bool,
+    #[serde(default)]
+    pub loopback_active: bool,
+    #[serde(default)]
+    pub aec_erle_db: f32,
+    #[serde(default)]
+    pub aec_delay_ms: i32,
     pub config: VoiceConfig,
     pub custom_voices: Vec<CustomVoiceProfile>,
 }

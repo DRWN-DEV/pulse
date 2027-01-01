@@ -766,6 +766,26 @@ pub fn execute_screen_action(screen_action: &str, merged: &Value) -> Result<Valu
     }
 }
 
+/// Find the first visible desktop window whose title contains `needle` (case-insensitive).
+pub fn find_matching_window_hwnd(needle: &str) -> Option<(isize, String)> {
+    #[cfg(windows)]
+    {
+        let q = needle.trim().to_ascii_lowercase();
+        if q.is_empty() {
+            return None;
+        }
+        let wins = win_impl::enumerate_visible_windows(None);
+        wins.into_iter()
+            .find(|w| w.title.to_ascii_lowercase().contains(&q))
+            .map(|w| (w.hwnd_raw, w.title))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = needle;
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

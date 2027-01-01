@@ -8,6 +8,7 @@
 //! - 0 MB GPU VRAM · <1 MB idle RAM · <12 ms round-trip
 
 pub mod screen;
+pub mod uia;
 
 use crate::db::Database;
 use crate::models::{NocaAuditEntry, NocaConfig, NocaStatus};
@@ -189,6 +190,7 @@ impl NocaManager {
             "browser" | "web" | "page" => "browser",
             "social" | "social_space" => "social",
             "screen" | "desktop" | "os" | "monitor" | "windows" => "screen",
+            "uia" | "windows_uia" | "accessibility" => "uia",
             _ => "app",
         };
 
@@ -198,8 +200,17 @@ impl NocaManager {
         if effective == "social" && !cfg.allow_social_control {
             return Err("NOCA Social Space WebView control is disabled in Settings.".to_string());
         }
-        if effective == "screen" && !cfg.allow_screen_control {
+        if (effective == "screen" || effective == "uia") && !cfg.allow_screen_control {
             return Err("NOCA OS Screen Control is disabled in Settings.".to_string());
+        }
+
+        if effective == "uia" {
+            let q = query.map(str::to_string);
+            return tokio::task::spawn_blocking(move || {
+                uia::observe_uia_tree(None, q.as_deref(), 50)
+            })
+            .await
+            .map_err(|e| format!("UIA observe worker failed: {e}"))?;
         }
 
         if effective == "screen" {
@@ -338,22 +349,25 @@ impl NocaManager {
 
         // Flatten optional nested `payload` so both `drive_ui(command, payload)` and `noca_act(action, ...)` work seamlessly!
         let merged = merge_action_payload(req, &action);
-        let target_surface = merged
+        let explicit_surface = merged
             .get("surface")
             .or_else(|| merged.get("controller"))
             .and_then(|v| v.as_str())
-            .map(|s| s.to_ascii_lowercase())
-            .unwrap_or_else(|| {
-                if action.starts_with("browser_") {
-                    "browser".to_string()
-                } else if action.starts_with("social_") {
-                    "social".to_string()
-                } else if action.starts_with("screen_") {
-                    "screen".to_string()
-                } else {
-                    "app".to_string()
-                }
-            });
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty() && s != "auto");
+        let target_surface = explicit_surface.clone().unwrap_or_else(|| {
+            if action.starts_with("browser_") {
+                "browser".to_string()
+            } else if action.starts_with("social_") {
+                "social".to_string()
+            } else if action.starts_with("screen_") {
+                "screen".to_string()
+            } else if action.starts_with("uia_") {
+                "uia".to_string()
+            } else {
+                "auto".to_string()
+            }
+        });
 
         // External Separation-of-Authority Policy Check (enforced strictly OUTSIDE the LLM!)
         if let Err(policy_err) = enforce_noca_policy(cfg, &action, &target_surface, &merged) {
@@ -517,6 +531,38 @@ impl NocaManager {
             };
         }
 
+        // Controller 3B: Native Windows UI Automation (click/type inside ANY desktop app by element name!)
+        if target_surface == "uia" || target_surface == "windows_uia" || action.starts_with("uia_") {
+            let uia_action = action.strip_prefix("uia_").unwrap_or(&action).to_string();
+            let tgt = merged
+                .get("label")
+                .or_else(|| merged.get("target"))
+                .or_else(|| merged.get("text"))
+                .and_then(|v| v.as_str())
+                .map(str::to_string);
+            let rid = merged.get("ref").and_then(|v| v.as_str()).map(str::to_string);
+            let win_q = merged.get("window").and_then(|v| v.as_str()).map(str::to_string);
+            let val = merged
+                .get("value")
+                .or_else(|| merged.get("text"))
+                .and_then(|v| v.as_str())
+                .map(str::to_string);
+            let submit = merged.get("submit").and_then(|v| v.as_bool()).unwrap_or(false);
+            let uia_res = tokio::task::spawn_blocking(move || {
+                uia::act_uia_element(
+                    &uia_action,
+                    tgt.as_deref(),
+                    rid.as_deref(),
+                    win_q.as_deref(),
+                    val.as_deref(),
+                    submit,
+                )
+            })
+            .await
+            .map_err(|e| format!("UIA worker failed: {e}"))?;
+            return uia_res;
+        }
+
         let app = self
             .app_handle
             .read()
@@ -524,15 +570,85 @@ impl NocaManager {
             .clone()
             .ok_or_else(|| "Pulse UI window is not attached (headless mode).".to_string())?;
 
+        // Smart Auto-Surface Cascade: when `surface` is `"auto"` / unspecified for interactive actions
+        // (`click`, `double_click`, `type`, `scroll`, `press_key`, `back`, `forward`, `refresh`),
+        // try the currently visible WebView2 (Browser or Social) FIRST before React App DOM & Windows UIA!
+        // Fixes "click Product Hunt" on a live Pulse Browser webpage doing nothing because `surface` defaulted to `"app"`!
+        let is_cascadable = explicit_surface.is_none()
+            && target_surface == "auto"
+            && matches!(
+                action.as_str(),
+                "click" | "double_click" | "type" | "scroll" | "press_key" | "back" | "forward" | "refresh"
+            );
+        let ref_str = merged.get("ref").and_then(|v| v.as_str()).unwrap_or("");
+        let ref_forces_app = ref_str.starts_with("@e");
+        let ref_forces_wv = ref_str.starts_with("@w");
+        let ref_forces_uia = ref_str.starts_with("@u");
+
+        if ref_forces_uia && cfg.allow_screen_control {
+            let rid = ref_str.to_string();
+            let act_c = action.clone();
+            let val = merged.get("value").and_then(|v| v.as_str()).map(str::to_string);
+            let submit = merged.get("submit").and_then(|v| v.as_bool()).unwrap_or(false);
+            return tokio::task::spawn_blocking(move || {
+                uia::act_uia_element(&act_c, None, Some(&rid), None, val.as_deref(), submit)
+            })
+            .await
+            .map_err(|e| format!("UIA ref worker failed: {e}"))?;
+        }
+
         // Controller 2: WebView2 Browser & Social live DOM actions!
-        let result = if target_surface == "browser" || target_surface == "social" {
+        let result = if target_surface == "browser" || target_surface == "social" || ref_forces_wv {
+            let surf = if ref_forces_wv && target_surface == "auto" {
+                let state = app.state::<crate::commands::AppState>();
+                if state.browser.is_active_webview_visible() {
+                    "browser"
+                } else {
+                    "social"
+                }
+            } else {
+                target_surface.as_str()
+            };
             let web_action = action
                 .strip_prefix("browser_")
                 .or_else(|| action.strip_prefix("social_"))
                 .unwrap_or(&action);
-            self.dispatch_webview_action(&app, &target_surface, web_action, &merged, cfg.highlight_actions)
+            self.dispatch_webview_action(&app, surf, web_action, &merged, cfg.highlight_actions)
                 .await
         } else {
+            // Auto-cascade Step 1: If Browser or Social WebView2 is visibly front-and-center, try it FIRST!
+            let mut cascade_hit: Option<Result<Value, String>> = None;
+            let mut browser_candidates: Option<Value> = None;
+            if is_cascadable && !ref_forces_app {
+                let state = app.state::<crate::commands::AppState>();
+                if cfg.allow_browser_control && state.browser.is_active_webview_visible() {
+                    if let Ok(wv_val) = self
+                        .dispatch_webview_action(&app, "browser", &action, &merged, cfg.highlight_actions)
+                        .await
+                    {
+                        if wv_val.get("ok").and_then(|b| b.as_bool()) == Some(true) {
+                            cascade_hit = Some(Ok(wv_val));
+                        } else {
+                            browser_candidates = wv_val.get("visible_candidates").cloned();
+                        }
+                    }
+                } else if cfg.allow_social_control && state.social.is_active_webview_visible() {
+                    if let Ok(wv_val) = self
+                        .dispatch_webview_action(&app, "social", &action, &merged, cfg.highlight_actions)
+                        .await
+                    {
+                        if wv_val.get("ok").and_then(|b| b.as_bool()) == Some(true) {
+                            cascade_hit = Some(Ok(wv_val));
+                        } else {
+                            browser_candidates = wv_val.get("visible_candidates").cloned();
+                        }
+                    }
+                }
+            }
+
+            if let Some(hit) = cascade_hit {
+                hit
+            } else {
             // Controller 1: Pulse Desktop React UI Controller!
             let mut payload = merged.clone();
             let mut effective_action = action.clone();
@@ -646,6 +762,7 @@ impl NocaManager {
                     if let Some(lbl) = merged
                         .get("label")
                         .or_else(|| merged.get("target"))
+                        .or_else(|| merged.get("text"))
                         .and_then(|v| v.as_str())
                     {
                         if let Ok(resolved) =
@@ -695,7 +812,42 @@ impl NocaManager {
                     }
                 }
             }
+
+            // Auto-cascade Step 3: If STILL not found in Browser/Social/Pulse React UI,
+            // fall back to Native Windows UI Automation across any open desktop app / Taskbar!
+            let still_failed = app_res
+                .as_ref()
+                .ok()
+                .and_then(|v| v.get("ok").and_then(|b| b.as_bool()))
+                == Some(false);
+            if still_failed && is_cascadable && cfg.allow_screen_control && !ref_forces_app {
+                let lbl_opt = merged
+                    .get("label")
+                    .or_else(|| merged.get("target"))
+                    .or_else(|| merged.get("text"))
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string);
+                if let Some(lbl) = lbl_opt {
+                    let act_c = action.clone();
+                    let val_c = merged.get("value").and_then(|v| v.as_str()).map(str::to_string);
+                    let sub_c = merged.get("submit").and_then(|v| v.as_bool()).unwrap_or(false);
+                    if let Ok(Ok(uia_val)) = tokio::task::spawn_blocking(move || {
+                        uia::act_uia_element(&act_c, Some(&lbl), None, None, val_c.as_deref(), sub_c)
+                    })
+                    .await
+                    {
+                        if uia_val.get("ok").and_then(|b| b.as_bool()) == Some(true) {
+                            app_res = Ok(uia_val);
+                        } else if let (Ok(ref mut v), Some(bc)) = (&mut app_res, browser_candidates) {
+                            if let Some(obj) = v.as_object_mut() {
+                                obj.insert("browser_visible_candidates".to_string(), bc);
+                            }
+                        }
+                    }
+                }
+            }
             app_res
+            }
         };
 
         let elapsed = started.elapsed().as_millis() as u64;
@@ -995,7 +1147,7 @@ pub fn enforce_noca_policy(
     if surface == "social" && !cfg.allow_social_control {
         return Err("Policy blocked: Social Space WebView control is disabled in NOCA settings.".to_string());
     }
-    if (surface == "screen" || action.starts_with("screen_")) && !cfg.allow_screen_control {
+    if (surface == "screen" || surface == "uia" || surface == "windows_uia" || action.starts_with("screen_") || action.starts_with("uia_")) && !cfg.allow_screen_control {
         return Err("Policy blocked: Full-Screen OS control is disabled in NOCA settings.".to_string());
     }
 
@@ -1121,7 +1273,7 @@ pub fn build_webview_noca_act_js(
     let act_json = serde_json::to_string(web_action).unwrap_or_else(|_| "\"click\"".to_string());
     let args_json = serde_json::to_string(merged).unwrap_or_else(|_| "{}".to_string());
     format!(
-        r#"(function(){{
+        r##"(function(){{
   const reqId = {req_json};
   const surface = {surf_json};
   const act = {act_json};
@@ -1145,22 +1297,72 @@ pub fn build_webview_noca_act_js(
       setTimeout(() => {{ box.remove(); }}, 820);
     }} catch(_) {{}}
   }}
+  function compositeText(el) {{
+    const parts = [
+      el.innerText || "",
+      el.getAttribute("aria-label") || "",
+      el.getAttribute("title") || "",
+      el.getAttribute("placeholder") || "",
+      el.getAttribute("alt") || "",
+      (el.querySelector && el.querySelector("h1,h2,h3,h4,img[alt]") ? (el.querySelector("h1,h2,h3,h4")?.innerText || el.querySelector("img[alt]")?.getAttribute("alt") || "") : "")
+    ];
+    return parts.join(" ").replace(/\s+/g, " ").trim().toLowerCase();
+  }}
+  function visibleLabel(el) {{
+    const raw = (el.innerText || el.getAttribute("aria-label") || el.getAttribute("title") || el.getAttribute("placeholder") || el.tagName || "").replace(/\s+/g, " ").trim();
+    return raw.slice(0, 72);
+  }}
+  function listVisibleCandidates() {{
+    const vw = window.innerWidth || 1280, vh = window.innerHeight || 800;
+    const out = [];
+    for (const el of document.querySelectorAll('a[href],button,[role="button"],[role="link"],[role="tab"],h3')) {{
+      if (out.length >= 8) break;
+      const r = el.getBoundingClientRect();
+      if (r.width < 4 || r.height < 4 || r.bottom < 0 || r.top > vh || r.right < 0 || r.left > vw) continue;
+      const l = visibleLabel(el);
+      if (l && !out.includes(l)) out.push(l);
+    }}
+    return out;
+  }}
   function findEl() {{
     const ref = args.ref || "";
     if (ref && window.__pulseNocaMap && window.__pulseNocaMap[ref] && document.contains(window.__pulseNocaMap[ref])) return window.__pulseNocaMap[ref];
     if (args.selector) {{ try {{ const q = document.querySelector(args.selector); if (q) return q; }} catch(_) {{}} }}
-    const lbl = String(args.label || args.text || "").toLowerCase().trim();
+    const lbl = String(args.label || args.target || args.text || "").toLowerCase().trim();
     if (lbl) {{
-      const cands = Array.from(document.querySelectorAll('a,button,input,textarea,select,[role="button"],[role="tab"],[role="link"],[contenteditable="true"]'));
-      let best = null;
+      const vw = window.innerWidth || 1280, vh = window.innerHeight || 800;
+      const tokens = lbl.split(/[^a-z0-9]+/).filter((w) => w.length >= 2 && !["the","link","button","tab","result","website","page","site"].includes(w));
+      const compactLbl = lbl.replace(/[^a-z0-9]/g, "");
+      const cands = Array.from(document.querySelectorAll('a[href],a,button,input,textarea,select,[role="button"],[role="tab"],[role="link"],[role="menuitem"],[contenteditable="true"],h1,h2,h3'));
+      let best = null, bestScore = 0;
       for (const el of cands) {{
         const r = el.getBoundingClientRect();
         if (r.width < 3 || r.height < 3) continue;
-        const t = (el.getAttribute("aria-label") || el.getAttribute("placeholder") || el.getAttribute("title") || el.innerText || "").replace(/\s+/g," ").trim().toLowerCase();
-        if (t === lbl) return el;
-        if (!best && t.includes(lbl)) best = el;
+        const st = getComputedStyle(el);
+        if (st.visibility === "hidden" || st.display === "none" || parseFloat(st.opacity) < 0.05) continue;
+        const txt = compositeText(el);
+        const href = String(el.getAttribute("href") || "").toLowerCase();
+        let sc = 0;
+        if (txt === lbl) sc = 100;
+        else if (txt.startsWith(lbl)) sc = 88;
+        else if ((" " + txt + " ").includes(" " + lbl + " ")) sc = 82;
+        else if (txt.includes(lbl)) sc = 74;
+        else if (tokens.length > 0 && tokens.every((tk) => txt.includes(tk))) sc = 68;
+        else if (compactLbl.length >= 4 && href.replace(/[^a-z0-9]/g, "").includes(compactLbl)) sc = 62;
+        else if (tokens.length >= 2 && tokens.filter((tk) => txt.includes(tk) || href.includes(tk)).length * 2 >= tokens.length) sc = 46;
+        if (sc <= 0) continue;
+        // Prefer actual clickable links/buttons and in-viewport elements!
+        const tag = el.tagName.toLowerCase();
+        if (tag === "a" || tag === "button") sc += 6;
+        if (r.top >= 0 && r.bottom <= vh && r.left >= 0 && r.right <= vw) sc += 5;
+        if (txt.length <= 120) sc += 3;
+        if (sc > bestScore) {{ bestScore = sc; best = el; }}
       }}
-      if (best) return best;
+      if (best) {{
+        // If matched a heading `<h3>Product Hunt</h3>` inside an anchor, click the clickable parent `<a>`!
+        const clickableParent = best.closest ? best.closest('a[href],button,[role="button"],[role="link"]') : null;
+        return clickableParent || best;
+      }}
     }}
     if (typeof args.x === "number" && typeof args.y === "number") {{
       const vw = window.innerWidth || 1280, vh = window.innerHeight || 800;
@@ -1228,9 +1430,25 @@ pub fn build_webview_noca_act_js(
       post({{ ok: true, surface, action: act, obs_id_before: obsBefore, evidence: "Dispatched key `" + key + "` in " + surface + "." }}, null);
       return;
     }}
+    if (act === "back") {{
+      window.history.back();
+      post({{ ok: true, surface, action: "back", obs_id_before: obsBefore, url: location.href, evidence: "Navigated back in " + surface + "." }}, null);
+      return;
+    }}
+    if (act === "forward") {{
+      window.history.forward();
+      post({{ ok: true, surface, action: "forward", obs_id_before: obsBefore, url: location.href, evidence: "Navigated forward in " + surface + "." }}, null);
+      return;
+    }}
+    if (act === "refresh" || act === "reload") {{
+      window.location.reload();
+      post({{ ok: true, surface, action: "refresh", obs_id_before: obsBefore, url: location.href, evidence: "Refreshed " + surface + " page." }}, null);
+      return;
+    }}
     const el = findEl();
     if (!el) {{
-      post({{ ok: false, surface, action: act, obs_id_before: obsBefore, evidence: "Target element not found on current " + surface + " page. Call observe first." }}, null);
+      const visible = listVisibleCandidates();
+      post({{ ok: false, surface, action: act, obs_id_before: obsBefore, visible_candidates: visible, evidence: "Target element not found on current " + surface + " page. Visible items: " + visible.join(", ") }}, null);
       return;
     }}
     if ((el.getAttribute("type") || "").toLowerCase() === "password") {{
@@ -1239,12 +1457,30 @@ pub fn build_webview_noca_act_js(
     }}
     el.scrollIntoView({{ block: "center", behavior: "instant" }});
     flash(el);
-    const matchedLabel = (el.getAttribute("aria-label") || el.getAttribute("placeholder") || el.innerText || el.tagName).replace(/\s+/g," ").trim().slice(0, 64);
+    const matchedLabel = visibleLabel(el).slice(0, 64);
     if (act === "click" || act === "double_click") {{
+      const anchor = el.tagName === "A" ? el : (el.closest ? el.closest("a[href]") : null);
+      const targetHref = anchor && anchor.href && /^https?:\/\//i.test(anchor.href) ? anchor.href : null;
+      if (anchor && anchor.getAttribute("target") === "_blank") {{
+        anchor.removeAttribute("target");
+      }}
       el.focus && el.focus();
+      try {{
+        el.dispatchEvent(new PointerEvent("pointerdown", {{ bubbles: true, cancelable: true }}));
+        el.dispatchEvent(new MouseEvent("mousedown", {{ bubbles: true, cancelable: true }}));
+        el.dispatchEvent(new PointerEvent("pointerup", {{ bubbles: true, cancelable: true }}));
+        el.dispatchEvent(new MouseEvent("mouseup", {{ bubbles: true, cancelable: true }}));
+      }} catch(_) {{}}
       el.click();
       if (act === "double_click") el.dispatchEvent(new MouseEvent("dblclick", {{ bubbles: true }}));
-      post({{ ok: true, surface, action: act, matched_label: matchedLabel, obs_id_before: obsBefore, url: location.href, evidence: "Clicked `" + matchedLabel + "` in " + surface + "." }}, null);
+      // Guarantee real navigation for links on pages that cancel synthetic clicks (e.g. search redirects)
+      if (targetHref && targetHref !== location.href && !targetHref.startsWith(location.href + "#")) {{
+        setTimeout(() => {{
+          try {{ if (location.href === window.__pulsePrevHref) location.assign(targetHref); }} catch(_) {{}}
+        }}, 180);
+        window.__pulsePrevHref = location.href;
+      }}
+      post({{ ok: true, surface, action: act, matched_label: matchedLabel, href: targetHref, obs_id_before: obsBefore, url: location.href, evidence: "Clicked `" + matchedLabel + "` in " + surface + "." }}, null);
       return;
     }}
     if (act === "type") {{
@@ -1271,7 +1507,7 @@ pub fn build_webview_noca_act_js(
   }} catch(e) {{
     post(null, String(e));
   }}
-}})();"#
+}})();"##
     )
 }
 

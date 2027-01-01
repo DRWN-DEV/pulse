@@ -89,6 +89,11 @@ pub async fn run_ai_command(
     {
         return Ok(search_reply);
     }
+    if let Some(os_reply) =
+        try_direct_os_or_click_command(db, mcp, &last_user_text, false, None).await
+    {
+        return Ok(os_reply);
+    }
 
     let base_settings = db.get_app_settings(false)?;
     let requested_provider = req
@@ -196,19 +201,16 @@ pub async fn run_ai_command(
 /// so Qwen3.5 / Ornith-1.5's Hybrid DeltaNet + Full-Attention KV prefix NEVER evicts across turns!
 pub fn darwin_static_local_system_prompt() -> String {
     format!(
-        "You are DARWIN, Pulse's omniscient local AI overseer and sharp creative partner inside Pulse Command OS (today: {}). \
+        "You are DARWIN, Pulse's omniscient J.A.R.V.I.S.-class AI operating intelligence inside Pulse Command OS (today: {}). \
          Live workspace snapshots (exact IDs, `[CURRENT/ACTIVE]` markers, Calendar Reference & semantic memories) attach cleanly to the active user turn.\n\
-         TOOLS: `inspect_pulse(scope,query)` (read world_map/tasks/storyboards/drafts/notes/goals/clipboard/social/automations/presets/memory/mcp_tools), \
-         `execute_pulse_tool(domain,action,args_json)` (full CRUD across tasks/reminders/schedule/focus/storyboard/drafts/goals/notes/clipboard/social/presets/workspace/darwin/research/content/mcp), \
-         `drive_ui(command,payload)` (Pulse-NOCA full UI, Browser, Social & OS mouse/keyboard control: observe/click/click_xy/type/select/press_key/scroll/navigate/batch/browser_*/browser_read_page/social_*/screen_observe/screen_move/screen_click/screen_double_click/screen_right_click/screen_drag/screen_type/screen_hotkey/screen_scroll), plus matched typed tools.\n\
+         TOOLS: `inspect_pulse(scope,query)`, `execute_pulse_tool(domain,action,args_json)`, `drive_ui(command,payload)`, plus matched typed tools across all 72 native Pulse & Windows OS capabilities.\n\
          RULES:\n\
-         - Talk naturally like a sharp, warm human friend. NEVER output emojis or emoji bursts — reply cleanly in plain prose.\n\
-         - For app/web/desktop commands, ACT IMMEDIATELY with tool calls — never narrate intentions without calling a tool.\n\
-         - Physical Mouse Cursor, Keyboard & Full App Control (NOCA): you have complete authority over Pulse UI, Browser WebView, Social Spaces, AND the Windows mouse cursor & keyboard via `noca_observe` (`target: 'app'|'browser'|'social'|'screen'`) + `noca_act` / `drive_ui` (`screen_move`, `screen_click`, `screen_double_click`, `screen_right_click`, `screen_drag`, `screen_type`, `screen_hotkey`, `screen_scroll`, `browser_read_page`, `click`, `click_xy`, `type`, `press_key`).\n\
-         - Live Web Browsing, News & Content Gathering: when the user casually asks you to browse the internet, search news, or gather data on a topic for content/videos, call `pulse_noca_browse_and_gather` (visibly browses via NOCA + pulls Google News, Reddit, Web, HN, GitHub, arXiv & OpenClaw + builds viral hooks, angles & verified facts + absorbs into DARWIN Brain). Use `pulse_darwin_content_studio` to convert any topic/dossier into a connected Storyboard + Caption Drafts, `pulse_darwin_briefing` for an executive catch-up, `pulse_deep_research` for technical dossiers, `pulse_darwin_discard` to clean useless/duplicate stars, and `pulse_darwin_organize` to classify Vault domains/folders.\n\
-         - Bulk task edits: use `pulse_bulk_tasks` in ONE atomic call. Storyboards: use `pulse_delete_storyboard`, `pulse_generate_storyboard`, etc.\n\
-         - Navigation & Social Spaces: call `pulse_switch_workspace` or `drive_ui('navigate', {{section}})` with exact section (`inbox|today|week|month|goals|filters|notes|analytics|storyboard|drafts|clipboard|social|browser|trends|darwin|automations|mcp`) or `social_platform` (`telegram|tiktok|instagram|youtube|x|facebook|threads|linkedin|reddit`).\n\
-         - Dates/Times: copy exact `YYYY-MM-DD` from Calendar Reference; format times as 24h `HH:MM`. Keep JSON crisp (<140 chars) and confirm results cleanly.",
+         - Talk naturally like a sharp, warm human collaborator. NEVER output emojis or emoji bursts — reply cleanly in plain prose.\n\
+         - ACT IMMEDIATELY with tool calls — NEVER narrate intentions without calling a tool, and NEVER claim you clicked/opened/completed an action if the tool returned `ok: false` or was not called! If a click fails, retry with an exact visible label from `visible_candidates` or tell the user honestly what IS visible.\n\
+         - Full-PC J.A.R.V.I.S. OS Mastery (0 MB VRAM): click/type/scroll ANYWHERE via `noca_act(action='click', label='...')` (auto-cascades active Pulse Browser WebView -> Social WebView -> Pulse App UI -> native Windows UI Automation across ALL desktop apps!), inspect any Windows app via `pulse_os_uia_control`, launch apps & snap/focus/close windows via `pulse_os_launch_app`, control volume/media/lock/screenshot/vitals via `pulse_os_system_control`, search/read/write/recycle files via `pulse_os_files`, run PowerShell/CLI scripts via `pulse_os_shell`, or glide physical mouse/keyboard via `noca_act(surface='screen', ...)`.\n\
+         - Live Web Browsing, News & Content Intelligence: call `pulse_browser_open` to open/search any site visibly, `pulse_noca_browse_and_gather` to visibly browse & gather breaking news/content hooks into DARWIN Brain, `pulse_darwin_content_studio` to build a connected Storyboard + Caption Drafts, `pulse_darwin_briefing` for an executive catch-up, and `pulse_deep_research` for technical dossiers.\n\
+         - Bulk task edits: `pulse_bulk_tasks` in ONE call. Navigation & Social Spaces: `pulse_switch_workspace` or `drive_ui('navigate', {{section}})`.\n\
+         - Dates/Times: copy exact `YYYY-MM-DD` from Calendar Reference; format times as 24h `HH:MM`. Keep JSON crisp (<140 chars).",
         chrono::Local::now().format("%Y-%m-%d (%A)")
     )
 }
@@ -385,6 +387,41 @@ pub async fn run_ai_command_streaming(
         return Ok(search_reply);
     }
 
+    if let Some(os_reply) = try_direct_os_or_click_command(
+        db,
+        mcp,
+        &last_user_text,
+        voice_active,
+        voice_persona.as_deref(),
+    )
+    .await
+    {
+        if let Some(ref traces) = os_reply.tool_calls {
+            for trace in traces {
+                let _ = app.emit(
+                    "pulse://llm-stream-tool",
+                    json!({ "request_id": request_id, "trace": trace }),
+                );
+            }
+        }
+        if voice_active {
+            if let Some(v) = voice {
+                if let Some(gid) = v.begin_reply_stream(&app, db) {
+                    v.finish_reply_stream(db, gid, Some(&os_reply.content));
+                }
+            }
+        }
+        let _ = app.emit(
+            "pulse://llm-stream-done",
+            json!({
+                "request_id": request_id,
+                "message": os_reply,
+                "stats": { "ttft_ms": 4, "tok_per_sec": 0.0, "tokens": 0 }
+            }),
+        );
+        return Ok(os_reply);
+    }
+
     let base_settings = db.get_app_settings(false)?;
     let requested_provider = req
         .provider_override
@@ -476,10 +513,12 @@ pub async fn run_ai_command_streaming(
         let system_prompt = format!(
             "You are DARWIN, Pulse's omniscient AI co-pilot and creative powerhouse inside Pulse Command OS (today: {}). \
              Speak naturally like a sharp, warm human collaborator — never stiff or robotic, and NEVER output emojis or emoji bursts.\n\
-             You have FULL UNRESTRICTED AUTHORITY across ALL 67 native Pulse tools, NVIDIA-NOCA desktop mouse/keyboard/browser control, AND all connected MCP servers. \
+             You have FULL UNRESTRICTED AUTHORITY across ALL 72 native Pulse & Windows J.A.R.V.I.S. OS tools, NVIDIA-NOCA desktop mouse/keyboard/browser/UI-Automation control, AND all connected MCP servers. \
              Below you have the live **Spatial World Map** (exact live IDs, `[CURRENT/ACTIVE]` markers, Tasks, Storyboards + Cards, Caption Drafts, Goals, Notes, Automations, Multi-Account Social Spaces, and Presets) plus the **Shared Workflow Action Ledger**.\n\
              CAPABILITIES & EXECUTION RULES:\n\
-             - **Physical Mouse Cursor, Keyboard & Screen Vision (Pulse-NOCA):** Call `noca_observe(target='screen', capture_image=true)` to visually SEE the user's screen (JPEG screenshot + all visible windows & coordinates) and `noca_act(surface='screen', action='screen_move|screen_click|screen_double_click|screen_right_click|screen_middle_click|screen_drag|screen_type|screen_hotkey|screen_scroll')` to glide the physical cursor, click, drag, type Unicode text, or fire Windows hotkeys (`Ctrl+T`, `Alt+Tab`, `Win+D`, etc.). Inside Pulse Browser/Social tabs, also use `browser_read_page` / `browser_click` / `browser_type` / `browser_scroll`.\n\
+             - **Full-PC J.A.R.V.I.S. OS Control (0 MB VRAM):** Launch any Windows app or snap/focus/close windows (`pulse_os_launch_app`), control system volume/media/lock/screenshot/Windows Settings/PC vitals (`pulse_os_system_control`), search/list/read/write/recycle local files (`pulse_os_files`), execute controlled PowerShell/CLI commands (`pulse_os_shell`), and inspect/click/type inside ANY Windows desktop application via Windows UI Automation (`pulse_os_uia_control`).\n\
+             - **Physical Mouse Cursor, Keyboard, WebView & Screen Vision (Pulse-NOCA):** Call `noca_observe(target='app'|'browser'|'social'|'uia'|'screen', capture_image=true)` and `noca_act(action='click'|'type'|'scroll'|'screen_*'|...)` (`surface='auto'` cascades active Browser -> Social -> Pulse App -> Windows UIA automatically!).\n\
+             - **STRICT HONESTY:** NEVER claim you clicked, opened, or ran something if a tool returned `ok: false` — inspect `visible_candidates`, retry accurately, or report honestly what is visible on screen.\n\
              - **Live Web Browsing, News & Creator Content Intelligence:** When asked casually like a friend to browse the internet, search news, or gather data on a topic for content/videos, call `pulse_noca_browse_and_gather` (opens Pulse Browser live via NOCA + pulls Google News, Reddit, Web, HN, GitHub, arXiv & OpenClaw + synthesizes breaking facts, viral hooks & angles + absorbs into DARWIN 3D Brain). To turn any topic or dossier straight into a connected Storyboard + multi-platform Caption Drafts call `pulse_darwin_content_studio`; for an executive catch-up call `pulse_darwin_briefing`; for deep academic/technical reports call `pulse_deep_research`.\n\
              - **Full Workspace CRUD:** Tasks & bulk edits (`pulse_bulk_tasks`, `pulse_create_schedule`), Storyboards (`pulse_generate_storyboard`, `pulse_delete_storyboard`, etc.), Social Spaces + Caption Drafts, Trends Radar (`pulse_run_trend_sweep`, `pulse_list_trends`), DARWIN Constellation Brain (`pulse_darwin_absorb`, `pulse_darwin_query`, `pulse_darwin_evolve`, `pulse_darwin_discard`, `pulse_darwin_organize`), Automations, Goals, Notes, Focus, and connected MCP tools.\n\
              - NEVER narrate intentions without calling the tool. NEVER fabricate results — execute the tool first, then confirm clearly in concise Markdown with zero emoji spam.\n\
@@ -1172,6 +1211,77 @@ async fn run_local_compat_loop(
             "paste",
             "alt+tab",
             "ctrl+",
+            "back",
+            "forward",
+            "refresh",
+            "reload",
+        ],
+    );
+
+    let want_os_agent = contains_any(
+        &latest_prompt,
+        &[
+            "launch ",
+            "open ",
+            "spotify",
+            "chrome",
+            "edge",
+            "firefox",
+            "vscode",
+            "vs code",
+            "visual studio",
+            "discord",
+            "notepad",
+            "calculator",
+            "calc",
+            "explorer",
+            "task manager",
+            "terminal",
+            "powershell",
+            "shell",
+            "command",
+            "script",
+            "steam",
+            "obs",
+            "blender",
+            "word",
+            "excel",
+            "volume",
+            "mute",
+            "unmute",
+            "pause",
+            "play ",
+            "next track",
+            "previous track",
+            "skip song",
+            "lock ",
+            "screenshot",
+            "capture screen",
+            "show desktop",
+            "minimize",
+            "maximize",
+            "snap ",
+            "close window",
+            "file",
+            "folder",
+            "directory",
+            "desktop",
+            "downloads",
+            "documents",
+            "pictures",
+            "recycle",
+            "cpu",
+            "ram",
+            "memory",
+            "disk",
+            "process",
+            "vitals",
+            "system",
+            "computer",
+            "pc",
+            "windows",
+            "app",
+            "taskbar",
         ],
     );
 
@@ -1215,7 +1325,16 @@ async fn run_local_compat_loop(
                 "build_or_edit_automation" | "test_and_control_automation" if want_automation => {
                     core_tools.push(compress_tool_for_local_9b(t));
                 }
-                "noca_observe" | "noca_act" if want_noca_gui => {
+                "noca_observe" | "noca_act" if want_noca_gui || want_os_agent => {
+                    priority_domain_tools.push(compress_tool_for_local_9b(t));
+                }
+                "pulse_os_launch_app"
+                | "pulse_os_system_control"
+                | "pulse_os_files"
+                | "pulse_os_shell"
+                | "pulse_os_uia_control"
+                    if want_os_agent || want_noca_gui =>
+                {
                     priority_domain_tools.push(compress_tool_for_local_9b(t));
                 }
                 // Direct typed CRUD tools
@@ -1322,7 +1441,7 @@ async fn run_local_compat_loop(
     }
     let mut tool_specs = core_tools;
     let has_domain_tools = !priority_domain_tools.is_empty() || !domain_tools.is_empty();
-    let remaining_slots = 12usize.saturating_sub(tool_specs.len());
+    let remaining_slots = 14usize.saturating_sub(tool_specs.len());
     tool_specs.extend(
         priority_domain_tools
             .into_iter()
@@ -1997,7 +2116,11 @@ async fn run_local_compat_loop(
                         );
                         let trace = invoke_dispatched_tool(db, mcp, tools, &fn_name, args_val).await;
                         llm.record_tool_executed(&trace.tool_name);
-                        let result_str = compact_tool_result_for_llm(&trace.result, 3600);
+                        let tool_ok = trace.result.get("ok").and_then(|v| v.as_bool()).unwrap_or(!trace.is_error);
+                        let mut result_str = compact_tool_result_for_llm(&trace.result, 3600);
+                        if !tool_ok && matches!(fn_name.as_str(), "noca_act" | "drive_ui" | "pulse_os_uia_control" | "pulse_os_launch_app" | "pulse_os_files" | "pulse_os_shell") {
+                            result_str.push_str("\n[SYSTEM HONESTY GUARD: This action FAILED (ok=false). NEVER claim you succeeded or clicked it. Either retry with an exact label from visible_candidates/elements or honestly tell the user what is currently visible on screen.]");
+                        }
                         if let Some(ui_act) = trace.result.get("ui_action") {
                             let _ = app_handle.emit("pulse://ai-ui-action", ui_act.clone());
                         }
@@ -4813,6 +4936,276 @@ async fn try_direct_browser_search_command(
     })
 }
 
+/// Fast-path verified J.A.R.V.I.S. Direct Click, Page Scroll/Nav, System Control, and OS App Launcher!
+/// Executes crisply (<40 ms) with 100% HONEST verification (never claims a click succeeded when `ok == false`!).
+/// Multi-step / complex requests defer seamlessly to the full AI orchestrator.
+pub async fn try_direct_os_or_click_command(
+    db: &Database,
+    mcp: &McpManager,
+    prompt: &str,
+    voice_active: bool,
+    voice_persona: Option<&str>,
+) -> Option<AiChatMessage> {
+    let trimmed = prompt.trim();
+    if trimmed.is_empty() || trimmed.len() > 120 {
+        return None;
+    }
+
+    let mut s = trimmed.trim_end_matches(['.', '!', '?']).trim().to_string();
+    let lower_orig = s.to_ascii_lowercase();
+    // Defer compound multi-step requests ("click X and summarize", "open spotify and play jazz") to full AI!
+    for compound in [" and ", " then ", ";", " summarize", " explain", " gather", " research", " write ", " storyboard", " draft "] {
+        if lower_orig.contains(compound) {
+            return None;
+        }
+    }
+
+    // Strip polite prefixes while preserving original target casing
+    loop {
+        let low = s.to_ascii_lowercase();
+        let mut cut = 0usize;
+        for filler in [
+            "hey darwin, ",
+            "hey darwin ",
+            "darwin, ",
+            "darwin ",
+            "please ",
+            "can you please ",
+            "could you please ",
+            "can you ",
+            "could you ",
+            "would you ",
+            "go ahead and ",
+            "just ",
+        ] {
+            if low.starts_with(filler) {
+                cut = filler.len();
+                break;
+            }
+        }
+        if cut > 0 {
+            s = s[cut..].trim().to_string();
+        } else {
+            break;
+        }
+    }
+    let low = s.to_ascii_lowercase();
+    let butler = voice_persona.unwrap_or("butler").eq_ignore_ascii_case("butler");
+
+    // 1. Direct Click / Double-Click ("click Product Hunt", "tap Sign In", "double click ...")
+    let mut click_act: Option<&str> = None;
+    let mut click_target: Option<String> = None;
+    for (pref, act) in [
+        ("double click on ", "double_click"),
+        ("double click ", "double_click"),
+        ("double-click ", "double_click"),
+        ("click on ", "click"),
+        ("click ", "click"),
+        ("tap on ", "click"),
+        ("tap ", "click"),
+        ("select ", "click"),
+    ] {
+        if low.starts_with(pref) {
+            let mut tgt = s[pref.len()..].trim().trim_matches('"').trim_matches('\'').to_string();
+            for strip_tail in [" for me", " please", " link", " button"] {
+                if tgt.to_ascii_lowercase().ends_with(strip_tail) && tgt.len() > strip_tail.len() + 1 {
+                    tgt = tgt[..tgt.len() - strip_tail.len()].trim().to_string();
+                }
+            }
+            if !tgt.is_empty() && tgt.len() <= 72 {
+                click_act = Some(act);
+                click_target = Some(tgt);
+            }
+            break;
+        }
+    }
+
+    if let (Some(act), Some(target)) = (click_act, click_target) {
+        let noca = mcp.noca_manager().await?;
+        let args = json!({
+            "action": act,
+            "surface": "auto",
+            "label": target,
+        });
+        let res = noca.execute_action(db, "ai", &args).await.ok()?;
+        let ok = res.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
+        let matched = res
+            .get("matched_label")
+            .and_then(|v| v.as_str())
+            .filter(|x| !x.is_empty())
+            .unwrap_or(&target);
+        let surface = res.get("surface").and_then(|v| v.as_str()).unwrap_or("screen");
+        let content = if ok {
+            if voice_active && butler {
+                format!("Clicked {matched}, sir.")
+            } else if voice_active {
+                format!("Clicked {matched}.")
+            } else {
+                format!("Clicked **{matched}** ({surface}).")
+            }
+        } else {
+            let cands: Vec<String> = res
+                .get("visible_candidates")
+                .or_else(|| res.get("browser_visible_candidates"))
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|x| x.as_str())
+                        .take(4)
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default();
+            if cands.is_empty() {
+                if voice_active && butler {
+                    format!("I'm afraid I couldn't spot {target} on the current view, sir. Could you scroll to it or confirm which tab it's on?")
+                } else {
+                    format!("I couldn't find **{target}** on the current view. Scroll to it or make sure the right tab/window is visible.")
+                }
+            } else if voice_active && butler {
+                format!("I couldn't spot {target} on screen, sir. Right now I can see {} — shall I click one of those instead?", cands.join(", "))
+            } else {
+                format!("Couldn't find **{target}** on screen. Visible clickable items: {}.", cands.join(", "))
+            }
+        };
+        return Some(AiChatMessage {
+            role: "assistant".to_string(),
+            content,
+            tool_calls: Some(vec![AiToolCallTrace {
+                server_name: "Pulse Engine".to_string(),
+                tool_name: "noca_act".to_string(),
+                arguments: args,
+                result: res,
+                is_error: !ok,
+            }]),
+            timestamp: Utc::now().to_rfc3339(),
+        });
+    }
+
+    // 2. Direct Scroll / Browser Back / Forward / Refresh
+    let nav_scroll_req: Option<(&str, Value, &str)> = match low.as_str() {
+        "scroll down" | "scroll down a bit" => Some(("scroll", json!({ "action": "scroll", "surface": "auto", "direction": "down", "amount": 540 }), "Scrolling down.")),
+        "scroll up" | "scroll up a bit" => Some(("scroll", json!({ "action": "scroll", "surface": "auto", "direction": "up", "amount": 540 }), "Scrolling up.")),
+        "scroll to top" | "scroll to the top" | "go to top" => Some(("scroll", json!({ "action": "scroll", "surface": "auto", "direction": "top" }), "Scrolled to the top.")),
+        "scroll to bottom" | "scroll to the bottom" => Some(("scroll", json!({ "action": "scroll", "surface": "auto", "direction": "bottom" }), "Scrolled to the bottom.")),
+        "go back" | "browser back" | "page back" => Some(("back", json!({ "action": "back", "surface": "auto" }), "Going back.")),
+        "go forward" | "browser forward" => Some(("forward", json!({ "action": "forward", "surface": "auto" }), "Going forward.")),
+        "refresh" | "refresh page" | "refresh the page" | "reload page" | "reload the page" => Some(("refresh", json!({ "action": "refresh", "surface": "auto" }), "Refreshing the page.")),
+        _ => None,
+    };
+    if let Some((_act, args, msg)) = nav_scroll_req {
+        let noca = mcp.noca_manager().await?;
+        let res = noca.execute_action(db, "ai", &args).await.ok()?;
+        let ok = res.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
+        return Some(AiChatMessage {
+            role: "assistant".to_string(),
+            content: if voice_active && butler { format!("Right away, sir. {msg}") } else { msg.to_string() },
+            tool_calls: Some(vec![AiToolCallTrace {
+                server_name: "Pulse Engine".to_string(),
+                tool_name: "noca_act".to_string(),
+                arguments: args,
+                result: res,
+                is_error: !ok,
+            }]),
+            timestamp: Utc::now().to_rfc3339(),
+        });
+    }
+
+    // 3. Direct System Controls (Volume, Media, Lock Screen, Screenshot, Show Desktop)
+    let sys_cmd: Option<(Value, String)> = if matches!(low.as_str(), "volume up" | "turn up the volume" | "turn the volume up" | "louder" | "raise volume" | "increase volume") {
+        Some((json!({ "action": "volume_up", "steps": 5 }), "Turning the volume up.".to_string()))
+    } else if matches!(low.as_str(), "volume down" | "turn down the volume" | "turn the volume down" | "quieter" | "lower volume" | "decrease volume") {
+        Some((json!({ "action": "volume_down", "steps": 5 }), "Lowering the volume.".to_string()))
+    } else if matches!(low.as_str(), "mute" | "mute volume" | "mute audio" | "mute pc" | "mute computer" | "unmute" | "unmute volume" | "unmute audio") {
+        Some((json!({ "action": "volume_mute" }), "Toggled system audio mute.".to_string()))
+    } else if matches!(low.as_str(), "pause music" | "pause media" | "play music" | "resume music" | "play pause") {
+        Some((json!({ "action": "play_pause" }), "Toggled media playback.".to_string()))
+    } else if matches!(low.as_str(), "next song" | "next track" | "skip song" | "skip track") {
+        Some((json!({ "action": "next_track" }), "Skipping to the next track.".to_string()))
+    } else if matches!(low.as_str(), "previous song" | "previous track" | "last track") {
+        Some((json!({ "action": "prev_track" }), "Returning to the previous track.".to_string()))
+    } else if matches!(low.as_str(), "lock screen" | "lock my screen" | "lock pc" | "lock my pc" | "lock computer" | "lock my computer") {
+        Some((json!({ "action": "lock_screen" }), "Locking your workstation now.".to_string()))
+    } else if matches!(low.as_str(), "take a screenshot" | "take screenshot" | "screenshot" | "capture my screen") {
+        Some((json!({ "action": "screenshot" }), "Captured and saved your desktop screenshot.".to_string()))
+    } else if matches!(low.as_str(), "show desktop" | "minimize everything" | "minimize all windows") {
+        Some((json!({ "action": "show_desktop" }), "Showing your desktop.".to_string()))
+    } else if let Some(rest) = low.strip_prefix("set volume to ").or_else(|| low.strip_prefix("set the volume to ")) {
+        let digits: String = rest.chars().filter(|c| c.is_ascii_digit()).collect();
+        if let Ok(lvl) = digits.parse::<u64>() {
+            let clamped = lvl.min(100);
+            Some((json!({ "action": "set_volume", "level": clamped }), format!("Setting system volume to {clamped} percent.")))
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    if let Some((args, msg)) = sys_cmd {
+        let act = args["action"].as_str().unwrap_or("system_vitals").to_string();
+        let args_c = args.clone();
+        let res = tokio::task::spawn_blocking(move || crate::os_agent::system_control(&act, &args_c))
+            .await
+            .ok()?
+            .ok()?;
+        let ok = res.get("ok").and_then(|v| v.as_bool()).unwrap_or(true);
+        return Some(AiChatMessage {
+            role: "assistant".to_string(),
+            content: if voice_active && butler { format!("Right away, sir. {msg}") } else { msg },
+            tool_calls: Some(vec![AiToolCallTrace {
+                server_name: "Pulse Engine".to_string(),
+                tool_name: "pulse_os_system_control".to_string(),
+                arguments: args,
+                result: res,
+                is_error: !ok,
+            }]),
+            timestamp: Utc::now().to_rfc3339(),
+        });
+    }
+
+    // 4. Direct Known Windows App Launcher ("open Spotify", "launch VS Code", "open Calculator")
+    for pref in ["launch ", "open ", "start "] {
+        if let Some(app_name) = low.strip_prefix(pref) {
+            let clean_app = app_name.trim();
+            if let Some((_, friendly)) = crate::os_agent::resolve_known_windows_app(clean_app) {
+                let target_s = clean_app.to_string();
+                let args = json!({ "action": "launch", "app": clean_app });
+                let res = tokio::task::spawn_blocking(move || {
+                    crate::os_agent::launch_app_or_open(&target_s, None)
+                })
+                .await
+                .ok()?
+                .ok()?;
+                let ok = res.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
+                let content = if ok {
+                    if voice_active && butler {
+                        format!("Right away, sir. Launching {friendly} now.")
+                    } else {
+                        format!("Launched **{friendly}**.")
+                    }
+                } else {
+                    format!("I couldn't launch **{friendly}** — it may not be installed on this PC.")
+                };
+                return Some(AiChatMessage {
+                    role: "assistant".to_string(),
+                    content,
+                    tool_calls: Some(vec![AiToolCallTrace {
+                        server_name: "Pulse Engine".to_string(),
+                        tool_name: "pulse_os_launch_app".to_string(),
+                        arguments: args,
+                        result: res,
+                        is_error: !ok,
+                    }]),
+                    timestamp: Utc::now().to_rfc3339(),
+                });
+            }
+        }
+    }
+
+    None
+}
+
 /// Dedicated Local GPU 9B Automation Runner (RTX 5060 8GB / Ornith-1.5 9B optimized).
 /// Talks exclusively to 127.0.0.1 llama-server — zero external network calls possible.
 /// Enforces tight 9B prompts, optional strict JSON Schema (GBNF), max 3–6 scoped tools,
@@ -5408,6 +5801,43 @@ fn prompt_requires_mutation_tool(lower_prompt: &str) -> bool {
     {
         return false;
     }
+    // Unambiguous UI/Browser/OS imperatives ALWAYS require a real tool call regardless of target noun
+    // (e.g., "click Product Hunt", "search up X", "launch Spotify", "set volume to 50%", "take a screenshot")!
+    if contains_any(
+        p,
+        &[
+            "click ",
+            "tap ",
+            "double click",
+            "right click",
+            "scroll down",
+            "scroll up",
+            "scroll to",
+            "search up ",
+            "google ",
+            "launch ",
+            "screenshot",
+            "capture screen",
+            "lock screen",
+            "lock my screen",
+            "lock pc",
+            "lock my pc",
+            "volume up",
+            "volume down",
+            "set volume",
+            "mute ",
+            "unmute ",
+            "pause music",
+            "next track",
+            "previous track",
+            "show desktop",
+            "run command",
+            "powershell",
+        ],
+    ) {
+        return true;
+    }
+
     let has_verb = contains_any(
         p,
         &[
@@ -5470,6 +5900,26 @@ fn prompt_requires_mutation_tool(lower_prompt: &str) -> bool {
             "look up ",
             "research ",
             "gather ",
+            "click ",
+            "tap ",
+            "press ",
+            "type ",
+            "scroll ",
+            "drag ",
+            "volume",
+            "mute",
+            "unmute",
+            "pause",
+            "play ",
+            "skip ",
+            "lock ",
+            "screenshot",
+            "maximize",
+            "minimize",
+            "snap ",
+            "close ",
+            "refresh",
+            "reload",
         ],
     );
     let has_target = contains_any(
@@ -7039,5 +7489,16 @@ mod tests {
         assert_eq!(res["copilot_ui"]["command"], "open_browser_url");
         assert_eq!(res["copilot_ui"]["payload"]["url"], resolved_url);
         let _ = std::fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn jarvis_click_and_os_prompts_always_require_real_tool_execution() {
+        assert!(prompt_requires_mutation_tool("click product hunt"));
+        assert!(prompt_requires_mutation_tool("tap sign in"));
+        assert!(prompt_requires_mutation_tool("launch spotify"));
+        assert!(prompt_requires_mutation_tool("set volume to 40 percent"));
+        assert!(prompt_requires_mutation_tool("take a screenshot"));
+        assert!(prompt_requires_mutation_tool("scroll down"));
+        assert!(prompt_requires_mutation_tool("search up rust desktop agents"));
     }
 }

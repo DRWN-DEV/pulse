@@ -75,6 +75,19 @@ impl SocialManager {
         Some((info.label.clone(), info.current_url.clone()))
     }
 
+    pub fn is_active_webview_visible(&self) -> bool {
+        let Ok(rt) = self.inner.lock() else {
+            return false;
+        };
+        if rt.focus_shield {
+            return false;
+        }
+        rt.active_id
+            .as_deref()
+            .map(|id| rt.loaded.contains_key(id))
+            .unwrap_or(false)
+    }
+
     pub fn enrich_account(&self, mut acc: SocialAccount) -> SocialAccount {
         let guard = match self.inner.lock() {
             Ok(g) => g,

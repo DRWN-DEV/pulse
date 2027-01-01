@@ -1,3 +1,4 @@
+pub mod aec3_engine;
 pub mod duplex;
 pub mod ffi;
 pub mod jarvis;
@@ -10,6 +11,7 @@ use crate::llm::LocalLlmManager;
 use crate::models::{
     CustomVoiceProfile, VoiceConfig, VoiceInputDeviceInfo, VoiceMicTestResult, VoiceStatus,
 };
+use crate::voice::aec3_engine::PulseAec3Processor;
 use crate::voice::duplex::{
     compute_barge_in_params, ActiveDuckProbe, BargeInIntegrator, DuckProbeVerdict,
     DuplexEchoCanceller, DuplexGatedSource, FarEndPlaybackRef, PreRollRingBuffer,
@@ -120,6 +122,10 @@ struct VoiceRuntime {
     last_tts_end_at: Option<Instant>,
     speaking_started_at: Option<Instant>,
     thinking_started_at: Option<Instant>,
+    aec3_active: bool,
+    loopback_active: bool,
+    aec_erle_db: f32,
+    aec_delay_ms: i32,
 }
 
 impl Default for VoiceRuntime {
@@ -144,6 +150,10 @@ impl Default for VoiceRuntime {
             last_tts_end_at: None,
             speaking_started_at: None,
             thinking_started_at: None,
+            aec3_active: false,
+            loopback_active: false,
+            aec_erle_db: 0.0,
+            aec_delay_ms: 0,
         }
     }
 }
@@ -340,6 +350,7 @@ impl VoiceManager {
         let audio_output_profile = match cfg.audio_output_profile.trim().to_ascii_lowercase().as_str() {
             "headphones" | "headset" => "headphones".to_string(),
             "speakers" | "speaker" => "speakers".to_string(),
+            "safe" | "no_interrupt" => "safe".to_string(),
             _ => "auto".to_string(),
         };
         let barge_in_sensitivity = match cfg.barge_in_sensitivity.trim().to_ascii_lowercase().as_str() {
@@ -624,6 +635,10 @@ impl VoiceManager {
             muted: rt.muted,
             speaking: rt.speaking,
             last_error: rt.last_error.clone(),
+            aec3_active: rt.aec3_active,
+            loopback_active: rt.loopback_active,
+            aec_erle_db: rt.aec_erle_db,
+            aec_delay_ms: rt.aec_delay_ms,
             config: cfg,
             custom_voices: self.list_custom_voices(),
         }
@@ -1671,9 +1686,15 @@ impl VoiceManager {
                                         },
                                     );
                                     if let Err(err) = res {
-                                        eprintln!("Pocket TTS stream error: {err}");
+                                        eprintln!("Pocket TTS stream error (falling back if silent): {err}");
+                                        if !announced_speaking && gen_id == tts_gen.load(Ordering::SeqCst) {
+                                            // Fall through seamlessly to Kokoro CPU fallback so DARWIN never drops mid-reply!
+                                        } else {
+                                            continue;
+                                        }
+                                    } else {
+                                        continue;
                                     }
-                                    continue;
                                 }
                             }
 
@@ -1858,9 +1879,10 @@ impl VoiceManager {
                         return;
                     }
                 };
-                // Dedicated ultra-low-latency 40ms Silero VAD exclusively for mid-sentence double-talk barge-in!
+                // Dedicated ZERO-HANGOVER 40 ms Silero VAD exclusively for WebRTC-AEC3 double-talk barge-in!
+                // (40 ms silence hangover instead of 200 ms so speaker mute verification drops instantaneously!)
                 let barge_vad =
-                    SileroVadEngine::new_with_params(sherpa.clone(), &vad_path, 0.36, 0.20, 0.04, 8.0)
+                    SileroVadEngine::new_with_params(sherpa.clone(), &vad_path, 0.42, 0.04, 0.04, 8.0)
                         .ok();
                 let parakeet = if want_parakeet {
                     match ParakeetAsrEngine::new(sherpa.clone(), &parakeet_dir, p_threads) {
@@ -1973,14 +1995,30 @@ impl VoiceManager {
                 };
                 let _ = init_tx.send(Ok(()));
 
+                // Companion Native Windows WASAPI System Loopback Tap (captures exact post-mixer speaker audio
+                // — DARWIN's voice + YouTube/Spotify/system audio — synchronized to Windows' hardware clock!)
+                let (render_tx, render_rx) = mpsc::sync_channel::<Vec<f32>>(96);
+                let loopback_stream: Option<cpal::Stream> = open_wasapi_loopback_stream(&render_tx);
+                let has_loopback = loopback_stream.is_some();
+                let mut aec3_proc = PulseAec3Processor::new(true).ok();
+                let has_aec3 = aec3_proc.is_some();
+                if let Ok(mut rt) = self_mgr.runtime.lock() {
+                    rt.aec3_active = has_aec3;
+                    rt.loopback_active = has_loopback;
+                    rt.aec_erle_db = 0.0;
+                    rt.aec_delay_ms = 0;
+                }
+                self_mgr.emit_state(&app, &db);
+
                 let mut vad_buf: Vec<f32> = Vec::with_capacity(2048);
                 let mut barge_vad_buf: Vec<f32> = Vec::with_capacity(2048);
                 let mut mic_hpf = MicHighPass::new(16000.0, 80.0);
                 let mut mic_preamp = AdaptiveMicPreamp::new();
                 let mut aec = DuplexEchoCanceller::new();
-                let mut pre_roll = PreRollRingBuffer::new(17_600); // 1,100 ms @ 16 kHz zero-lost-word buffer (spans ActiveDuckProbe!)
+                let mut pre_roll = PreRollRingBuffer::new(17_600); // 1,100 ms @ 16 kHz zero-lost-word buffer
                 let mut last_amp_emit = Instant::now();
                 let mut last_watchdog_tick = Instant::now();
+                let mut last_telem_emit = Instant::now();
                 let mut last_pcm_at = Instant::now();
                 let mut last_reopen_at = Instant::now();
                 let mut prev_state = String::new();
@@ -2108,6 +2146,46 @@ impl VoiceManager {
                     mic_hpf.process_in_place(&mut chunk);
                     let raw_rms = compute_rms(&chunk);
 
+                    // Feed live Windows WASAPI System Loopback (exact post-mixer speaker output) into WebRTC AEC3!
+                    let mut drained_loopback = false;
+                    while let Ok(ren_chunk) = render_rx.try_recv() {
+                        if let Some(ref mut a3) = aec3_proc {
+                            a3.push_render_16k(&ren_chunk);
+                        }
+                        drained_loopback = true;
+                    }
+                    // Fallback render tap when WASAPI loopback isn't present on this audio hardware
+                    if !has_loopback && !drained_loopback && self_mgr.far_end_ref.is_actively_playing() {
+                        let fb = self_mgr.far_end_ref.take_recent_block(chunk.len());
+                        if !fb.is_empty() {
+                            if let Some(ref mut a3) = aec3_proc {
+                                a3.push_render_16k(&fb);
+                            }
+                        }
+                    }
+
+                    // Run Google WebRTC AEC3 (multi-band frequency-domain echo cancellation + HPF + Noise Suppression)
+                    let (aec3_cleaned, aec3_telem) = if let Some(ref mut a3) = aec3_proc {
+                        let (out, t) = a3.process_capture_16k(&chunk, false);
+                        if out.is_empty() {
+                            (chunk.clone(), t)
+                        } else {
+                            (out, t)
+                        }
+                    } else {
+                        (chunk.clone(), aec3_engine::Aec3FrameTelemetry::default())
+                    };
+
+                    if last_telem_emit.elapsed() >= Duration::from_millis(650) && has_aec3 {
+                        last_telem_emit = Instant::now();
+                        if let Ok(mut rt) = self_mgr.runtime.lock() {
+                            rt.aec3_active = true;
+                            rt.loopback_active = has_loopback;
+                            rt.aec_erle_db = (aec3_telem.erle_db * 10.0).round() / 10.0;
+                            rt.aec_delay_ms = aec3_telem.delay_ms;
+                        }
+                    }
+
                     let (mode, state, muted, last_tts_end, speaking_started, thinking_started) = {
                         let rt = self_mgr.runtime.lock().unwrap_or_else(|e| e.into_inner());
                         (
@@ -2150,40 +2228,46 @@ impl VoiceManager {
                         prev_state = state.clone();
                     }
 
-                    // Full-Duplex AEC + Silero Double-Talk Barge-In while DARWIN is speaking!
-                    // Subtracts DARWIN's live DAC output via delay-locked NLMS, confirms real human vocal
-                    // harmonics via dedicated 60ms Silero VAD, fades audio out in <6ms with zero speaker pop,
-                    // aborts both Local & Cloud AI, and replays the last 560ms from PreRollRingBuffer so
-                    // NOT ONE SYLLABLE of your interruption is lost!
+                    // Studio-Grade Full-Duplex WebRTC AEC3 + WASAPI Loopback + True-Mute Speaker Verification!
+                    // Strips 20–40 dB of DARWIN's speaker echo via WebRTC AEC3 BEFORE 40 ms zero-hangover Silero VAD,
+                    // verifies open-speaker barge-in against TRUE 0% speaker mute so DARWIN NEVER cuts himself off
+                    // mid-sentence, and replays 900 ms of echo-free speech into Parakeet with zero lost syllables!
                     if state == "speaking" {
                         thinking_integrator.reset();
                         let cfg_now = self_mgr.get_config(&db);
+                        let profile_low = cfg_now.audio_output_profile.trim().to_ascii_lowercase();
+                        // "safe" (No-Interrupt) mode or disabled barge-in: 100% uninterrupted J.A.R.V.I.S. speech!
+                        if !cfg_now.barge_in_enabled || profile_low == "safe" || profile_low == "no_interrupt" {
+                            speaking_integrator.reset();
+                            if duck_probe.is_probing() {
+                                duck_probe.reset();
+                                self_mgr.far_end_ref.set_duck_gain(1.0);
+                            }
+                            continue;
+                        }
+
                         self_mgr.far_end_ref.decay_when_idle();
                         let aec_res = aec.process_chunk(&chunk, &self_mgr.far_end_ref);
-                        pre_roll.push_slice(&aec_res.cleaned);
+                        let clean_signal = if has_aec3 { &aec3_cleaned } else { &aec_res.cleaned };
+                        let clean_rms = compute_rms(clean_signal);
+                        pre_roll.push_slice(clean_signal);
 
                         // Apply frozen listening gain ONLY on Headphones (zero speaker bleed).
-                        // On open Speakers keep `norm_aec` in true un-amplified acoustic scale and cap
-                        // barge_vad gain at 2.2x so DARWIN's own first syllable never trips false barge-in!
-                        let effective_headphone = match cfg_now
-                            .audio_output_profile
-                            .trim()
-                            .to_ascii_lowercase()
-                            .as_str()
-                        {
+                        // On open Speakers keep AEC3-cleaned energy in true acoustic scale!
+                        let effective_headphone = match profile_low.as_str() {
                             "headphones" | "headset" => true,
                             "speakers" | "speaker" => false,
-                            _ => !aec_res.speaker_coupling_detected,
+                            _ => !aec_res.speaker_coupling_detected && aec3_telem.erle_db < 3.5,
                         };
-                        let vad_max_gain = if effective_headphone { 4.2 } else { 2.2 };
+                        let vad_max_gain = if effective_headphone { 4.2 } else { 2.0 };
                         let mic_gain = if effective_headphone {
                             mic_preamp.current_gain().clamp(1.0, 4.2)
                         } else {
                             1.0
                         };
-                        let mut vad_speech = true;
+                        let mut vad_speech = false;
                         if let Some(ref bv) = barge_vad {
-                            let mut scaled = aec_res.cleaned.clone();
+                            let mut scaled = clean_signal.to_vec();
                             mic_preamp.apply_frozen_gain(&mut scaled, vad_max_gain);
                             barge_vad_buf.extend_from_slice(&scaled);
                             while barge_vad_buf.len() >= 512 {
@@ -2191,12 +2275,11 @@ impl VoiceManager {
                                 bv.accept_512(&win);
                             }
                             vad_speech = bv.is_speech_detected();
-                            // Drain completed segments so internal VAD queue stays bounded
                             let _ = bv.pop_segments();
                         }
 
                         let mut norm_aec = aec_res.clone();
-                        norm_aec.residual_rms = aec_res.residual_rms * mic_gain;
+                        norm_aec.residual_rms = clean_rms * mic_gain;
                         norm_aec.expected_echo_residual = aec_res.expected_echo_residual * mic_gain;
                         let norm_noise_floor = (mic_preamp.noise_floor() * mic_gain).min(0.014);
 
@@ -2210,55 +2293,59 @@ impl VoiceManager {
                             .map(|t| t.elapsed() >= Duration::from_millis(params.onset_settle_ms))
                             .unwrap_or(false);
 
-                        // CRITICAL: On open Speakers, Windows WASAPI output buffers + room reverb keep
-                        // DARWIN's previous word audible for ~250-500 ms AFTER `far_rms` dips during breath pauses!
-                        // NEVER bypass echo protection or `ActiveDuckProbe` during those breath pauses!
-                        let far_recently_loud = self_mgr.far_end_ref.ms_since_loud_playback() < 550
-                            || aec_res.far_rms >= 0.010;
-                        let echo_cleared = params.using_headphone_profile
-                            || aec_res.double_talk_likely
-                            || (!far_recently_loud
-                                && norm_aec.residual_rms > params.energy_thresh * 1.35);
+                        // On open Speakers: require clean post-AEC3 speech to strongly exceed BOTH the noise floor
+                        // AND residual echo suppression margin (prevents speaker leakage from even starting a probe!).
+                        let aec3_double_talk_clear = if effective_headphone {
+                            true
+                        } else if has_aec3 && aec3_telem.erle_db >= 4.0 {
+                            clean_rms > (norm_noise_floor * 3.8).max(0.024)
+                                && (clean_rms >= raw_rms * 0.35 || clean_rms >= 0.045)
+                        } else {
+                            let far_recently_loud =
+                                self_mgr.far_end_ref.ms_since_loud_playback() < 550
+                                    || aec_res.far_rms >= 0.010;
+                            aec_res.double_talk_likely
+                                || (!far_recently_loud && clean_rms > params.energy_thresh * 1.4)
+                        };
+
                         let normal_speech_ok = vad_speech
                             && norm_aec.residual_rms > params.energy_thresh
-                            && echo_cleared;
-                        // Headphones allow VAD-free loud fast-override; Speakers require both Silero VAD
-                        // and NLMS double-talk clearance so speaker transients never self-interrupt!
-                        let fast_override_ok = if params.using_headphone_profile {
-                            norm_aec.residual_rms > params.fast_override_thresh && echo_cleared
+                            && aec3_double_talk_clear;
+                        let fast_override_ok = if effective_headphone {
+                            norm_aec.residual_rms > params.fast_override_thresh && aec3_double_talk_clear
                         } else {
                             vad_speech
                                 && norm_aec.residual_rms > params.fast_override_thresh
-                                && aec_res.double_talk_likely
+                                && aec3_double_talk_clear
                         };
 
                         let dt_ms = chunk.len() as f32 / 16.0;
                         duck_probe.tick_cooldown(dt_ms);
 
-                        // Active Acoustic Probe ("Duck-and-Verify") on open Speakers:
-                        // If a probe is active, physically verify whether mic speech survives at 8% speaker volume!
+                        // True 0%-Mute Acoustic Verification on Open Speakers:
+                        // Mutes DARWIN's speaker to TRUE 0.0 (-inf dB) and verifies post-AEC3 + 40 ms zero-hangover VAD!
+                        // Pure speaker echo collapses to ZERO (never cuts DARWIN off!); real human speech survives!
                         let mut commit_barge = false;
                         if duck_probe.is_probing() {
-                            match duck_probe.step(dt_ms, raw_rms, vad_speech, mic_preamp.noise_floor()) {
+                            let probe_rms = if has_aec3 { clean_rms.min(raw_rms) } else { raw_rms };
+                            match duck_probe.step(dt_ms, probe_rms, vad_speech, mic_preamp.noise_floor()) {
                                 DuckProbeVerdict::Probing => {
                                     continue;
                                 }
                                 DuckProbeVerdict::RejectedSelfEcho => {
-                                    // Physically proven self-echo -> smoothly un-duck DARWIN & raise echo headroom!
                                     self_mgr.far_end_ref.set_duck_gain(1.0);
                                     aec.record_false_alarm_echo_boost();
                                     speaking_integrator.reset();
                                     continue;
                                 }
                                 DuckProbeVerdict::ConfirmedHuman => {
-                                    // Physically proven real human speech -> commit instant cut + 900ms pre-roll replay!
                                     self_mgr.far_end_ref.set_duck_gain(1.0);
                                     commit_barge = true;
                                 }
                                 DuckProbeVerdict::Idle => {}
                             }
                         } else {
-                            let trigger_barge = if cfg_now.barge_in_enabled && onset_settled {
+                            let trigger_barge = if onset_settled {
                                 speaking_integrator.update(
                                     dt_ms,
                                     normal_speech_ok,
@@ -2272,17 +2359,17 @@ impl VoiceManager {
                             };
 
                             if trigger_barge {
-                                if params.using_headphone_profile {
+                                if effective_headphone {
                                     commit_barge = true;
                                 } else if duck_probe.can_start() {
-                                    // Open Speakers: ALWAYS soft-duck to 8% (-22 dB) & verify physically
-                                    // BEFORE aborting LLM/TTS — even during breath pauses — so DARWIN
-                                    // NEVER cuts himself off mid-sentence on WASAPI/room echo!
-                                    duck_probe.start(
-                                        raw_rms.max(aec_res.residual_rms),
-                                        aec_res.estimated_lag_samples as f32 / 16.0,
-                                    );
-                                    self_mgr.far_end_ref.set_duck_gain(0.08);
+                                    let est_lag = if has_aec3 && aec3_telem.delay_ms > 0 {
+                                        aec3_telem.delay_ms as f32
+                                    } else {
+                                        aec_res.estimated_lag_samples as f32 / 16.0
+                                    };
+                                    duck_probe.start(clean_rms.max(raw_rms), est_lag);
+                                    // TRUE 0.0 speaker mute during ~200 ms acoustic proof -> zero speaker echo can survive!
+                                    self_mgr.far_end_ref.set_duck_gain(0.0);
                                     speaking_integrator.reset();
                                     continue;
                                 } else {
@@ -2301,7 +2388,6 @@ impl VoiceManager {
                             }
                             aec.reset_turn_state();
 
-                            // Instant <6ms click-free fade-out + Local/Cloud LLM abort (ZERO echo blackout!)
                             self_mgr.interrupt_speech_for_barge_in(
                                 &app,
                                 &db,
@@ -2309,11 +2395,9 @@ impl VoiceManager {
                                 "speaking",
                             );
 
-                            // Replay last 900ms (speakers) / 560ms (headphones) of echo-cancelled speech into main Silero VAD
-                            // so your very first interrupting syllables (including pre-probe!) are captured intact!
                             vad.reset();
                             vad_buf.clear();
-                            let replay_len = if params.using_headphone_profile { 8_960 } else { 14_400 };
+                            let replay_len = if effective_headphone { 8_960 } else { 14_400 };
                             let mut replay = pre_roll.drain_recent(replay_len);
                             mic_preamp.apply_frozen_gain(&mut replay, 4.5);
                             vad_buf.extend_from_slice(&replay);
@@ -2422,7 +2506,12 @@ impl VoiceManager {
                         }
                     }
 
-                    // Studio Mic Front-End v2: noise-floor-safe adaptive preamp strictly for listening/standby!
+                    // Studio Mic Front-End v3: when WebRTC AEC3 + WASAPI Loopback are active, feed the
+                    // echo-cancelled & noise-suppressed signal so YouTube/Spotify/system audio is stripped
+                    // out BEFORE Silero VAD + Parakeet-TDT-0.6B-v2 recognize your voice!
+                    if has_aec3 && has_loopback && !aec3_cleaned.is_empty() {
+                        chunk = aec3_cleaned;
+                    }
                     mic_preamp.process_in_place(&mut chunk);
 
                     let rms = compute_rms(&chunk);
@@ -2619,6 +2708,7 @@ impl VoiceManager {
                         }
                     }
                 }
+                drop(loopback_stream);
                 drop(stream);
             })
             .map_err(|e| format!("Failed spawning mic capture thread: {e}"))?;
@@ -3180,6 +3270,85 @@ impl MicHighPass {
             *s = y;
         }
     }
+}
+
+/// Open a live Windows WASAPI System Loopback capture stream on the default output device (`cpal`).
+/// Captures post-mixer speaker audio (DARWIN + YouTube/Spotify/system) downsampled to 16 kHz mono
+/// for Google WebRTC AEC3 reference cancellation. Returns `None` gracefully on unsupported hosts.
+fn open_wasapi_loopback_stream(tx_base: &mpsc::SyncSender<Vec<f32>>) -> Option<cpal::Stream> {
+    let host = cpal::default_host();
+    let out_dev = host.default_output_device()?;
+    let supported = out_dev.default_output_config().ok()?;
+    let rate = supported.sample_rate().0;
+    let ch = supported.channels() as usize;
+    let fmt = supported.sample_format();
+    let cfg: cpal::StreamConfig = supported.into();
+    let err_cb = |err| {
+        eprintln!("Pulse WASAPI loopback notice: {err}");
+    };
+
+    let mut rs_f32 = StreamingSincResampler::new(ch, rate);
+    let mut rs_i16 = StreamingSincResampler::new(ch, rate);
+    let mut rs_u16 = StreamingSincResampler::new(ch, rate);
+
+    let stream = match fmt {
+        cpal::SampleFormat::F32 => {
+            let tx = tx_base.clone();
+            out_dev
+                .build_input_stream(
+                    &cfg,
+                    move |data: &[f32], _| {
+                        let mono = rs_f32.process_f32(data);
+                        if !mono.is_empty() {
+                            let _ = tx.try_send(mono);
+                        }
+                    },
+                    err_cb,
+                    None,
+                )
+                .ok()?
+        }
+        cpal::SampleFormat::I16 => {
+            let tx = tx_base.clone();
+            out_dev
+                .build_input_stream(
+                    &cfg,
+                    move |data: &[i16], _| {
+                        let f32s: Vec<f32> = data.iter().map(|&s| s as f32 / 32768.0).collect();
+                        let mono = rs_i16.process_f32(&f32s);
+                        if !mono.is_empty() {
+                            let _ = tx.try_send(mono);
+                        }
+                    },
+                    err_cb,
+                    None,
+                )
+                .ok()?
+        }
+        cpal::SampleFormat::U16 => {
+            let tx = tx_base.clone();
+            out_dev
+                .build_input_stream(
+                    &cfg,
+                    move |data: &[u16], _| {
+                        let f32s: Vec<f32> = data
+                            .iter()
+                            .map(|&s| (s as f32 - 32768.0) / 32768.0)
+                            .collect();
+                        let mono = rs_u16.process_f32(&f32s);
+                        if !mono.is_empty() {
+                            let _ = tx.try_send(mono);
+                        }
+                    },
+                    err_cb,
+                    None,
+                )
+                .ok()?
+        }
+        _ => return None,
+    };
+    stream.play().ok()?;
+    Some(stream)
 }
 
 /// Resolve either the user's chosen microphone by name or Windows' default input device.

@@ -25,7 +25,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tower_http::cors::CorsLayer;
 use uuid::Uuid;
 
-pub const BUILT_IN_TOOL_COUNT: usize = 67;
+pub const BUILT_IN_TOOL_COUNT: usize = 72;
 
 #[derive(Clone)]
 struct HttpServerState {
@@ -921,12 +921,12 @@ pub fn builtin_tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "noca_observe",
-            "description": "Pulse-NOCA Sensor: capture a live, observation-bound (`obs_id`) map of visible interactive elements in Pulse (`app`), active Browser (`browser`), active Social Space (`social`), OR the entire desktop screen (`screen` — all visible windows + coordinates + optional screenshot).",
+            "description": "Pulse-NOCA Sensor: capture a live, observation-bound (`obs_id`) map of visible interactive elements in Pulse (`app`), active Browser (`browser`), active Social Space (`social`), native Windows UI Automation tree across any desktop app (`uia`), OR the full desktop screen (`screen` — all visible windows + coordinates + optional JPEG screenshot).",
             "annotations": { "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true },
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "target": { "type": "string", "description": "'app' (default), 'browser', 'social', or 'screen' (entire desktop)" },
+                    "target": { "type": "string", "description": "'app' (default), 'browser', 'social', 'uia' (any Windows app buttons/tabs/inputs), or 'screen' (entire desktop)" },
                     "query": { "type": "string", "description": "Optional text filter to match specific buttons/inputs/windows" },
                     "capture_image": { "type": "boolean", "description": "When target='screen', also capture a downscaled JPEG screenshot for vision analysis" }
                 }
@@ -934,15 +934,15 @@ pub fn builtin_tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "noca_act",
-            "description": "Pulse-NOCA Executor: perform observation-bound actions across Pulse UI, Browser/Social WebViews (`browser_read_page`, `browser_click`, `browser_type`, `browser_scroll`), OR physical Windows mouse cursor & keyboard anywhere on the desktop screen (`screen_move`, `screen_click`, `screen_double_click`, `screen_right_click`, `screen_middle_click`, `screen_drag`, `screen_type`, `screen_hotkey`, `screen_scroll`, `click_xy`).",
+            "description": "Pulse-NOCA Universal Executor: clicks/types/scrolls across ANY visible surface automatically (`surface='auto'` cascades Pulse Browser WebView -> Social WebView -> Pulse React UI -> Windows UI Automation!), OR targets explicit `browser_*`, `social_*`, `uia_*`, or physical Windows mouse/keyboard `screen_*` actions.",
             "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false },
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "action": { "type": "string", "description": "click|click_xy|double_click|right_click|type|select|press_key|scroll|navigate|open_modal|close_modal|wait|batch|browser_observe|browser_read_page|browser_click|browser_type|browser_scroll|social_*|screen_observe|screen_move|screen_click|screen_double_click|screen_right_click|screen_middle_click|screen_drag|screen_type|screen_hotkey|screen_scroll" },
-                    "surface": { "type": "string", "description": "'app' (default), 'browser', 'social', or 'screen'" },
-                    "ref": { "type": "string", "description": "Element/window handle from noca_observe e.g. '@e5', '@w3', or '@s1'" },
-                    "label": { "type": "string", "description": "Visible button/tab/input/window title (works even without prior observe)" },
+                    "action": { "type": "string", "description": "click|click_xy|double_click|right_click|type|select|press_key|scroll|back|forward|refresh|navigate|open_modal|close_modal|wait|batch|browser_observe|browser_read_page|browser_click|browser_type|browser_scroll|social_*|uia_click|uia_type|screen_observe|screen_move|screen_click|screen_double_click|screen_right_click|screen_middle_click|screen_drag|screen_type|screen_hotkey|screen_scroll" },
+                    "surface": { "type": "string", "description": "'auto' (default — smart cascade Browser->Social->App->Windows UIA), 'app', 'browser', 'social', 'uia', or 'screen'" },
+                    "ref": { "type": "string", "description": "Element/window handle from noca_observe e.g. '@e5', '@w3', '@u2', or '@s1'" },
+                    "label": { "type": "string", "description": "Visible button/link/tab/input/window title (works even without prior observe)" },
                     "x": { "type": "number", "description": "X coordinate for click_xy / screen_click (pixels or 0..1000 when coord_space='normalized')" },
                     "y": { "type": "number", "description": "Y coordinate for click_xy / screen_click (pixels or 0..1000 when coord_space='normalized')" },
                     "coord_space": { "type": "string", "description": "'pixels' (default) or 'normalized' (0..1000 grid)" },
@@ -957,6 +957,85 @@ pub fn builtin_tool_definitions() -> Vec<Value> {
                     "direction": { "type": "string", "description": "Scroll direction: 'down'|'up'|'top'|'bottom'" },
                     "obs_id": { "type": "string", "description": "Optional expected obs_id from noca_observe for staleness protection" },
                     "steps": { "type": "array", "items": { "type": "object" }, "description": "Ordered actions for action='batch' (max 8)" }
+                },
+                "required": ["action"]
+            }
+        }),
+        // ============================================================
+        // 5 NATIVE WINDOWS J.A.R.V.I.S. OS COMMAND ENGINE TOOLS (0 MB VRAM)
+        // ============================================================
+        json!({
+            "name": "pulse_os_launch_app",
+            "description": "Launch ANY installed Windows application (Spotify, Chrome, VS Code, Discord, Calculator, Notepad, Explorer, Steam, OBS, Start Menu apps, or local file/folder paths) OR manage open desktop windows (`focus`, `maximize`, `minimize`, `restore`, `snap_left`, `snap_right`, `close`, `list`).",
+            "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false },
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["launch", "list", "focus", "maximize", "minimize", "restore", "snap_left", "snap_right", "close"], "description": "Action to perform (default 'launch')" },
+                    "app": { "type": "string", "description": "App name (e.g. 'Spotify', 'VS Code', 'Chrome', 'Calculator') or file/folder path when launching" },
+                    "window": { "type": "string", "description": "Window title substring when managing an already-open window" },
+                    "args": { "type": "string", "description": "Optional command-line arguments for launch" }
+                }
+            }
+        }),
+        json!({
+            "name": "pulse_os_system_control",
+            "description": "Control native Windows hardware & system functions: audio volume (`volume_up`, `volume_down`, `volume_mute`, `set_volume`), media playback (`play_pause`, `next_track`, `prev_track`), desktop (`show_desktop`, `lock_screen`, `screenshot`, `open_settings`), and live PC telemetry (`system_vitals` — CPU, RAM, Disk, Uptime & Top Processes).",
+            "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false },
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["volume_up", "volume_down", "volume_mute", "set_volume", "play_pause", "next_track", "prev_track", "show_desktop", "lock_screen", "screenshot", "open_settings", "system_vitals"], "description": "System control action" },
+                    "level": { "type": "integer", "description": "Target volume 0..100 for set_volume" },
+                    "steps": { "type": "integer", "description": "Volume step count 1..25 for volume_up/volume_down" },
+                    "page": { "type": "string", "description": "Windows Settings page for open_settings (display, sound, bluetooth, wifi, apps, power, storage, update)" }
+                },
+                "required": ["action"]
+            }
+        }),
+        json!({
+            "name": "pulse_os_files",
+            "description": "J.A.R.V.I.S. Local File Manager: search files across Desktop/Documents/Downloads/Pictures/Videos or any path, list folders, read text/code files, create/write/append files, create folders, reveal in Explorer, or safely send files to the Windows Recycle Bin.",
+            "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false },
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["search", "list", "read", "write", "append", "create_folder", "open_in_explorer", "trash"], "description": "Filesystem operation" },
+                    "path": { "type": "string", "description": "File or folder path (supports aliases: Desktop, Documents, Downloads, Pictures, Videos, ~)" },
+                    "query": { "type": "string", "description": "Filename search text for action='search'" },
+                    "content": { "type": "string", "description": "Text content for write/append" },
+                    "limit": { "type": "integer", "description": "Max items to return (default 20)" }
+                },
+                "required": ["action"]
+            }
+        }),
+        json!({
+            "name": "pulse_os_shell",
+            "description": "Execute a controlled non-interactive PowerShell / CLI command on the user's PC (git, python, node, ffmpeg, winget, network checks, system queries, scripts) with bounded timeout, live stdout/stderr capture, and safety guards against destructive OS wipes.",
+            "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false },
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "command": { "type": "string", "description": "PowerShell or CLI command to execute" },
+                    "cwd": { "type": "string", "description": "Optional working directory (supports Desktop, Documents, Downloads, ~)" },
+                    "timeout_secs": { "type": "integer", "description": "Timeout seconds (2..45, default 20)" }
+                },
+                "required": ["command"]
+            }
+        }),
+        json!({
+            "name": "pulse_os_uia_control",
+            "description": "Native Windows UI Automation Controller (0 MB VRAM): inspect real clickable controls (`@u1..@uN`) inside ANY open Windows desktop application (Chrome, VS Code, Spotify, Discord, Explorer, Taskbar, etc.) and click, double-click, right-click, focus, or type into any element by name or `@uN` ref.",
+            "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false },
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["observe", "click", "double_click", "right_click", "type", "focus"], "description": "UI Automation action (default 'observe')" },
+                    "label": { "type": "string", "description": "Button, link, tab, menu item, or input name to find & act on" },
+                    "ref": { "type": "string", "description": "Cached UIA handle '@u1..@uN' from observe" },
+                    "window": { "type": "string", "description": "Optional target window title filter (e.g. 'Chrome', 'Spotify', 'Visual Studio Code')" },
+                    "value": { "type": "string", "description": "Text to type when action='type'" },
+                    "submit": { "type": "boolean", "description": "Press Enter after typing" }
                 },
                 "required": ["action"]
             }
@@ -2930,6 +3009,70 @@ pub fn execute_builtin_tool(db: &Database, name: &str, args: &Value) -> Result<V
                     "trash_count": discarded_stars
                 }
             }))
+        }
+        "pulse_os_launch_app" => {
+            let act = args.get("action").and_then(|v| v.as_str()).unwrap_or("launch");
+            if act.eq_ignore_ascii_case("launch") {
+                let target = args
+                    .get("app")
+                    .or_else(|| args.get("path"))
+                    .or_else(|| args.get("name"))
+                    .or_else(|| args.get("window"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let extra = args.get("args").and_then(|v| v.as_str());
+                crate::os_agent::launch_app_or_open(target, extra)
+            } else {
+                let win = args
+                    .get("window")
+                    .or_else(|| args.get("app"))
+                    .or_else(|| args.get("title"))
+                    .and_then(|v| v.as_str());
+                crate::os_agent::manage_window(act, win)
+            }
+        }
+        "pulse_os_system_control" => {
+            let act = args.get("action").and_then(|v| v.as_str()).unwrap_or("system_vitals");
+            crate::os_agent::system_control(act, args)
+        }
+        "pulse_os_files" => {
+            let cfg = db
+                .get_setting("noca_config")
+                .ok()
+                .flatten()
+                .and_then(|raw| serde_json::from_str::<crate::models::NocaConfig>(&raw).ok())
+                .unwrap_or_default();
+            let act = args.get("action").and_then(|v| v.as_str()).unwrap_or("list");
+            crate::os_agent::file_operation(&cfg, act, args)
+        }
+        "pulse_os_shell" => {
+            let cfg = db
+                .get_setting("noca_config")
+                .ok()
+                .flatten()
+                .and_then(|raw| serde_json::from_str::<crate::models::NocaConfig>(&raw).ok())
+                .unwrap_or_default();
+            let cmd = args.get("command").and_then(|v| v.as_str()).unwrap_or("");
+            let cwd = args.get("cwd").and_then(|v| v.as_str());
+            let timeout = args.get("timeout_secs").and_then(|v| v.as_u64()).unwrap_or(20);
+            crate::os_agent::run_shell_command(&cfg, cmd, cwd, timeout)
+        }
+        "pulse_os_uia_control" => {
+            let act = args.get("action").and_then(|v| v.as_str()).unwrap_or("observe");
+            let win = args.get("window").and_then(|v| v.as_str());
+            let lbl = args
+                .get("label")
+                .or_else(|| args.get("target"))
+                .or_else(|| args.get("query"))
+                .and_then(|v| v.as_str());
+            if act.eq_ignore_ascii_case("observe") {
+                crate::noca::uia::observe_uia_tree(win, lbl, 50)
+            } else {
+                let rid = args.get("ref").and_then(|v| v.as_str());
+                let val = args.get("value").or_else(|| args.get("text")).and_then(|v| v.as_str());
+                let sub = args.get("submit").and_then(|v| v.as_bool()).unwrap_or(false);
+                crate::noca::uia::act_uia_element(act, lbl, rid, win, val, sub)
+            }
         }
         "inspect_pulse" => {
             let scope = args.get("scope").and_then(|v| v.as_str()).unwrap_or("tasks");
@@ -4990,6 +5133,19 @@ pub async fn execute_live_cognitive_tool(
             }
             Some(base)
         }
+        "pulse_os_launch_app"
+        | "pulse_os_system_control"
+        | "pulse_os_files"
+        | "pulse_os_shell"
+        | "pulse_os_uia_control" => {
+            let db_c = db.clone();
+            let tool_c = tool_name.to_string();
+            let args_c = args.clone();
+            let res = tokio::task::spawn_blocking(move || execute_builtin_tool(&db_c, &tool_c, &args_c))
+                .await
+                .unwrap_or_else(|e| Err(format!("OS agent worker failed: {e}")));
+            Some(res)
+        }
         "inspect_pulse" => {
             let scope = args.get("scope").and_then(|v| v.as_str()).unwrap_or("manifesto");
             let query = args.get("query").and_then(|v| v.as_str()).unwrap_or("");
@@ -5573,6 +5729,11 @@ fn map_gateway_tool(domain: &str, action: &str) -> String {
         ("research" | "deep_research" | "openclaw" | "news" | "browse", "browse" | "gather" | "news" | "browse_and_gather") => "pulse_noca_browse_and_gather",
         ("research" | "deep_research" | "openclaw", _) => "pulse_deep_research",
         ("content" | "creator" | "content_studio", _) => "pulse_darwin_content_studio",
+        ("os" | "pc" | "computer" | "app" | "window", "launch" | "open" | "focus" | "maximize" | "minimize" | "snap_left" | "snap_right" | "close") => "pulse_os_launch_app",
+        ("os" | "pc" | "computer" | "system", "volume_up" | "volume_down" | "volume_mute" | "set_volume" | "play_pause" | "next_track" | "prev_track" | "lock_screen" | "show_desktop" | "screenshot" | "open_settings" | "system_vitals") => "pulse_os_system_control",
+        ("file" | "files" | "folder" | "fs", _) => "pulse_os_files",
+        ("shell" | "terminal" | "powershell" | "cmd", _) => "pulse_os_shell",
+        ("uia" | "desktop_ui", _) => "pulse_os_uia_control",
         ("social" | "social_accounts" | "accounts", "list" | "get" | "create" | "add" | "new" | "update" | "edit" | "rename" | "delete" | "remove") => "pulse_manage_social_account",
         ("workspace" | "social", _) => "pulse_switch_workspace",
         _ => return a,

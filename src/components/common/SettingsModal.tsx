@@ -1881,14 +1881,15 @@ export const SettingsModal: React.FC = () => {
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                         <div className="space-y-1">
                           <span className="text-[11px]" style={{ color: "var(--text-muted)" }}>
-                            Full-Duplex Acoustic Profile (Echo Cancellation)
+                            WebRTC AEC3 + WASAPI Loopback Profile
                           </span>
-                          <div className="grid grid-cols-3 gap-1">
+                          <div className="grid grid-cols-4 gap-1">
                             {(
                               [
-                                { id: "auto", label: "Auto", hint: "Detects echo" },
-                                { id: "headphones", label: "Headphones", hint: "~90ms cut" },
-                                { id: "speakers", label: "Speakers", hint: "Full AEC" },
+                                { id: "auto", label: "Auto AEC3", hint: "WASAPI" },
+                                { id: "headphones", label: "Headset", hint: "~80ms cut" },
+                                { id: "speakers", label: "Speakers", hint: "0%-Mute" },
+                                { id: "safe", label: "Safe", hint: "No cut" },
                               ] as const
                             ).map((opt) => {
                               const active =
