@@ -899,8 +899,8 @@ unsafe impl Send for SileroVadEngine {}
 impl SileroVadEngine {
     pub fn new(rt: Arc<SherpaRuntime>, silero_path: &Path) -> Result<Self, String> {
         // Desktop microphone tuning: accurate speech pickup without triggering on room hiss/fan,
-        // and clean 0.65s pause tolerance so utterances end snappily without giant silent tails!
-        Self::new_with_params(rt, silero_path, 0.42, 0.65, 0.18, 24.0)
+        // snappy 0.55s pause tolerance, and capped 12s max speech duration so background hum never locks VAD!
+        Self::new_with_params(rt, silero_path, 0.42, 0.55, 0.16, 20.0)
     }
 
     /// Create a Silero VAD instance with custom threshold/timing (e.g. ultra-low-latency 60ms barge-in detector).
@@ -923,7 +923,7 @@ impl SileroVadEngine {
         cfg.silero_vad.min_silence_duration = min_silence_duration;
         cfg.silero_vad.min_speech_duration = min_speech_duration;
         cfg.silero_vad.window_size = 512;
-        cfg.silero_vad.max_speech_duration = 20.0;
+        cfg.silero_vad.max_speech_duration = 12.0;
         cfg.sample_rate = 16000;
         cfg.num_threads = 1;
         cfg.provider = c_provider.as_ptr();

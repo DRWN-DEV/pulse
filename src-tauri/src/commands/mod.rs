@@ -697,6 +697,7 @@ pub async fn ai_chat_stream(
     state: State<'_, AppState>,
     request: AiChatRequest,
 ) -> Result<AiChatMessage, String> {
+    state.voice.set_ai_turn_in_flight(true);
     let res = run_ai_command_streaming(
         app.clone(),
         &state.db,
@@ -706,7 +707,10 @@ pub async fn ai_chat_stream(
         request,
     )
     .await;
-    if res.is_err() {
+    state.voice.set_ai_turn_in_flight(false);
+    // Recover from "thinking" on errors OR whenever a completed turn did not queue TTS
+    // (e.g. auto_speak_replies disabled, empty spoken reply, or interrupted stream) so mic NEVER stalls!
+    if res.is_err() || !state.voice.is_speaking_or_queued() {
         state.voice.recover_from_thinking(&app, &state.db);
     }
     res

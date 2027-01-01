@@ -948,6 +948,12 @@ export const PulseProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       try {
         void api.hideAllSocial(true);
         const tab = await api.browserCreateTab(url ?? null, title ?? null, pinned ?? false);
+        // Immediately seed React tab list BEFORE switching section so BrowserView never sees
+        // browserTabs.length === 0 and never overwrites a programmatic search tab with pulse://newtab!
+        setBrowserTabs((prev) => [
+          ...prev.filter((t) => t.id !== tab.id).map((t) => ({ ...t, is_active: false })),
+          { ...tab, is_active: true },
+        ]);
         setActiveBrowserTabId(tab.id);
         setSectionRaw("browser");
         await refreshBrowser();

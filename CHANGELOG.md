@@ -3,6 +3,22 @@
 All notable changes to **Pulse** will be documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.2.1] - 2027-01-01
+
+### Fixed — Live Visible DARWIN Browser Search, Zero Mid-Sentence Voice Cutoffs & Self-Healing Continuous Mic Listening
+- **Visible Live DARWIN Browser Search (`src-tauri/src/mcp/ai.rs`, `mcp/server.rs`, `research/mod.rs`, `PulseContext.tsx`, `BrowserView.tsx`):**
+  - Fixed Local AI 9B/27B tool-slot truncation (`remaining_slots` 10 → 12 + priority-tiered domain tools) so `pulse_noca_browse_and_gather`, `pulse_browser_open`, `noca_observe`, and `noca_act` are never silently dropped behind secondary tools.
+  - Added fast-track visual browser search (`try_direct_browser_search_command`) for natural queries like *"search up X in the browser"*, *"open browser and search X"*, *"google X"*, *"search youtube/reddit for X"*, and direct URLs — while automatically deferring research/gathering/content-creation requests to `pulse_noca_browse_and_gather` (which now opens the user's configured search engine or Google News visibly on screen).
+  - Upgraded `pulse_browser_open` to accept `url` / `query` / `search` / `topic`, resolve natural queries via `resolve_omnibox_input`, and emit `pulse:copilot_ui` across both sync & async tool paths.
+  - Eliminated the `PulseContext` / `BrowserView` new-tab race condition (seeding the new tab before switching section + multi-step WebView2 bounds settle retries at 25ms / 140ms / 340ms) so DARWIN's live browser tab always renders visibly on the first try.
+- **Eliminated Mid-Sentence TTS Cutoffs (`src-tauri/src/voice/duplex.rs`, `voice/mod.rs`, `mcp/ai.rs`):**
+  - Fixed `DuplexEchoCanceller` auto speaker/headphone detection so reverberant room speakers with low linear waveform correlation (`frame_xcorr < 0.14`) and clear acoustic bleed (`ratio >= 0.06`) never falsely flip into hair-trigger Headphone mode mid-sentence.
+  - Added monotonic `ms_since_loud_playback()` tracking to `FarEndPlaybackRef` so inter-word breath pauses never bypass open-speaker echo protection or `ActiveDuckProbe` while WASAPI output buffers are still audible.
+  - Recalibrated `ActiveDuckProbe` for real Windows WASAPI round-trip latency (`190–290 ms` settle, `-22 dB` `8%` probe ducking, late-half retention check, `4`-frame early-confirm guard, and `420 ms` post-rejection cooldown) and prevented empty Pocket TTS chunks or trailing emoji trims from killing already-playing valid speech.
+- **Eliminated Temporary Mic Listening Stalls (`src-tauri/src/voice/mod.rs`, `voice/ffi.rs`, `commands/mod.rs`):**
+  - Moved periodic voice watchdogs out of `RecvTimeoutError::Timeout` into a live `250 ms` loop tick with `ai_turn_in_flight` + `tts_finishing_gen` tracking so finished/non-spoken AI turns recover from `"thinking"` to `"listening"` immediately instead of hanging.
+  - Added automatic **Windows WASAPI Mic Stream Self-Healing** (reopens dropped/stalled `cpal::Stream` automatically after error or `>3.5 s` audio dropout), clean state-transition Silero VAD resets, `10.5 s` stuck-open VAD anti-lockout flush (`max_speech_duration` `20s → 12s`, `min_silence_duration` `0.65s → 0.55s`), and separated explicit **Voice Live** (`auto_return_standby = false`, stays continuously listening) from **Standby** wake-word sessions.
+
 ## [2.2.0] - 2027-01-01
 
 ### Added & Fixed — Emoji-Flood Guard, Full OS Mouse/Keyboard + Multimodal Vision NOCA, Live Web/News Gathering & DARWIN Content Studio

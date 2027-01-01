@@ -560,15 +560,21 @@ impl ResearchEngine {
 
         // Stage 1: Live Visual Pulse-NOCA Browser Navigation + DOM Page Reading
         if open_live_browser {
+            let topic_lower = topic.to_ascii_lowercase();
+            let wants_news_tab = focus_clean == "news"
+                || topic_lower.contains("news")
+                || topic_lower.contains("breaking")
+                || topic_lower.contains("headlines");
             let browse_url = if let Some(u) = seed_url.map(str::trim).filter(|s| s.starts_with("http")) {
                 u.to_string()
-            } else if is_content_focus {
+            } else if wants_news_tab {
                 format!(
                     "https://news.google.com/search?q={}&hl=en-US&gl=US&ceid=US:en",
                     url_encode(topic)
                 )
             } else {
-                format!("https://duckduckgo.com/?q={}", url_encode(topic))
+                let settings = self.db.get_browser_settings();
+                crate::browser::resolve_omnibox_input(topic, &settings)
             };
             emit_progress(
                 "browsing",

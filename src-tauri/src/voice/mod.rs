@@ -110,6 +110,12 @@ struct VoiceRuntime {
     capture_stop: Option<Arc<AtomicBool>>,
     capture_thread: Option<std::thread::JoinHandle<()>>,
     active_reply: Option<ActiveReplyStream>,
+    /// Generation ID queued for `TtsJob::FinishTurn` so we know TTS playback is in-flight even
+    /// during the ~60 ms Pocket TTS synthesis gap before `rt.speaking` flips true!
+    tts_finishing_gen: Option<u64>,
+    /// True ONLY when this session started from `wake_standby` ("Hey Darwin") so explicit
+    /// Voice Live mode NEVER silently drops into standby and stops listening!
+    auto_return_standby: bool,
     follow_up_until: Option<Instant>,
     last_tts_end_at: Option<Instant>,
     speaking_started_at: Option<Instant>,
@@ -132,6 +138,8 @@ impl Default for VoiceRuntime {
             capture_stop: None,
             capture_thread: None,
             active_reply: None,
+            tts_finishing_gen: None,
+            auto_return_standby: false,
             follow_up_until: None,
             last_tts_end_at: None,
             speaking_started_at: None,
@@ -148,6 +156,7 @@ pub struct VoiceManager {
     runtime: Arc<Mutex<VoiceRuntime>>,
     tts_gen: Arc<AtomicU64>,
     tts_cancel: Arc<AtomicBool>,
+    ai_turn_in_flight: Arc<AtomicBool>,
     sherpa_rt: Arc<Mutex<Option<Arc<SherpaRuntime>>>>,
     far_end_ref: FarEndPlaybackRef,
 }
@@ -167,6 +176,7 @@ impl VoiceManager {
             runtime: Arc::new(Mutex::new(VoiceRuntime::default())),
             tts_gen: Arc::new(AtomicU64::new(1)),
             tts_cancel: Arc::new(AtomicBool::new(false)),
+            ai_turn_in_flight: Arc::new(AtomicBool::new(false)),
             sherpa_rt: Arc::new(Mutex::new(None)),
             far_end_ref: FarEndPlaybackRef::new(),
         })
@@ -623,6 +633,31 @@ impl VoiceManager {
         self.runtime
             .lock()
             .map(|rt| rt.mode == "live")
+            .unwrap_or(false)
+    }
+
+    pub fn set_ai_turn_in_flight(&self, active: bool) {
+        self.ai_turn_in_flight.store(active, Ordering::SeqCst);
+    }
+
+    pub fn is_speaking_or_queued(&self) -> bool {
+        self.runtime
+            .lock()
+            .map(|rt| rt.speaking || rt.active_reply.is_some() || rt.tts_finishing_gen.is_some())
+            .unwrap_or(false)
+    }
+
+    pub fn has_active_reply_speech(&self, gen_id: u64) -> bool {
+        self.runtime
+            .lock()
+            .map(|rt| {
+                rt.speaking
+                    || rt
+                        .active_reply
+                        .as_ref()
+                        .map(|a| a.gen_id == gen_id && a.emitted_any)
+                        .unwrap_or(false)
+            })
             .unwrap_or(false)
     }
 
@@ -1542,6 +1577,7 @@ impl VoiceManager {
                             if let Ok(mut rt) = runtime_arc.lock() {
                                 rt.speaking = false;
                                 rt.speaking_started_at = None;
+                                rt.tts_finishing_gen = None;
                                 if preserve_echo_guard {
                                     rt.last_tts_end_at = Some(Instant::now());
                                 } else {
@@ -1590,8 +1626,11 @@ impl VoiceManager {
                                         expressive_prosody,
                                         &tts_cancel,
                                         |chunk, sr| {
-                                            if gen_id != tts_gen.load(Ordering::SeqCst) || chunk.is_empty() {
+                                            if gen_id != tts_gen.load(Ordering::SeqCst) {
                                                 tts_cancel.store(true, Ordering::SeqCst);
+                                                return;
+                                            }
+                                            if chunk.is_empty() {
                                                 return;
                                             }
                                             if let Some(ref mut s) = sink {
@@ -1726,12 +1765,28 @@ impl VoiceManager {
                             let mut next_state: Option<&str> = None;
                             let natural_finish = !interrupted && gen_id == tts_gen.load(Ordering::SeqCst);
                             if let Ok(mut rt) = runtime_arc.lock() {
+                                if rt.tts_finishing_gen == Some(gen_id) {
+                                    rt.tts_finishing_gen = None;
+                                }
                                 if natural_finish {
                                     rt.speaking = false;
                                     rt.speaking_started_at = None;
                                     rt.thinking_started_at = None;
                                     rt.last_tts_end_at = Some(Instant::now());
                                     if rt.mode == "live" {
+                                        rt.state = "listening".to_string();
+                                        rt.follow_up_until = if rt.auto_return_standby {
+                                            Some(
+                                                Instant::now()
+                                                    + Duration::from_secs(
+                                                        cfg.follow_up_window_secs as u64,
+                                                    ),
+                                            )
+                                        } else {
+                                            None
+                                        };
+                                        next_state = Some("listening");
+                                    } else if rt.mode == "wake_standby" {
                                         rt.state = "listening".to_string();
                                         rt.follow_up_until = Some(
                                             Instant::now()
@@ -1819,101 +1874,103 @@ impl VoiceManager {
                     None
                 };
 
-                let (device, _device_name) =
-                    match resolve_input_device(preferred_input_device.as_deref()) {
-                        Ok(pair) => pair,
-                        Err(e) => {
-                            let _ = init_tx.send(Err(e));
-                            return;
-                        }
-                    };
-                let (stream_cfg, sample_format, in_rate, in_ch_u16) =
-                    match select_best_input_config(&device) {
-                        Ok(c) => c,
-                        Err(e) => {
-                            let _ = init_tx.send(Err(e));
-                            return;
-                        }
-                    };
-                let in_ch = in_ch_u16 as usize;
-
                 let (pcm_tx, pcm_rx) = mpsc::sync_channel::<Vec<f32>>(96);
-                let err_cb = |err| {
-                    eprintln!("Pulse voice mic stream error: {err}");
+                let mic_stream_errored = Arc::new(AtomicBool::new(false));
+
+                let open_mic_stream = |pref: Option<&str>,
+                                       tx_base: &mpsc::SyncSender<Vec<f32>>,
+                                       err_flag: &Arc<AtomicBool>|
+                 -> Result<cpal::Stream, String> {
+                    let (device, _device_name) = resolve_input_device(pref)?;
+                    let (stream_cfg, sample_format, in_rate, in_ch_u16) =
+                        select_best_input_config(&device)?;
+                    let in_ch = in_ch_u16 as usize;
+                    let ef = err_flag.clone();
+                    let err_cb = move |err| {
+                        eprintln!("Pulse voice mic stream error (auto-healing): {err}");
+                        ef.store(true, Ordering::SeqCst);
+                    };
+
+                    // True stateful 16-tap Blackman-windowed Sinc resampler + phase-safe multi-channel selector!
+                    let mut resampler_f32 = StreamingSincResampler::new(in_ch, in_rate);
+                    let mut resampler_i16 = StreamingSincResampler::new(in_ch, in_rate);
+                    let mut resampler_u16 = StreamingSincResampler::new(in_ch, in_rate);
+
+                    let s = match sample_format {
+                        cpal::SampleFormat::F32 => {
+                            let tx = tx_base.clone();
+                            device
+                                .build_input_stream(
+                                    &stream_cfg,
+                                    move |data: &[f32], _| {
+                                        let mono = resampler_f32.process_f32(data);
+                                        if !mono.is_empty() {
+                                            let _ = tx.try_send(mono);
+                                        }
+                                    },
+                                    err_cb,
+                                    None,
+                                )
+                                .map_err(|e| format!("Failed opening microphone: {e}"))?
+                        }
+                        cpal::SampleFormat::I16 => {
+                            let tx = tx_base.clone();
+                            device
+                                .build_input_stream(
+                                    &stream_cfg,
+                                    move |data: &[i16], _| {
+                                        let f32s: Vec<f32> =
+                                            data.iter().map(|&s| s as f32 / 32768.0).collect();
+                                        let mono = resampler_i16.process_f32(&f32s);
+                                        if !mono.is_empty() {
+                                            let _ = tx.try_send(mono);
+                                        }
+                                    },
+                                    err_cb,
+                                    None,
+                                )
+                                .map_err(|e| format!("Failed opening microphone: {e}"))?
+                        }
+                        cpal::SampleFormat::U16 => {
+                            let tx = tx_base.clone();
+                            device
+                                .build_input_stream(
+                                    &stream_cfg,
+                                    move |data: &[u16], _| {
+                                        let f32s: Vec<f32> = data
+                                            .iter()
+                                            .map(|&s| (s as f32 - 32768.0) / 32768.0)
+                                            .collect();
+                                        let mono = resampler_u16.process_f32(&f32s);
+                                        if !mono.is_empty() {
+                                            let _ = tx.try_send(mono);
+                                        }
+                                    },
+                                    err_cb,
+                                    None,
+                                )
+                                .map_err(|e| format!("Failed opening microphone: {e}"))?
+                        }
+                        other => {
+                            return Err(format!("Unsupported mic sample format: {other:?}"));
+                        }
+                    };
+                    s.play()
+                        .map_err(|e| format!("Failed starting microphone capture: {e}"))?;
+                    Ok(s)
                 };
 
-                // True stateful 16-tap Blackman-windowed Sinc resampler + phase-safe multi-channel selector!
-                // Eliminates v1.8.0 Hann box-blur consonant muffling & 10 ms WASAPI chunk-boundary glitches.
-                let mut resampler_f32 = StreamingSincResampler::new(in_ch, in_rate);
-                let mut resampler_i16 = StreamingSincResampler::new(in_ch, in_rate);
-                let mut resampler_u16 = StreamingSincResampler::new(in_ch, in_rate);
-
-                let stream_res = match sample_format {
-                    cpal::SampleFormat::F32 => {
-                        let tx = pcm_tx.clone();
-                        device.build_input_stream(
-                            &stream_cfg,
-                            move |data: &[f32], _| {
-                                let mono = resampler_f32.process_f32(data);
-                                if !mono.is_empty() {
-                                    let _ = tx.try_send(mono);
-                                }
-                            },
-                            err_cb,
-                            None,
-                        )
-                    }
-                    cpal::SampleFormat::I16 => {
-                        let tx = pcm_tx.clone();
-                        device.build_input_stream(
-                            &stream_cfg,
-                            move |data: &[i16], _| {
-                                let f32s: Vec<f32> =
-                                    data.iter().map(|&s| s as f32 / 32768.0).collect();
-                                let mono = resampler_i16.process_f32(&f32s);
-                                if !mono.is_empty() {
-                                    let _ = tx.try_send(mono);
-                                }
-                            },
-                            err_cb,
-                            None,
-                        )
-                    }
-                    cpal::SampleFormat::U16 => {
-                        let tx = pcm_tx.clone();
-                        device.build_input_stream(
-                            &stream_cfg,
-                            move |data: &[u16], _| {
-                                let f32s: Vec<f32> = data
-                                    .iter()
-                                    .map(|&s| (s as f32 - 32768.0) / 32768.0)
-                                    .collect();
-                                let mono = resampler_u16.process_f32(&f32s);
-                                if !mono.is_empty() {
-                                    let _ = tx.try_send(mono);
-                                }
-                            },
-                            err_cb,
-                            None,
-                        )
-                    }
-                    other => {
-                        let _ = init_tx.send(Err(format!("Unsupported mic sample format: {other:?}")));
-                        return;
-                    }
-                };
-
-                let stream = match stream_res {
-                    Ok(s) => s,
+                let mut stream = match open_mic_stream(
+                    preferred_input_device.as_deref(),
+                    &pcm_tx,
+                    &mic_stream_errored,
+                ) {
+                    Ok(s) => Some(s),
                     Err(e) => {
-                        let _ = init_tx.send(Err(format!("Failed opening microphone: {e}")));
+                        let _ = init_tx.send(Err(e));
                         return;
                     }
                 };
-                if let Err(e) = stream.play() {
-                    let _ = init_tx.send(Err(format!("Failed starting microphone capture: {e}")));
-                    return;
-                }
                 let _ = init_tx.send(Ok(()));
 
                 let mut vad_buf: Vec<f32> = Vec::with_capacity(2048);
@@ -1923,56 +1980,122 @@ impl VoiceManager {
                 let mut aec = DuplexEchoCanceller::new();
                 let mut pre_roll = PreRollRingBuffer::new(17_600); // 1,100 ms @ 16 kHz zero-lost-word buffer (spans ActiveDuckProbe!)
                 let mut last_amp_emit = Instant::now();
+                let mut last_watchdog_tick = Instant::now();
+                let mut last_pcm_at = Instant::now();
+                let mut last_reopen_at = Instant::now();
+                let mut prev_state = String::new();
+                let mut skip_next_vad_reset = false;
+                let mut vad_speech_started_at: Option<Instant> = None;
                 let mut speaking_integrator = BargeInIntegrator::new();
                 let mut thinking_integrator = BargeInIntegrator::new();
                 let mut duck_probe = ActiveDuckProbe::new();
 
                 while !stop_worker.load(Ordering::Relaxed) {
-                    let mut chunk = match pcm_rx.recv_timeout(Duration::from_millis(40)) {
-                        Ok(c) => c,
-                        Err(mpsc::RecvTimeoutError::Timeout) => {
-                            let cfg_now = self_mgr.get_config(&db);
-                            let mut relax_to_standby = false;
-                            let mut recovered_thinking = false;
-                            if let Ok(mut rt) = self_mgr.runtime.lock() {
-                                if rt.mode == "live"
-                                    && rt.state == "listening"
-                                    && cfg_now.wake_word_enabled
-                                {
-                                    if let Some(until) = rt.follow_up_until {
-                                        if Instant::now() >= until && !vad.is_speech_detected() {
-                                            rt.state = "standby".to_string();
-                                            rt.follow_up_until = None;
-                                            relax_to_standby = true;
-                                        }
+                    // Periodic 250ms Watchdog — runs on EVERY tick (never starved by live mic chunks!)
+                    // 1) Auto-recovers stuck "thinking" / stale "speaking" states within 3 seconds
+                    // 2) Relaxes back to Standby ONLY for sessions woken from Standby (never locks Voice Live!)
+                    // 3) Self-heals Windows WASAPI mic stream errors or >3s audio stalls transparently!
+                    if last_watchdog_tick.elapsed() >= Duration::from_millis(250) {
+                        last_watchdog_tick = Instant::now();
+                        let cfg_now = self_mgr.get_config(&db);
+                        let ai_busy = self_mgr.ai_turn_in_flight.load(Ordering::Relaxed);
+                        let mut state_changed = false;
+                        let mut is_active_unmuted = false;
+                        if let Ok(mut rt) = self_mgr.runtime.lock() {
+                            is_active_unmuted = rt.mode != "off" && !rt.muted;
+                            if rt.auto_return_standby
+                                && rt.state == "listening"
+                                && cfg_now.wake_word_enabled
+                            {
+                                if let Some(until) = rt.follow_up_until {
+                                    if Instant::now() >= until && !vad.is_speech_detected() {
+                                        rt.mode = "wake_standby".to_string();
+                                        rt.state = "standby".to_string();
+                                        rt.follow_up_until = None;
+                                        state_changed = true;
                                     }
-                                } else if rt.mode == "live"
-                                    && rt.state == "thinking"
-                                    && !rt.speaking
-                                {
-                                    if let Some(since) = rt.thinking_started_at {
-                                        if since.elapsed() >= Duration::from_secs(75) {
-                                            rt.state = "listening".to_string();
-                                            rt.thinking_started_at = None;
-                                            rt.active_reply = None;
-                                            rt.follow_up_until = Some(
+                                }
+                            } else if (rt.mode == "live" || rt.mode == "wake_standby")
+                                && rt.state == "thinking"
+                                && !rt.speaking
+                            {
+                                if let Some(since) = rt.thinking_started_at {
+                                    let idle_stuck = !ai_busy
+                                        && rt.active_reply.is_none()
+                                        && rt.tts_finishing_gen.is_none()
+                                        && since.elapsed() >= Duration::from_secs(3);
+                                    let hard_cap = since.elapsed() >= Duration::from_secs(90);
+                                    if idle_stuck || hard_cap {
+                                        rt.state = "listening".to_string();
+                                        rt.thinking_started_at = None;
+                                        rt.active_reply = None;
+                                        rt.tts_finishing_gen = None;
+                                        rt.follow_up_until = if rt.auto_return_standby {
+                                            Some(
                                                 Instant::now()
                                                     + Duration::from_secs(
                                                         cfg_now.follow_up_window_secs as u64,
                                                     ),
-                                            );
-                                            recovered_thinking = true;
-                                        }
+                                            )
+                                        } else {
+                                            None
+                                        };
+                                        state_changed = true;
                                     }
                                 }
+                            } else if rt.speaking
+                                && !self_mgr.far_end_ref.is_actively_playing()
+                                && rt
+                                    .speaking_started_at
+                                    .map(|t| t.elapsed() >= Duration::from_secs(45))
+                                    .unwrap_or(false)
+                            {
+                                rt.speaking = false;
+                                rt.speaking_started_at = None;
+                                rt.tts_finishing_gen = None;
+                                if rt.mode == "live" || rt.mode == "wake_standby" {
+                                    rt.state = "listening".to_string();
+                                }
+                                state_changed = true;
                             }
-                            if relax_to_standby || recovered_thinking {
+                        }
+                        if state_changed {
+                            vad.reset();
+                            vad_buf.clear();
+                            vad_speech_started_at = None;
+                            self_mgr.emit_state(&app, &db);
+                        }
+
+                        // Self-heal Windows WASAPI microphone if driver dropped or stalled >3.5s
+                        let need_reopen = is_active_unmuted
+                            && last_reopen_at.elapsed() >= Duration::from_secs(2)
+                            && (mic_stream_errored.swap(false, Ordering::SeqCst)
+                                || last_pcm_at.elapsed() >= Duration::from_millis(3500));
+                        if need_reopen {
+                            last_reopen_at = Instant::now();
+                            drop(stream.take());
+                            std::thread::sleep(Duration::from_millis(120));
+                            while pcm_rx.try_recv().is_ok() {}
+                            if let Ok(rebuilt) = open_mic_stream(
+                                preferred_input_device.as_deref(),
+                                &pcm_tx,
+                                &mic_stream_errored,
+                            ) {
+                                stream = Some(rebuilt);
+                                last_pcm_at = Instant::now();
                                 vad.reset();
                                 vad_buf.clear();
-                                self_mgr.emit_state(&app, &db);
+                                vad_speech_started_at = None;
                             }
-                            continue;
                         }
+                    }
+
+                    let mut chunk = match pcm_rx.recv_timeout(Duration::from_millis(40)) {
+                        Ok(c) => {
+                            last_pcm_at = Instant::now();
+                            c
+                        }
+                        Err(mpsc::RecvTimeoutError::Timeout) => continue,
                         Err(mpsc::RecvTimeoutError::Disconnected) => break,
                     };
 
@@ -2000,12 +2123,31 @@ impl VoiceManager {
                         vad_buf.clear();
                         barge_vad_buf.clear();
                         pre_roll.clear();
+                        vad_speech_started_at = None;
                         if let Some(ref bv) = barge_vad {
                             bv.reset();
                         }
                         speaking_integrator.reset();
                         thinking_integrator.reset();
+                        prev_state.clear();
                         continue;
+                    }
+
+                    // Clean state-transition VAD reset whenever entering listening/standby from
+                    // speaking/thinking/transcribing (except right after a barge-in pre-roll replay!).
+                    if state != prev_state {
+                        if matches!(state.as_str(), "listening" | "standby") {
+                            if skip_next_vad_reset {
+                                skip_next_vad_reset = false;
+                            } else {
+                                vad.reset();
+                                vad_buf.clear();
+                                vad_speech_started_at = None;
+                            }
+                        } else {
+                            vad_speech_started_at = None;
+                        }
+                        prev_state = state.clone();
                     }
 
                     // Full-Duplex AEC + Silero Double-Talk Barge-In while DARWIN is speaking!
@@ -2068,10 +2210,15 @@ impl VoiceManager {
                             .map(|t| t.elapsed() >= Duration::from_millis(params.onset_settle_ms))
                             .unwrap_or(false);
 
+                        // CRITICAL: On open Speakers, Windows WASAPI output buffers + room reverb keep
+                        // DARWIN's previous word audible for ~250-500 ms AFTER `far_rms` dips during breath pauses!
+                        // NEVER bypass echo protection or `ActiveDuckProbe` during those breath pauses!
+                        let far_recently_loud = self_mgr.far_end_ref.ms_since_loud_playback() < 550
+                            || aec_res.far_rms >= 0.010;
                         let echo_cleared = params.using_headphone_profile
                             || aec_res.double_talk_likely
-                            || (aec_res.far_rms < 0.012
-                                && norm_aec.residual_rms > params.energy_thresh * 1.25);
+                            || (!far_recently_loud
+                                && norm_aec.residual_rms > params.energy_thresh * 1.35);
                         let normal_speech_ok = vad_speech
                             && norm_aec.residual_rms > params.energy_thresh
                             && echo_cleared;
@@ -2086,9 +2233,10 @@ impl VoiceManager {
                         };
 
                         let dt_ms = chunk.len() as f32 / 16.0;
+                        duck_probe.tick_cooldown(dt_ms);
 
                         // Active Acoustic Probe ("Duck-and-Verify") on open Speakers:
-                        // If a probe is active, physically verify whether mic speech survives at 15% speaker volume!
+                        // If a probe is active, physically verify whether mic speech survives at 8% speaker volume!
                         let mut commit_barge = false;
                         if duck_probe.is_probing() {
                             match duck_probe.step(dt_ms, raw_rms, vad_speech, mic_preamp.noise_floor()) {
@@ -2124,18 +2272,21 @@ impl VoiceManager {
                             };
 
                             if trigger_barge {
-                                if params.using_headphone_profile || aec_res.far_rms < 0.014 {
+                                if params.using_headphone_profile {
                                     commit_barge = true;
-                                } else {
-                                    // Open Speakers while DARWIN is actively loud: soft-duck to 15% & verify physically
-                                    // BEFORE aborting LLM/TTS so DARWIN NEVER stops himself on room/speaker echo!
+                                } else if duck_probe.can_start() {
+                                    // Open Speakers: ALWAYS soft-duck to 8% (-22 dB) & verify physically
+                                    // BEFORE aborting LLM/TTS — even during breath pauses — so DARWIN
+                                    // NEVER cuts himself off mid-sentence on WASAPI/room echo!
                                     duck_probe.start(
                                         raw_rms.max(aec_res.residual_rms),
                                         aec_res.estimated_lag_samples as f32 / 16.0,
                                     );
-                                    self_mgr.far_end_ref.set_duck_gain(0.15);
+                                    self_mgr.far_end_ref.set_duck_gain(0.08);
                                     speaking_integrator.reset();
                                     continue;
+                                } else {
+                                    speaking_integrator.reset();
                                 }
                             }
                         }
@@ -2170,6 +2321,7 @@ impl VoiceManager {
                                 let win: Vec<f32> = vad_buf.drain(..512).collect();
                                 vad.accept_512(&win);
                             }
+                            skip_next_vad_reset = true;
                         }
                         continue;
                     } else {
@@ -2245,6 +2397,7 @@ impl VoiceManager {
                                     let win: Vec<f32> = vad_buf.drain(..512).collect();
                                     vad.accept_512(&win);
                                 }
+                                skip_next_vad_reset = true;
                             }
                         } else {
                             thinking_integrator.reset();
@@ -2297,8 +2450,19 @@ impl VoiceManager {
                             vad.accept_512(&win);
                         }
 
+                        if vad.is_speech_detected() {
+                            let started = *vad_speech_started_at.get_or_insert_with(Instant::now);
+                            if started.elapsed() >= Duration::from_millis(10_500) {
+                                vad.flush();
+                                vad_speech_started_at = None;
+                            }
+                        } else {
+                            vad_speech_started_at = None;
+                        }
+
                         let segments = vad.pop_segments();
                         if !segments.is_empty() {
+                            vad_speech_started_at = None;
                             let raw_speech_len: usize = segments.iter().map(|s| s.len()).sum();
                             if (3_200..=112_000).contains(&raw_speech_len) {
                                 if let Some(prepared) = prepare_speech_for_asr(&segments) {
@@ -2307,6 +2471,7 @@ impl VoiceManager {
                                     } else {
                                         transcribe_pcm_via_whisper_server(&prepared)
                                     };
+                                    while pcm_rx.try_recv().is_ok() {}
                                     if let Ok(raw_text) = stt_res {
                                         let cleaned = fix_pulse_asr_terms(&raw_text);
                                         if !is_whisper_noise_hallucination(&cleaned) {
@@ -2372,14 +2537,26 @@ impl VoiceManager {
                         }
 
                         if vad.is_speech_detected() {
+                            let started = *vad_speech_started_at.get_or_insert_with(Instant::now);
                             if let Ok(mut rt) = self_mgr.runtime.lock() {
-                                rt.follow_up_until =
-                                    Some(Instant::now() + Duration::from_secs(15));
+                                if rt.auto_return_standby {
+                                    rt.follow_up_until =
+                                        Some(Instant::now() + Duration::from_secs(15));
+                                }
                             }
+                            // Anti-Lockout VAD Watchdog: if continuous background noise / fan keeps Silero VAD
+                            // latched open past 10.5s, force-flush so real speech fires immediately (or reset noise)!
+                            if started.elapsed() >= Duration::from_millis(10_500) {
+                                vad.flush();
+                                vad_speech_started_at = None;
+                            }
+                        } else {
+                            vad_speech_started_at = None;
                         }
 
                         let segments = vad.pop_segments();
                         if !segments.is_empty() {
+                            vad_speech_started_at = None;
                             let raw_speech_len: usize = segments.iter().map(|s| s.len()).sum();
                             if raw_speech_len >= 4000 {
                                 if let Some(prepared) = prepare_speech_for_asr(&segments) {
@@ -2392,6 +2569,11 @@ impl VoiceManager {
                                     } else {
                                         transcribe_pcm_via_whisper_server(&prepared)
                                     };
+
+                                    // Drain any stale mic chunks queued while Parakeet/Whisper decoded
+                                    while pcm_rx.try_recv().is_ok() {}
+                                    vad.reset();
+                                    vad_buf.clear();
 
                                     match stt_res {
                                         Ok(raw_text) => {
@@ -2427,6 +2609,11 @@ impl VoiceManager {
                                             self_mgr.emit_state(&app, &db);
                                         }
                                     }
+                                } else if raw_speech_len >= 96_000 {
+                                    // Long ambient hum rejected by voiced-frame filter -> adapt preamp ceiling slightly
+                                    mic_preamp.nudge_noise_floor_up();
+                                    vad.reset();
+                                    vad_buf.clear();
                                 }
                             }
                         }
@@ -2523,11 +2710,9 @@ impl VoiceManager {
             rt.mode = normalized.clone();
             rt.state = initial_state.to_string();
             rt.last_error = None;
-            rt.follow_up_until = if normalized == "live" {
-                Some(Instant::now() + Duration::from_secs(cfg.follow_up_window_secs as u64 + 6))
-            } else {
-                None
-            };
+            // Explicit Voice Live stays continuously listening; ONLY wake_standby auto-relaxes back!
+            rt.auto_return_standby = normalized == "wake_standby";
+            rt.follow_up_until = None;
         }
 
         // Start mic loop if not already active
@@ -2568,13 +2753,18 @@ impl VoiceManager {
         if let Ok(mut rt) = self.runtime.lock() {
             if !rt.speaking && matches!(rt.state.as_str(), "thinking" | "transcribing") {
                 rt.active_reply = None;
+                rt.tts_finishing_gen = None;
                 rt.thinking_started_at = None;
                 rt.state = match rt.mode.as_str() {
                     "live" => {
-                        rt.follow_up_until = Some(
-                            Instant::now()
-                                + Duration::from_secs(cfg.follow_up_window_secs as u64),
-                        );
+                        rt.follow_up_until = if rt.auto_return_standby {
+                            Some(
+                                Instant::now()
+                                    + Duration::from_secs(cfg.follow_up_window_secs as u64),
+                            )
+                        } else {
+                            None
+                        };
                         "listening".to_string()
                     }
                     "wake_standby" => "standby".to_string(),
@@ -2613,6 +2803,8 @@ impl VoiceManager {
             rt.thinking_started_at = None;
             rt.follow_up_until = None;
             rt.active_reply = None;
+            rt.tts_finishing_gen = None;
+            rt.auto_return_standby = false;
         }
         let _ = app.emit(
             "pulse://voice-amplitude",
@@ -2685,14 +2877,17 @@ impl VoiceManager {
             rt.speaking_started_at = None;
             rt.thinking_started_at = None;
             rt.active_reply = None;
+            rt.tts_finishing_gen = None;
             if !preserve_echo_guard {
                 rt.last_tts_end_at = None;
             }
             if rt.mode == "live" {
                 rt.state = "listening".to_string();
-                rt.follow_up_until = Some(
-                    Instant::now() + Duration::from_secs(cfg.follow_up_window_secs as u64),
-                );
+                rt.follow_up_until = if rt.auto_return_standby {
+                    Some(Instant::now() + Duration::from_secs(cfg.follow_up_window_secs as u64))
+                } else {
+                    None
+                };
             }
         }
         let _ = app.emit(
@@ -2838,6 +3033,9 @@ impl VoiceManager {
         }
 
         if let Some(tx) = tx_opt {
+            if let Ok(mut rt) = self.runtime.lock() {
+                rt.tts_finishing_gen = Some(gen_id);
+            }
             for clause in clauses {
                 let _ = tx.send(TtsJob::SpeakClause {
                     gen_id,
@@ -3199,6 +3397,13 @@ impl AdaptiveMicPreamp {
 
     fn current_gain(&self) -> f32 {
         self.current_gain
+    }
+
+    /// Slightly raise learned ambient noise floor after a rejected long ambient VAD trigger
+    /// so steady fan/AC hum cannot repeatedly latch Silero VAD open.
+    fn nudge_noise_floor_up(&mut self) {
+        self.noise_floor = (self.noise_floor * 1.25).clamp(0.002, 0.025);
+        self.current_gain = self.current_gain.min((0.0085 / self.noise_floor).clamp(1.0, 3.0));
     }
 
     /// Apply the frozen listening gain (capped safely) without updating `noise_floor` or `speech_env`.

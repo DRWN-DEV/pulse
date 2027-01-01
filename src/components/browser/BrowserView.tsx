@@ -153,12 +153,12 @@ export const BrowserView: React.FC = () => {
     };
   }, []);
 
-  // Ensure there's always at least 1 tab when entering Browser
+  // Ensure there's always at least 1 tab when entering Browser (skip if a tab is already selected/creating)
   useEffect(() => {
-    if (section === "browser" && browserTabs.length === 0) {
+    if (section === "browser" && browserTabs.length === 0 && !activeBrowserTabId) {
       void createBrowserTab(NEWTAB_URL, "New Tab");
     }
-  }, [browserTabs.length, createBrowserTab, section]);
+  }, [activeBrowserTabId, browserTabs.length, createBrowserTab, section]);
 
   // Native WebView2 activation & live ResizeObserver bounds synchronization
   useEffect(() => {
@@ -201,8 +201,11 @@ export const BrowserView: React.FC = () => {
       });
     };
 
-    // Initial activation after layout settles
+    // Initial activation + multi-step settle retries so GSAP/ViewTransition entrance animations
+    // never cause WebView2 activation to miss transient zero-width/unsettled bounds!
     const initTimer = window.setTimeout(() => activateOrSync(true), 25);
+    const settleTimerA = window.setTimeout(() => activateOrSync(true), 140);
+    const settleTimerB = window.setTimeout(() => activateOrSync(false), 340);
 
     const el = dockRef.current;
     const ro = el ? new ResizeObserver(scheduleSync) : null;
@@ -212,6 +215,8 @@ export const BrowserView: React.FC = () => {
     return () => {
       cancelled = true;
       window.clearTimeout(initTimer);
+      window.clearTimeout(settleTimerA);
+      window.clearTimeout(settleTimerB);
       if (rafId !== null) window.cancelAnimationFrame(rafId);
       ro?.disconnect();
       window.removeEventListener("resize", scheduleSync);

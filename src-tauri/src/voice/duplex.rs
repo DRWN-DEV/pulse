@@ -17,8 +17,16 @@
 use rodio::Source;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+static DUPLEX_CLOCK_EPOCH: OnceLock<Instant> = OnceLock::new();
+
+#[inline]
+fn monotonic_now_ms() -> u64 {
+    let epoch = DUPLEX_CLOCK_EPOCH.get_or_init(Instant::now);
+    epoch.elapsed().as_millis() as u64
+}
 
 const REF_SAMPLE_RATE: u32 = 16_000;
 const REF_RING_CAPACITY: usize = 9_600; // 600 ms @ 16 kHz (covers Realtek/USB/Bluetooth WASAPI buffers!)
@@ -35,7 +43,11 @@ pub struct FarEndPlaybackRef {
     far_rms_bits: Arc<AtomicU32>,
     far_recent_peak_bits: Arc<AtomicU32>,
     active_sources: Arc<AtomicU32>,
-    /// Target real-time ducking gain `[0.10..=1.0]` used by `ActiveDuckProbe` to physically prove
+    /// Monotonic ms timestamp of the most recent loud far-end speaker block (`0` = none/cleared).
+    /// Prevents breath pauses between TTS clauses from bypassing speaker echo protection while
+    /// WASAPI output buffers & room reverb are still audible at the microphone!
+    last_loud_ms: Arc<AtomicU64>,
+    /// Target real-time ducking gain `[0.05..=1.0]` used by `ActiveDuckProbe` to physically prove
     /// whether mic audio on open speakers is DARWIN's own speaker echo vs real human speech!
     duck_gain_bits: Arc<AtomicU32>,
 }
@@ -53,18 +65,19 @@ impl FarEndPlaybackRef {
             far_rms_bits: Arc::new(AtomicU32::new(0.0f32.to_bits())),
             far_recent_peak_bits: Arc::new(AtomicU32::new(0.0f32.to_bits())),
             active_sources: Arc::new(AtomicU32::new(0)),
+            last_loud_ms: Arc::new(AtomicU64::new(0)),
             duck_gain_bits: Arc::new(AtomicU32::new(1.0f32.to_bits())),
         }
     }
 
     pub fn set_duck_gain(&self, gain: f32) {
         self.duck_gain_bits
-            .store(gain.clamp(0.10, 1.0).to_bits(), Ordering::Relaxed);
+            .store(gain.clamp(0.05, 1.0).to_bits(), Ordering::Relaxed);
     }
 
     #[inline]
     pub fn duck_gain(&self) -> f32 {
-        f32::from_bits(self.duck_gain_bits.load(Ordering::Relaxed)).clamp(0.10, 1.0)
+        f32::from_bits(self.duck_gain_bits.load(Ordering::Relaxed)).clamp(0.05, 1.0)
     }
 
     pub fn push_16k_block(&self, block: &[f32]) {
@@ -73,12 +86,16 @@ impl FarEndPlaybackRef {
         }
         let rms = compute_rms_slice(block);
         self.far_rms_bits.store(rms.to_bits(), Ordering::Relaxed);
+        if rms >= 0.008 {
+            self.last_loud_ms
+                .store(monotonic_now_ms().max(1), Ordering::Relaxed);
+        }
         let prev_peak = f32::from_bits(self.far_recent_peak_bits.load(Ordering::Relaxed));
-        // Hold peak across ~180 ms acoustic delay/reverb window while decaying smoothly
+        // Hold peak across ~320 ms WASAPI output buffer + room reverb window while decaying smoothly
         let next_peak = if rms >= prev_peak {
             rms
         } else {
-            prev_peak * 0.80 + rms * 0.20
+            prev_peak * 0.88 + rms * 0.12
         };
         self.far_recent_peak_bits
             .store(next_peak.to_bits(), Ordering::Relaxed);
@@ -93,6 +110,15 @@ impl FarEndPlaybackRef {
         }
     }
 
+    /// Milliseconds elapsed since the last loud far-end audio block left `DuplexGatedSource`.
+    pub fn ms_since_loud_playback(&self) -> u64 {
+        let last = self.last_loud_ms.load(Ordering::Relaxed);
+        if last == 0 {
+            return u64::MAX;
+        }
+        monotonic_now_ms().saturating_sub(last)
+    }
+
     /// Clear playback reference immediately on hard mute/interrupt so stale far-end energy
     /// doesn't linger into the next listening turn.
     pub fn clear_on_interrupt(&self) {
@@ -100,6 +126,7 @@ impl FarEndPlaybackRef {
             .store(0.0f32.to_bits(), Ordering::Relaxed);
         self.far_recent_peak_bits
             .store(0.0f32.to_bits(), Ordering::Relaxed);
+        self.last_loud_ms.store(0, Ordering::Relaxed);
         self.duck_gain_bits
             .store(1.0f32.to_bits(), Ordering::Relaxed);
         if let Ok(mut ring) = self.ring.lock() {
@@ -475,16 +502,17 @@ impl DuplexEchoCanceller {
         }
 
         // 2. Auto-detect headphones vs speakers from live acoustic correlation & echo ratio!
-        // Only update coupling confidence when DARWIN is actively loud (`far_rms_hint > 0.015`)
+        // Only update coupling confidence when DARWIN is actively loud (`far_rms_hint > 0.015`).
+        // CRITICAL: On reverberant laptop/desktop speakers, linear waveform `frame_xcorr` can dip below
+        // 0.14 even while loud speaker bleed (`ratio >= 0.06`) is hitting the mic! NEVER flip toward
+        // Headphones unless BOTH waveform correlation AND mic-to-speaker energy ratio are genuinely silent!
         if far_rms_hint > 0.015 {
             let ratio = (raw_rms / far_rms_hint.max(1e-4)).clamp(0.0, 2.0);
-            if frame_xcorr >= 0.22 && ratio >= 0.04 {
-                self.coupling_confidence = (self.coupling_confidence + 0.18).min(1.0);
-            } else if frame_xcorr < 0.12 && ratio < 0.06 {
-                // Strong evidence of zero speaker bleed (headphones / headset!)
-                self.coupling_confidence = (self.coupling_confidence - 0.08).max(0.0);
-            } else if frame_xcorr < 0.14 && self.single_talk_frames > 6 {
-                self.coupling_confidence = (self.coupling_confidence - 0.06).max(0.0);
+            if (frame_xcorr >= 0.20 && ratio >= 0.04) || ratio >= 0.08 {
+                self.coupling_confidence = (self.coupling_confidence + 0.16).min(1.0);
+            } else if frame_xcorr < 0.12 && ratio < 0.045 {
+                // Strong physical evidence of zero speaker bleed (real headphones / headset!)
+                self.coupling_confidence = (self.coupling_confidence - 0.045).max(0.0);
             }
         }
 
@@ -753,10 +781,12 @@ pub struct ActiveDuckProbe {
     settle_ms: f32,
     verify_window_ms: f32,
     verify_rms_sum: f32,
-    peak_verify_rms: f32,
+    late_verify_rms_sum: f32,
+    late_verify_frames: u32,
     verify_frames: u32,
     vad_true_frames: u32,
     strong_human_streak: u32,
+    cooldown_ms: f32,
 }
 
 impl ActiveDuckProbe {
@@ -768,6 +798,16 @@ impl ActiveDuckProbe {
         self.probing
     }
 
+    pub fn can_start(&self) -> bool {
+        !self.probing && self.cooldown_ms <= 0.0
+    }
+
+    pub fn tick_cooldown(&mut self, dt_ms: f32) {
+        if self.cooldown_ms > 0.0 {
+            self.cooldown_ms = (self.cooldown_ms - dt_ms.max(0.0)).max(0.0);
+        }
+    }
+
     pub fn reset(&mut self) {
         *self = Self::default();
     }
@@ -776,10 +816,13 @@ impl ActiveDuckProbe {
         self.probing = true;
         self.pre_duck_rms = pre_duck_raw_rms.max(0.012);
         self.elapsed_ms = 0.0;
-        self.settle_ms = (est_lag_ms + 60.0).clamp(95.0, 175.0);
-        self.verify_window_ms = 90.0;
+        // Account for full Windows WASAPI shared-mode output buffer (~100-180 ms) + room + mic capture
+        // so we NEVER sample trailing un-ducked speaker audio as "ConfirmedHuman"!
+        self.settle_ms = (est_lag_ms + 145.0).clamp(190.0, 290.0);
+        self.verify_window_ms = 120.0;
         self.verify_rms_sum = 0.0;
-        self.peak_verify_rms = 0.0;
+        self.late_verify_rms_sum = 0.0;
+        self.late_verify_frames = 0;
         self.verify_frames = 0;
         self.vad_true_frames = 0;
         self.strong_human_streak = 0;
@@ -800,19 +843,23 @@ impl ActiveDuckProbe {
             return DuckProbeVerdict::Probing;
         }
 
+        let in_verify_ms = self.elapsed_ms - self.settle_ms;
         self.verify_frames = self.verify_frames.saturating_add(1);
         self.verify_rms_sum += raw_rms;
-        if raw_rms > self.peak_verify_rms {
-            self.peak_verify_rms = raw_rms;
+        if in_verify_ms >= self.verify_window_ms * 0.45 {
+            self.late_verify_rms_sum += raw_rms;
+            self.late_verify_frames = self.late_verify_frames.saturating_add(1);
         }
         if vad_speech {
             self.vad_true_frames = self.vad_true_frames.saturating_add(1);
         }
 
-        let strong_floor = (noise_floor * 3.0).max(0.018);
+        let strong_floor = (noise_floor * 3.2).max(0.020);
+        // Require >=4 consecutive post-settle frames (~80 ms) AND >=50 ms past settle before early-confirming
+        // so a late-arriving WASAPI speaker syllable can NEVER short-circuit into ConfirmedHuman!
         if vad_speech && raw_rms >= self.pre_duck_rms * 0.72 && raw_rms >= strong_floor {
             self.strong_human_streak = self.strong_human_streak.saturating_add(1);
-            if self.strong_human_streak >= 2 {
+            if self.strong_human_streak >= 4 && in_verify_ms >= 50.0 {
                 self.reset();
                 return DuckProbeVerdict::ConfirmedHuman;
             }
@@ -827,15 +874,22 @@ impl ActiveDuckProbe {
         let frames = self.verify_frames.max(1);
         let mean_rms = self.verify_rms_sum / frames as f32;
         let retention = mean_rms / self.pre_duck_rms.max(1e-4);
+        let late_mean = if self.late_verify_frames > 0 {
+            self.late_verify_rms_sum / self.late_verify_frames as f32
+        } else {
+            mean_rms
+        };
+        let late_retention = late_mean / self.pre_duck_rms.max(1e-4);
         let vad_ok = self.vad_true_frames * 2 >= frames;
-        let floor_ok = mean_rms >= (noise_floor * 2.2).max(0.012);
-        let confirmed = vad_ok
-            && floor_ok
-            && (retention >= 0.56 || self.peak_verify_rms >= (noise_floor * 4.5).max(0.032));
+        let floor_ok = mean_rms >= (noise_floor * 2.4).max(0.014);
+        // Pure speaker echo collapses to ~10-35% at 8% speaker duck gain; real human stays sustained!
+        let confirmed = vad_ok && floor_ok && retention >= 0.58 && late_retention >= 0.48;
         self.reset();
         if confirmed {
             DuckProbeVerdict::ConfirmedHuman
         } else {
+            // Brief 420 ms cooldown after proven self-echo so DARWIN doesn't stutter-duck repeatedly
+            self.cooldown_ms = 420.0;
             DuckProbeVerdict::RejectedSelfEcho
         }
     }
@@ -1371,15 +1425,16 @@ mod tests {
             "Expected restored RMS >0.28 after un-duck, got {restored_rms:.4}"
         );
 
-        // ActiveDuckProbe Case A: Self-echo collapses from 0.065 -> 0.011 once speaker ducks to 15%
+        // ActiveDuckProbe Case A: Self-echo stays loud during WASAPI latency (180 ms) then collapses
+        // from 0.065 -> 0.010 once ducked 8% speaker wave arrives -> MUST be rejected as self-echo!
         let mut probe = ActiveDuckProbe::new();
-        probe.start(0.065, 40.0); // settle_ms = 100 ms
-        for _ in 0..5 {
-            assert_eq!(probe.step(20.0, 0.050, true, 0.002), DuckProbeVerdict::Probing);
+        probe.start(0.065, 40.0); // settle_ms = 190 ms
+        for _ in 0..9 {
+            assert_eq!(probe.step(20.0, 0.058, true, 0.002), DuckProbeVerdict::Probing);
         }
         let mut verdict = DuckProbeVerdict::Probing;
-        for _ in 0..6 {
-            verdict = probe.step(20.0, 0.011, false, 0.002);
+        for _ in 0..8 {
+            verdict = probe.step(20.0, 0.010, false, 0.002);
             if verdict != DuckProbeVerdict::Probing {
                 break;
             }
@@ -1389,14 +1444,20 @@ mod tests {
             DuckProbeVerdict::RejectedSelfEcho,
             "Collapsed speaker echo during duck MUST be rejected as self-echo"
         );
+        assert!(
+            !probe.can_start(),
+            "Post-rejection cooldown should briefly prevent stutter-ducking"
+        );
+        probe.tick_cooldown(450.0);
+        assert!(probe.can_start());
 
-        // ActiveDuckProbe Case B: Real human stays loud (0.058 + VAD true) while speaker is ducked to 15%
+        // ActiveDuckProbe Case B: Real human stays loud (0.058 + VAD true) while speaker is ducked to 8%
         probe.start(0.065, 40.0);
-        for _ in 0..5 {
+        for _ in 0..9 {
             assert_eq!(probe.step(20.0, 0.060, true, 0.002), DuckProbeVerdict::Probing);
         }
         let mut human_verdict = DuckProbeVerdict::Probing;
-        for _ in 0..5 {
+        for _ in 0..8 {
             human_verdict = probe.step(20.0, 0.058, true, 0.002);
             if human_verdict != DuckProbeVerdict::Probing {
                 break;
@@ -1405,7 +1466,52 @@ mod tests {
         assert_eq!(
             human_verdict,
             DuckProbeVerdict::ConfirmedHuman,
-            "Sustained human speech during 15% speaker duck MUST confirm barge-in"
+            "Sustained human speech during 8% speaker duck MUST confirm barge-in"
+        );
+    }
+
+    #[test]
+    fn reverberant_speakers_never_flip_to_headphone_profile_and_late_wasapi_echo_is_rejected() {
+        // 1. Reverberant room speaker echo: low linear xcorr (<0.12) because waveform is smeared/uncorrelated,
+        //    but clear acoustic energy hits mic (ratio ~ 0.16). Auto profile MUST remain Speaker mode!
+        let mut aec = DuplexEchoCanceller::new();
+        let far: Vec<f32> = (0..12_000)
+            .map(|i| 0.30 * (i as f32 * 0.11).sin())
+            .collect();
+        for step in 0..16 {
+            // Uncorrelated frequency (low waveform xcorr) at ~0.035 RMS while far is ~0.21 RMS (ratio ~ 0.17)
+            let mic: Vec<f32> = (0..320)
+                .map(|j| 0.05 * ((step * 320 + j) as f32 * 0.37).sin())
+                .collect();
+            let raw_rms = compute_rms_slice(&mic);
+            let end = 4000 + step * 320;
+            let _ = aec.process_with_far_history(&mic, &far[..end], 0.21, raw_rms);
+        }
+        assert!(
+            aec.speaker_coupling_detected(),
+            "Reverberant speakers with acoustic bleed (ratio ~0.17) MUST NEVER falsely flip to Headphones"
+        );
+
+        // 2. Late WASAPI output buffer tail: speaker audio stays loud for 180 ms after duck starts,
+        //    then collapses at 190 ms -> MUST be rejected as self-echo, NOT early-confirmed!
+        let mut probe = ActiveDuckProbe::new();
+        probe.start(0.070, 50.0); // settle_ms = 195 ms
+        for _ in 0..9 {
+            assert_eq!(probe.step(20.0, 0.068, true, 0.002), DuckProbeVerdict::Probing);
+        }
+        // First 20 ms right at boundary still decaying, then collapses to 0.012
+        let mut verdict = probe.step(20.0, 0.052, true, 0.002);
+        assert_eq!(verdict, DuckProbeVerdict::Probing);
+        for _ in 0..8 {
+            verdict = probe.step(20.0, 0.012, false, 0.002);
+            if verdict != DuckProbeVerdict::Probing {
+                break;
+            }
+        }
+        assert_eq!(
+            verdict,
+            DuckProbeVerdict::RejectedSelfEcho,
+            "Late WASAPI echo tail collapsing after 200 ms MUST be rejected as self-echo"
         );
     }
 }

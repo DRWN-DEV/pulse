@@ -656,15 +656,15 @@ pub fn builtin_tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "pulse_browser_open",
-            "description": "Open any URL in Pulse Browser (native ad-blocked Rust WebView2) and switch the UI to the Browser chamber.",
+            "description": "Visibly open any URL or search query in Pulse Browser (native ad-blocked Rust WebView2) and switch the UI immediately to the Browser chamber so the user sees the live web page or search results.",
             "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false },
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "url": { "type": "string", "description": "URL or search query to open in Pulse Browser" },
+                    "url": { "type": "string", "description": "URL or search query to open in Pulse Browser (automatically resolves search queries via the active search engine)" },
+                    "query": { "type": "string", "description": "Optional search query alias when searching the web instead of opening a raw URL" },
                     "title": { "type": "string", "description": "Optional tab label" }
-                },
-                "required": ["url"]
+                }
             }
         }),
         json!({
@@ -2766,15 +2766,17 @@ pub fn execute_builtin_tool(db: &Database, name: &str, args: &Value) -> Result<V
             }))
         }
         "pulse_browser_open" => {
-            let url = args
-                .get("url")
-                .and_then(|v| v.as_str())
-                .unwrap_or("pulse://newtab")
-                .trim();
+            let (resolved_url, title) = resolve_browser_open_target(db, args);
             Ok(json!({
                 "ok": true,
-                "url": url,
-                "section": "browser"
+                "url": resolved_url,
+                "title": title,
+                "section": "browser",
+                "navigated": true,
+                "copilot_ui": {
+                    "command": "open_browser_url",
+                    "payload": { "url": resolved_url, "title": title }
+                }
             }))
         }
         "pulse_list_trends" => {
@@ -4544,29 +4546,22 @@ pub async fn execute_live_cognitive_tool(
             Some(res)
         }
         "pulse_browser_open" => {
-            let url = args
-                .get("url")
-                .and_then(|v| v.as_str())
-                .unwrap_or("pulse://newtab")
-                .trim()
-                .to_string();
-            let title = args
-                .get("title")
-                .and_then(|v| v.as_str())
-                .map(|s| s.to_string());
+            let (resolved_url, title) = resolve_browser_open_target(db, args);
             mcp.emit_event(
                 "pulse:copilot_ui",
                 json!({
                     "command": "open_browser_url",
-                    "payload": { "url": url, "title": title }
+                    "payload": { "url": resolved_url, "title": title }
                 }),
             )
             .await;
             Some(Ok(json!({
                 "ok": true,
-                "url": url,
+                "url": resolved_url,
+                "title": title,
                 "section": "browser",
-                "navigated": true
+                "navigated": true,
+                "copilot_ui_emitted": true
             })))
         }
         "pulse_run_trend_sweep" => {
@@ -5564,6 +5559,7 @@ fn map_gateway_tool(domain: &str, action: &str) -> String {
         ("browser" | "web" | "scrape" | "scraper", "scrape" | "extract" | "analyze" | "fetch") => "pulse_scrape_url",
         ("browser" | "web" | "scrape" | "scraper", "list" | "snapshots" | "history") => "pulse_list_scrapes",
         ("browser" | "web" | "bookmarks", "bookmark" | "bookmarks" | "save_bookmark" | "delete_bookmark") => "pulse_manage_bookmarks",
+        ("browser" | "web", "browse_and_gather" | "gather" | "research") => "pulse_noca_browse_and_gather",
         ("browser" | "web", _) => "pulse_browser_open",
         ("trend" | "trends" | "radar", "sweep" | "run" | "refresh" | "collect" | "scrape") => "pulse_run_trend_sweep",
         ("trend" | "trends" | "radar", "add_source" | "create_source" | "delete_source" | "sources") => "pulse_manage_trend_sources",
@@ -5582,6 +5578,42 @@ fn map_gateway_tool(domain: &str, action: &str) -> String {
         _ => return a,
     }
     .to_string()
+}
+
+/// Resolve `pulse_browser_open` arguments (`url` / `query` / `search` / `topic`) into a live
+/// Pulse Browser URL (converting natural-language search queries via the active search engine).
+pub fn resolve_browser_open_target(db: &Database, args: &Value) -> (String, Option<String>) {
+    let raw = args
+        .get("url")
+        .or_else(|| args.get("query"))
+        .or_else(|| args.get("search"))
+        .or_else(|| args.get("topic"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("pulse://newtab");
+
+    let explicit_title = args
+        .get("title")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+
+    if raw.eq_ignore_ascii_case("pulse://newtab") {
+        return ("pulse://newtab".to_string(), explicit_title);
+    }
+
+    let settings = db.get_browser_settings();
+    let resolved = crate::browser::resolve_omnibox_input(raw, &settings);
+    let title = explicit_title.or_else(|| {
+        if raw.starts_with("http://") || raw.starts_with("https://") {
+            None
+        } else {
+            Some(format!("Search · {raw}"))
+        }
+    });
+    (resolved, title)
 }
 
 /// Automatically log every mutating Local AI / External MCP tool execution into Pulse's shared

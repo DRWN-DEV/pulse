@@ -84,6 +84,11 @@ pub async fn run_ai_command(
     {
         return Ok(nav_reply);
     }
+    if let Some(search_reply) =
+        try_direct_browser_search_command(db, mcp, &last_user_text, false, None).await
+    {
+        return Ok(search_reply);
+    }
 
     let base_settings = db.get_app_settings(false)?;
     let requested_provider = req
@@ -343,6 +348,41 @@ pub async fn run_ai_command_streaming(
             }),
         );
         return Ok(nav_reply);
+    }
+
+    if let Some(search_reply) = try_direct_browser_search_command(
+        db,
+        mcp,
+        &last_user_text,
+        voice_active,
+        voice_persona.as_deref(),
+    )
+    .await
+    {
+        if let Some(ref traces) = search_reply.tool_calls {
+            for trace in traces {
+                let _ = app.emit(
+                    "pulse://llm-stream-tool",
+                    json!({ "request_id": request_id, "trace": trace }),
+                );
+            }
+        }
+        if voice_active {
+            if let Some(v) = voice {
+                if let Some(gid) = v.begin_reply_stream(&app, db) {
+                    v.finish_reply_stream(db, gid, Some(&search_reply.content));
+                }
+            }
+        }
+        let _ = app.emit(
+            "pulse://llm-stream-done",
+            json!({
+                "request_id": request_id,
+                "message": search_reply,
+                "stats": { "ttft_ms": 3, "tok_per_sec": 0.0, "tokens": 0 }
+            }),
+        );
+        return Ok(search_reply);
     }
 
     let base_settings = db.get_app_settings(false)?;
@@ -906,6 +946,17 @@ async fn run_local_compat_loop(
         &latest_prompt,
         &[
             "browser",
+            "browse",
+            "search up",
+            "search for",
+            "search the",
+            "search in",
+            "search on",
+            "search ",
+            "google ",
+            "look up",
+            "internet",
+            "web",
             "scrape",
             "scraper",
             "website",
@@ -913,6 +964,9 @@ async fn run_local_compat_loop(
             "url",
             "http://",
             "https://",
+            "youtube",
+            "reddit",
+            "news",
             "trend",
             "trends",
             "radar",
@@ -921,6 +975,7 @@ async fn run_local_compat_loop(
             "extract",
             "competitor",
             "analytics",
+            "visit ",
         ],
     );
     let want_darwin = contains_any(
@@ -964,12 +1019,18 @@ async fn run_local_compat_loop(
             "browse the web",
             "browse for",
             "browse ",
+            "search up",
             "search for",
             "search about",
+            "search in",
+            "search on",
+            "google ",
             "news",
             "latest",
             "breaking",
             "headlines",
+            "what's happening",
+            "whats happening",
             "gather data",
             "gather info",
             "gather ",
@@ -1133,6 +1194,7 @@ async fn run_local_compat_loop(
     // On casual greetings, keep ONLY those 3 pre-warmed core tools attached with default tool_choice
     // (never `tool_choice: "none"`) -> 99% KV cache hit with zero "tool calling is disabled" meta-chatter!
     let mut core_tools: Vec<Value> = darwin_local_core_tool_specs();
+    let mut priority_domain_tools: Vec<Value> = Vec::new();
     let mut domain_tools: Vec<Value> = Vec::new();
     if !is_casual_turn {
         for t in tools {
@@ -1154,7 +1216,7 @@ async fn run_local_compat_loop(
                     core_tools.push(compress_tool_for_local_9b(t));
                 }
                 "noca_observe" | "noca_act" if want_noca_gui => {
-                    domain_tools.push(compress_tool_for_local_9b(t));
+                    priority_domain_tools.push(compress_tool_for_local_9b(t));
                 }
                 // Direct typed CRUD tools
                 "pulse_delete_storyboard"
@@ -1162,12 +1224,12 @@ async fn run_local_compat_loop(
                 | "pulse_update_storyboard_card"
                     if want_storyboard && want_task_edit =>
                 {
-                    domain_tools.push(compress_tool_for_local_9b(t));
+                    priority_domain_tools.push(compress_tool_for_local_9b(t));
                 }
                 "pulse_generate_storyboard" | "pulse_create_storyboard_card"
                     if want_storyboard && (want_storyboard_create || !want_task_edit) =>
                 {
-                    domain_tools.push(compress_tool_for_local_9b(t));
+                    priority_domain_tools.push(compress_tool_for_local_9b(t));
                 }
                 "pulse_connect_storyboard_cards"
                 | "pulse_sync_storyboard_tasks"
@@ -1185,16 +1247,16 @@ async fn run_local_compat_loop(
                 | "pulse_update_task"
                     if want_task_or_reminder && want_task_edit =>
                 {
-                    domain_tools.push(compress_tool_for_local_9b(t));
+                    priority_domain_tools.push(compress_tool_for_local_9b(t));
                 }
                 "pulse_create_task" | "pulse_create_schedule" if want_task_or_reminder => {
-                    domain_tools.push(compress_tool_for_local_9b(t));
+                    priority_domain_tools.push(compress_tool_for_local_9b(t));
                 }
                 "pulse_control_focus" if want_focus => {
-                    domain_tools.push(compress_tool_for_local_9b(t));
+                    priority_domain_tools.push(compress_tool_for_local_9b(t));
                 }
                 "pulse_create_content_draft" | "pulse_manage_social_account" if want_social => {
-                    domain_tools.push(compress_tool_for_local_9b(t));
+                    priority_domain_tools.push(compress_tool_for_local_9b(t));
                 }
                 "pulse_update_content_draft" | "pulse_delete_content_draft"
                     if want_social && want_task_edit =>
@@ -1202,29 +1264,31 @@ async fn run_local_compat_loop(
                     domain_tools.push(compress_tool_for_local_9b(t));
                 }
                 "pulse_switch_workspace" | "pulse_apply_preset" if want_workspace || want_social => {
-                    domain_tools.push(compress_tool_for_local_9b(t));
+                    priority_domain_tools.push(compress_tool_for_local_9b(t));
                 }
                 "pulse_reschedule_overdue" if want_overdue => {
-                    domain_tools.push(compress_tool_for_local_9b(t));
+                    priority_domain_tools.push(compress_tool_for_local_9b(t));
                 }
                 "pulse_list_clipboard" | "pulse_manage_clipboard" if want_clipboard => {
                     domain_tools.push(compress_tool_for_local_9b(t));
                 }
                 "pulse_create_goal" if want_goals => {
-                    domain_tools.push(compress_tool_for_local_9b(t));
+                    priority_domain_tools.push(compress_tool_for_local_9b(t));
                 }
                 "pulse_update_goal" | "pulse_delete_goal" if want_goals && want_task_edit => {
                     domain_tools.push(compress_tool_for_local_9b(t));
                 }
                 "pulse_create_note" if want_notes => {
-                    domain_tools.push(compress_tool_for_local_9b(t));
+                    priority_domain_tools.push(compress_tool_for_local_9b(t));
                 }
                 "pulse_update_note" | "pulse_delete_note" if want_notes && want_task_edit => {
                     domain_tools.push(compress_tool_for_local_9b(t));
                 }
+                "pulse_browser_open" if want_browser || want_research => {
+                    priority_domain_tools.push(compress_tool_for_local_9b(t));
+                }
                 "pulse_scrape_url"
                 | "pulse_list_scrapes"
-                | "pulse_browser_open"
                 | "pulse_manage_bookmarks"
                 | "pulse_run_trend_sweep"
                 | "pulse_list_trends"
@@ -1247,7 +1311,7 @@ async fn run_local_compat_loop(
                 | "pulse_deep_research"
                     if want_research || want_darwin || want_browser || want_storyboard || want_social =>
                 {
-                    domain_tools.push(compress_tool_for_local_9b(t));
+                    priority_domain_tools.push(compress_tool_for_local_9b(t));
                 }
                 "pulse_darwin_briefing" if want_research || want_darwin || want_task_or_reminder => {
                     domain_tools.push(compress_tool_for_local_9b(t));
@@ -1257,9 +1321,14 @@ async fn run_local_compat_loop(
         }
     }
     let mut tool_specs = core_tools;
-    let has_domain_tools = !domain_tools.is_empty();
-    let remaining_slots = 10usize.saturating_sub(tool_specs.len());
-    tool_specs.extend(domain_tools.into_iter().take(remaining_slots));
+    let has_domain_tools = !priority_domain_tools.is_empty() || !domain_tools.is_empty();
+    let remaining_slots = 12usize.saturating_sub(tool_specs.len());
+    tool_specs.extend(
+        priority_domain_tools
+            .into_iter()
+            .chain(domain_tools)
+            .take(remaining_slots),
+    );
 
     let requires_mutation = !is_casual_turn && prompt_requires_mutation_tool(&latest_user_only);
 
@@ -1684,8 +1753,12 @@ async fn run_local_compat_loop(
                                             "ttft_ms": first_token_ms.unwrap_or(0)
                                         }),
                                     );
+                                    // Only reset TTS if nothing good was spoken yet (so trimming a trailing emoji
+                                    // tail NEVER cuts DARWIN off mid-sentence while finishing his valid prose!).
                                     if let (Some(v), Some(gid)) = (voice, tts_gen_id) {
-                                        tts_gen_id = v.reset_reply_stream(gid);
+                                        if !v.has_active_reply_speech(gid) {
+                                            tts_gen_id = v.reset_reply_stream(gid);
+                                        }
                                     }
                                     repetition_aborted = true;
                                     break;
@@ -4429,6 +4502,317 @@ async fn try_direct_navigation_command(
     })
 }
 
+/// Extract a direct visual Pulse Browser search/URL request (e.g. "search up RTX 5060 benchmarks
+/// in the browser", "open browser and search rust tauri", "google latest AI agents", "search youtube
+/// for lofi beats"). Explicitly defers to the full AI (`pulse_noca_browse_and_gather` /
+/// `pulse_deep_research`) whenever the user also asks to gather data, research, summarize, or build content!
+pub fn extract_direct_browser_search_request(prompt: &str) -> Option<(String, String, Option<String>)> {
+    let trimmed = prompt.trim();
+    if trimmed.is_empty() || trimmed.len() > 220 {
+        return None;
+    }
+
+    let mut s = trimmed
+        .trim_end_matches(['.', '!', '?'])
+        .trim()
+        .to_string();
+    let lower_orig = s.to_ascii_lowercase();
+
+    // Defer to full DARWIN research/content pipeline whenever user wants gathering, synthesis, or creation!
+    for defer_kw in [
+        "gather",
+        "collect",
+        "research",
+        "deep research",
+        "summarize",
+        "summary",
+        "analyze",
+        "analyse",
+        "report",
+        "dossier",
+        "storyboard",
+        "script",
+        "caption",
+        "draft",
+        "hooks",
+        "content ideas",
+        "content kit",
+        "brief me",
+        "absorb",
+        "compare ",
+        "explain ",
+        "tell me about",
+        "what is ",
+        "who is ",
+        "why ",
+        "how ",
+        "save to",
+        "create a",
+        "make a",
+        "write a",
+    ] {
+        if lower_orig.contains(defer_kw) {
+            return None;
+        }
+    }
+
+    // Strip conversational filler prefixes while preserving original casing of the query!
+    loop {
+        let low = s.to_ascii_lowercase();
+        let mut stripped_len = 0usize;
+        for filler in [
+            "hey darwin ",
+            "hey darwin, ",
+            "darwin ",
+            "darwin, ",
+            "please ",
+            "can you please ",
+            "could you please ",
+            "can you ",
+            "could you ",
+            "would you ",
+            "will you ",
+            "go ahead and ",
+            "just ",
+            "i want you to ",
+            "i need you to ",
+            "open the browser and ",
+            "open browser and ",
+            "open pulse browser and ",
+            "go to browser and ",
+            "go to the browser and ",
+            "switch to browser and ",
+            "switch to the browser and ",
+            "in the browser ",
+            "in browser ",
+            "on the browser ",
+            "using the browser ",
+        ] {
+            if low.starts_with(filler) {
+                stripped_len = filler.len();
+                break;
+            }
+        }
+        if stripped_len > 0 {
+            s = s[stripped_len..].trim().to_string();
+        } else {
+            break;
+        }
+    }
+
+    let low = s.to_ascii_lowercase();
+
+    // Optional explicit site-scoped search (youtube / reddit / github / perplexity / google)
+    let mut site_override: Option<&'static str> = None;
+    let mut query_raw: Option<String> = None;
+
+    for (prefix, engine) in [
+        ("search youtube for ", Some("youtube")),
+        ("search on youtube for ", Some("youtube")),
+        ("search up on youtube ", Some("youtube")),
+        ("look up on youtube ", Some("youtube")),
+        ("youtube search ", Some("youtube")),
+        ("search reddit for ", Some("reddit")),
+        ("search on reddit for ", Some("reddit")),
+        ("search github for ", Some("github")),
+        ("search perplexity for ", Some("perplexity")),
+        ("google ", Some("google")),
+        ("search google for ", Some("google")),
+        ("search on google for ", Some("google")),
+        ("search up ", None),
+        ("search for ", None),
+        ("search about ", None),
+        ("search the web for ", None),
+        ("search the internet for ", None),
+        ("search the browser for ", None),
+        ("search in the browser for ", None),
+        ("search in browser for ", None),
+        ("search ", None),
+        ("look up ", None),
+        ("browse for ", None),
+        ("browse to ", None),
+        ("open website ", None),
+        ("visit website ", None),
+    ] {
+        if low.starts_with(prefix) {
+            site_override = engine;
+            query_raw = Some(s[prefix.len()..].trim().to_string());
+            break;
+        }
+    }
+
+    // Also match direct URL open like "open https://..." or "go to github.com/..."
+    if query_raw.is_none() {
+        for prefix in ["open ", "go to ", "visit ", "navigate to ", "browse "] {
+            if low.starts_with(prefix) {
+                let candidate = s[prefix.len()..].trim();
+                let cand_low = candidate.to_ascii_lowercase();
+                if cand_low.starts_with("http://")
+                    || cand_low.starts_with("https://")
+                    || (cand_low.contains('.')
+                        && !cand_low.contains(' ')
+                        && cand_low.len() >= 4)
+                {
+                    query_raw = Some(candidate.to_string());
+                    break;
+                }
+            }
+        }
+    }
+
+    let mut query = query_raw?.trim().trim_matches('"').trim_matches('\'').to_string();
+
+    // Strip trailing browser-location phrases ("... in the browser", "... on google", "... on youtube")
+    loop {
+        let qlow = query.to_ascii_lowercase();
+        let mut cut = 0usize;
+        for (suffix, eng) in [
+            (" in the browser", None),
+            (" in pulse browser", None),
+            (" in browser", None),
+            (" on the browser", None),
+            (" on browser", None),
+            (" on the web", None),
+            (" on the internet", None),
+            (" on google", Some("google")),
+            (" in google", Some("google")),
+            (" on youtube", Some("youtube")),
+            (" in youtube", Some("youtube")),
+            (" on reddit", Some("reddit")),
+            (" in reddit", Some("reddit")),
+            (" on github", Some("github")),
+            (" on perplexity", Some("perplexity")),
+            (" for me", None),
+            (" please", None),
+        ] {
+            if qlow.ends_with(suffix) {
+                cut = suffix.len();
+                if site_override.is_none() {
+                    site_override = eng;
+                }
+                break;
+            }
+        }
+        if cut > 0 && query.len() > cut {
+            query = query[..query.len() - cut].trim().to_string();
+        } else {
+            break;
+        }
+    }
+
+    if query.is_empty() || query.len() > 140 {
+        return None;
+    }
+
+    // Do NOT hijack local Pulse workspace searches like "search my notes" / "search my tasks" / "search darwin"
+    let qlow = query.to_ascii_lowercase();
+    let mentions_web_or_browser = lower_orig.contains("browser")
+        || lower_orig.contains("google")
+        || lower_orig.contains("youtube")
+        || lower_orig.contains("reddit")
+        || lower_orig.contains("github")
+        || lower_orig.contains("web")
+        || lower_orig.contains("internet")
+        || lower_orig.contains("online")
+        || lower_orig.contains("http://")
+        || lower_orig.contains("https://")
+        || site_override.is_some();
+
+    for local_noun in [
+        "my tasks",
+        "my notes",
+        "my goals",
+        "my drafts",
+        "my storyboards",
+        "my clipboard",
+        "my vault",
+        "my calendar",
+        "my schedule",
+        "in pulse",
+        "in darwin",
+        "constellation",
+    ] {
+        if qlow.contains(local_noun) && !mentions_web_or_browser {
+            return None;
+        }
+    }
+
+    // Require either explicit browser/web/engine mention OR natural "search up <topic>" / "google <topic>"
+    let explicit_search_up = lower_orig.contains("search up ");
+    if !mentions_web_or_browser && !explicit_search_up {
+        return None;
+    }
+
+    Some((query, site_override.unwrap_or("").to_string(), None))
+}
+
+async fn try_direct_browser_search_command(
+    db: &Database,
+    mcp: &McpManager,
+    prompt: &str,
+    voice_active: bool,
+    voice_persona: Option<&str>,
+) -> Option<AiChatMessage> {
+    let (query, engine_override, _) = extract_direct_browser_search_request(prompt)?;
+    let mut settings = db.get_browser_settings();
+    if !engine_override.is_empty() {
+        settings.search_engine = engine_override.clone();
+    }
+    let resolved_url = crate::browser::resolve_omnibox_input(&query, &settings);
+    let title = if query.starts_with("http://") || query.starts_with("https://") {
+        query.clone()
+    } else {
+        format!("Search · {query}")
+    };
+
+    let args = json!({
+        "url": resolved_url,
+        "query": query,
+        "title": title,
+    });
+    mcp.emit_event(
+        "pulse:copilot_ui",
+        json!({
+            "command": "open_browser_url",
+            "payload": { "url": resolved_url, "title": title }
+        }),
+    )
+    .await;
+
+    let result = json!({
+        "ok": true,
+        "url": resolved_url,
+        "query": query,
+        "title": title,
+        "section": "browser",
+        "navigated": true,
+        "copilot_ui_emitted": true
+    });
+    let _ = record_tool_mutation_to_ledger(db, "local_ai", "pulse_browser_open", &args, &result);
+
+    let content = if voice_active {
+        match voice_persona.unwrap_or("butler").to_ascii_lowercase().as_str() {
+            "butler" => format!("Right away, sir. Pulling up {query} in Pulse Browser now."),
+            _ => format!("Opening Pulse Browser to search for {query} now."),
+        }
+    } else {
+        format!("Opened **Pulse Browser** searching for **{query}** (`{resolved_url}`).")
+    };
+
+    Some(AiChatMessage {
+        role: "assistant".to_string(),
+        content,
+        tool_calls: Some(vec![AiToolCallTrace {
+            server_name: "Pulse Engine".to_string(),
+            tool_name: "pulse_browser_open".to_string(),
+            arguments: args,
+            result,
+            is_error: false,
+        }]),
+        timestamp: Utc::now().to_rfc3339(),
+    })
+}
+
 /// Dedicated Local GPU 9B Automation Runner (RTX 5060 8GB / Ornith-1.5 9B optimized).
 /// Talks exclusively to 127.0.0.1 llama-server — zero external network calls possible.
 /// Enforces tight 9B prompts, optional strict JSON Schema (GBNF), max 3–6 scoped tools,
@@ -5076,6 +5460,16 @@ fn prompt_requires_mutation_tool(lower_prompt: &str) -> bool {
             "pull up ",
             "bring up ",
             "launch ",
+            "search up ",
+            "search for ",
+            "search the ",
+            "search in ",
+            "search on ",
+            "google ",
+            "browse ",
+            "look up ",
+            "research ",
+            "gather ",
         ],
     );
     let has_target = contains_any(
@@ -6585,5 +6979,65 @@ mod tests {
 
         let normal_single_emoji = "Done! Your task has been scheduled for tomorrow morning. ✅";
         assert_eq!(detect_and_trim_repetition_loop(normal_single_emoji), None);
+    }
+
+    #[test]
+    fn direct_browser_search_extracts_natural_queries_and_defers_deep_research() {
+        let (q1, eng1, _) =
+            extract_direct_browser_search_request("search up RTX 5060 benchmarks in the browser")
+                .expect("must extract 'search up ... in the browser'");
+        assert_eq!(q1, "RTX 5060 benchmarks");
+        assert_eq!(eng1, "");
+
+        let (q2, eng2, _) =
+            extract_direct_browser_search_request("Can you open the browser and search for rust tauri?")
+                .expect("must extract 'open the browser and search for ...'");
+        assert_eq!(q2, "rust tauri");
+        assert_eq!(eng2, "");
+
+        let (q3, eng3, _) = extract_direct_browser_search_request("search youtube for lofi beats")
+            .expect("must extract youtube search");
+        assert_eq!(q3, "lofi beats");
+        assert_eq!(eng3, "youtube");
+
+        let (q4, eng4, _) = extract_direct_browser_search_request("google latest anime releases")
+            .expect("must extract google search");
+        assert_eq!(q4, "latest anime releases");
+        assert_eq!(eng4, "google");
+
+        let (q5, _, _) =
+            extract_direct_browser_search_request("open https://github.com/DRWN-DEV/pulse")
+                .expect("must extract direct URL open");
+        assert_eq!(q5, "https://github.com/DRWN-DEV/pulse");
+
+        // Must defer to full DARWIN research/content tools when gathering/summarizing/creating!
+        assert!(
+            extract_direct_browser_search_request(
+                "search up AI news in the browser and gather data for a video"
+            )
+            .is_none()
+        );
+        assert!(extract_direct_browser_search_request("search my notes for rust").is_none());
+
+        // `pulse_browser_open` must accept `query` alias, resolve search URL, and emit `copilot_ui`
+        let tmp = std::env::temp_dir().join(format!(
+            "pulse_browser_open_test_{}.db",
+            uuid::Uuid::new_v4()
+        ));
+        let db = Database::open(&tmp).expect("open test db");
+        let res = execute_builtin_tool(
+            &db,
+            "pulse_browser_open",
+            &json!({ "query": "RTX 5060 benchmarks" }),
+        )
+        .expect("sync pulse_browser_open");
+        let resolved_url = res["url"].as_str().unwrap_or("");
+        assert!(
+            resolved_url.starts_with("https://") && resolved_url.contains("RTX+5060"),
+            "Expected resolved search URL, got: {resolved_url}"
+        );
+        assert_eq!(res["copilot_ui"]["command"], "open_browser_url");
+        assert_eq!(res["copilot_ui"]["payload"]["url"], resolved_url);
+        let _ = std::fs::remove_file(&tmp);
     }
 }
