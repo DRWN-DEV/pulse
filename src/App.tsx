@@ -115,6 +115,12 @@ const ContentDraftsView = lazy(() =>
 const PulseGuideView = lazy(() =>
   import("./components/common/PulseGuideView").then((m) => ({ default: m.PulseGuideView }))
 );
+const WorkflowRigView = lazy(() =>
+  import("./components/workflow/WorkflowRigView").then((m) => ({ default: m.WorkflowRigView }))
+);
+const VideoEditorView = lazy(() =>
+  import("./components/editor/VideoEditorView").then((m) => ({ default: m.VideoEditorView }))
+);
 const PopoutCardWindow = lazy(() =>
   import("./components/windows/PopoutCardWindow").then((m) => ({ default: m.PopoutCardWindow }))
 );
@@ -559,6 +565,10 @@ const PulseShell: React.FC = () => {
         return <BrowserView />;
       case "trends":
         return <TrendsDashboardView />;
+      case "editor":
+        return <VideoEditorView />;
+      case "rig":
+        return <WorkflowRigView />;
       case "darwin":
       case "local_ai":
       case "automations":

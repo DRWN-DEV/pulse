@@ -32,6 +32,9 @@ const BUILTIN_PULSE_TERMS: &[&str] = &[
     "Scratchpad",
     "Analytics",
     "Studio",
+    "Video Editor",
+    "Style Skills",
+    "Workflow Rig",
     "Storyboard",
     "Storyboards",
     "Content Drafts",
@@ -158,6 +161,16 @@ impl PulseVocabularySnapshot {
         if let Ok(tags) = db.list_tags() {
             for t in tags.into_iter().take(16) {
                 push_entity(&t.name);
+            }
+        }
+        if let Ok(projects) = db.list_video_edit_projects() {
+            for p in projects.into_iter().take(16) {
+                push_entity(&p.name);
+            }
+        }
+        if let Ok(skills) = db.list_video_style_skills() {
+            for s in skills.into_iter().take(16) {
+                push_entity(&s.name);
             }
         }
 

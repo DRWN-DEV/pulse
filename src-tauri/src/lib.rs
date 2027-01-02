@@ -4,6 +4,7 @@ pub mod browser;
 pub mod commands;
 pub mod darwin;
 pub mod db;
+pub mod editor;
 pub mod llm;
 pub mod mcp;
 pub mod models;
@@ -565,6 +566,26 @@ pub fn run() {
             commands::noca_abort,
             commands::noca_report_response,
             commands::noca_clear_audit,
+            // Modular Workflow Rig & AI Video Editing Space + Style Skill Studio
+            commands::workflow_get_rig,
+            commands::workflow_save_rig,
+            commands::workflow_list_presets,
+            commands::workflow_apply_preset,
+            commands::editor_list_projects,
+            commands::editor_get_project,
+            commands::editor_create_project,
+            commands::editor_update_project,
+            commands::editor_delete_project,
+            commands::editor_apply_operations,
+            commands::editor_ai_prompt_edit,
+            commands::editor_render_project,
+            commands::editor_apply_analysis_captions,
+            commands::editor_list_style_skills,
+            commands::editor_extract_style_skill,
+            commands::editor_upsert_style_skill,
+            commands::editor_delete_style_skill,
+            commands::editor_apply_style_skill,
+            commands::editor_analyze_dropped_video,
             // Floating Windows, Backups, Vault Secrets & System
             commands::toggle_quick_capture_bar,
             commands::hide_quick_capture_bar,

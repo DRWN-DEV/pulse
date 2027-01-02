@@ -5,13 +5,15 @@ import {
   ArrowRight,
   Cpu,
   Dna,
+  Lock,
   Maximize2,
   Minimize2,
   Plus,
   Sparkles,
+  Workflow,
   X,
 } from "lucide-react";
-import { CHAMBERS, chamberForSection } from "../../lib/chambers";
+import { chamberForSection, resolveVisibleChambers } from "../../lib/chambers";
 import { springs } from "../../lib/motion";
 import { api } from "../../lib/tauri";
 import { usePulse, useTelemetry } from "../../store/PulseContext";
@@ -74,11 +76,18 @@ export const StatusDeck: React.FC = () => {
     setSidebarCollapsed,
     flowThread,
     dismissFlowThread,
+    workflowRig,
+    workflowPresets,
+    applyWorkflowPreset,
   } = usePulse();
 
   const [savingPreset, setSavingPreset] = useState(false);
   const [presetName, setPresetName] = useState("");
   const activeChamber = chamberForSection(section);
+  const visibleChambers = resolveVisibleChambers(workflowRig);
+  const lockedIds = new Set(
+    (workflowRig?.nodes ?? []).filter((n) => n.status === "locked").map((n) => n.id)
+  );
 
   return (
     <footer
@@ -91,15 +100,45 @@ export const StatusDeck: React.FC = () => {
     >
       {/* Left: Workspace Presets Strip */}
       <div className="flex items-center gap-1.5 min-w-0 overflow-x-auto">
-        <span
-          className="text-[10px] font-semibold uppercase tracking-wider flex items-center gap-1 shrink-0 mr-0.5"
-          style={{ color: "var(--text-muted)" }}
+        <button
+          type="button"
+          onClick={() => setSection("rig")}
+          className="text-[10px] font-semibold uppercase tracking-wider flex items-center gap-1 shrink-0 mr-0.5 px-1.5 h-5 rounded-md hover:bg-cyan-500/15 cursor-pointer transition-colors"
+          style={{
+            color: section === "rig" ? "#67E8F9" : "var(--text-muted)",
+            backgroundColor: section === "rig" ? "rgba(34,211,238,0.14)" : "transparent",
+          }}
+          title="Open Modular Workflow Rig Canvas (Dock, Lock, Detach Nodes & Presets)"
         >
-          <Sparkles className="w-2.5 h-2.5 text-amber-400" />
-          <span className="hidden sm:inline">Presets</span>
-        </span>
+          <Workflow className="w-2.5 h-2.5 text-cyan-400" />
+          <span className="hidden sm:inline">Rig</span>
+        </button>
 
-        {workspacePresets.map((p) => {
+        {workflowPresets.slice(0, 5).map((p) => {
+          const isAct = workflowRig?.active_preset_id === p.id;
+          return (
+            <button
+              key={p.id}
+              type="button"
+              onClick={() => void applyWorkflowPreset(p.id, true)}
+              className="relative flex items-center gap-1.5 px-2 h-5 rounded-md text-[10.5px] font-medium cursor-pointer transition-colors shrink-0 hover:text-[var(--text-primary)]"
+              style={{
+                backgroundColor: isAct ? `${p.color}22` : "transparent",
+                color: isAct ? "var(--text-primary)" : "var(--text-muted)",
+                boxShadow: isAct ? `inset 0 0 0 1px ${p.color}66` : "none",
+              }}
+              title={`${p.name} — ${p.tagline}`}
+            >
+              <span
+                className="w-1.5 h-1.5 rounded-full shrink-0"
+                style={{ backgroundColor: p.color }}
+              />
+              <span className="truncate max-w-[104px]">{p.name}</span>
+            </button>
+          );
+        })}
+
+        {workspacePresets.slice(0, 2).map((p) => {
           const isAct = activePresetId === p.id;
           return (
             <button
@@ -201,9 +240,10 @@ export const StatusDeck: React.FC = () => {
             className="hidden xl:flex items-center shrink-0"
             aria-label="Connected DARWIN chamber circuit"
           >
-            {CHAMBERS.map((ch, idx) => {
+            {visibleChambers.map((ch, idx) => {
               const isAct = activeChamber === ch.id;
               const isHeart = ch.id === "darwin";
+              const isLocked = lockedIds.has(ch.id);
               return (
                 <React.Fragment key={ch.id}>
                   {idx > 0 && (
@@ -265,6 +305,7 @@ export const StatusDeck: React.FC = () => {
                       />
                     )}
                     <span>{ch.label}</span>
+                    {isLocked && <Lock className="w-2.5 h-2.5 text-cyan-300 opacity-80" />}
                   </button>
                 </React.Fragment>
               );

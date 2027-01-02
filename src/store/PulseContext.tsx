@@ -73,6 +73,11 @@ import type {
   TrendDashboardPayload,
   UpdateSocialAccountInput,
   UpdateTaskInput,
+  VideoEditProject,
+  VideoStyleSkill,
+  WorkflowNodeStatus,
+  WorkflowRigConfig,
+  WorkflowRigPreset,
   WorkspacePreset,
 } from "../types";
 
@@ -237,6 +242,17 @@ interface PulseContextValue {
   refreshTrends: () => Promise<void>;
   darwinGraph: DarwinGraphPayload | null;
   refreshDarwin: () => Promise<void>;
+  // Modular Workflow Rig & AI Video Editing Space
+  workflowRig: WorkflowRigConfig | null;
+  workflowPresets: WorkflowRigPreset[];
+  refreshWorkflowRig: () => Promise<void>;
+  saveWorkflowRig: (rig: WorkflowRigConfig) => Promise<void>;
+  applyWorkflowPreset: (presetId: string, respectLocks?: boolean) => Promise<void>;
+  setWorkflowNodeStatus: (nodeId: string, status: WorkflowNodeStatus) => Promise<void>;
+  reorderWorkflowNode: (nodeId: string, delta: -1 | 1) => Promise<void>;
+  editorProjects: VideoEditProject[];
+  editorStyleSkills: VideoStyleSkill[];
+  refreshEditor: () => Promise<void>;
   mcpServers: McpServerConfig[];
   mcpTools: McpToolInfo[];
   mcpResources: McpResourceInfo[];
@@ -618,6 +634,10 @@ export const PulseProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [activeReviewRunId, setActiveReviewRunId] = useState<string | null>(null);
   const [brainStatus, setBrainStatus] = useState<BrainStatus | null>(null);
   const [pendingAiPrompt, setPendingAiPrompt] = useState<string | null>(null);
+  const [workflowRig, setWorkflowRig] = useState<WorkflowRigConfig | null>(null);
+  const [workflowPresets, setWorkflowPresets] = useState<WorkflowRigPreset[]>([]);
+  const [editorProjects, setEditorProjects] = useState<VideoEditProject[]>([]);
+  const [editorStyleSkills, setEditorStyleSkills] = useState<VideoStyleSkill[]>([]);
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
   const [appVersion, setAppVersion] = useState<string>("1.0.2");
   const [updateInfo, setUpdateInfo] = useState<AppUpdateInfo | null>(null);
@@ -1041,6 +1061,118 @@ export const PulseProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }
   }, []);
 
+  const refreshWorkflowRig = useCallback(async () => {
+    try {
+      const [rig, presets] = await Promise.all([
+        api.workflowGetRig(),
+        api.workflowListPresets(),
+      ]);
+      setWorkflowRig(rig);
+      setWorkflowPresets(presets);
+    } catch (e) {
+      console.error("Failed to refresh workflow rig", e);
+    }
+  }, []);
+
+  const refreshEditor = useCallback(async () => {
+    try {
+      const [projects, skills] = await Promise.all([
+        api.editorListProjects(),
+        api.editorListStyleSkills(),
+      ]);
+      setEditorProjects(projects);
+      setEditorStyleSkills(skills);
+    } catch (e) {
+      console.error("Failed to refresh video editor", e);
+    }
+  }, []);
+
+  const saveWorkflowRig = useCallback(
+    async (nextRig: WorkflowRigConfig) => {
+      try {
+        const saved = await api.workflowSaveRig(nextRig);
+        setWorkflowRig(saved);
+        const presets = await api.workflowListPresets();
+        setWorkflowPresets(presets);
+        const socialNode = saved.nodes.find((n) => n.id === "social");
+        if (socialNode?.status === "detached") {
+          void api.sleepAllSocial().catch(() => {});
+        }
+        const browserNode = saved.nodes.find((n) => n.id === "browser");
+        if (browserNode?.status === "detached") {
+          void api.browserSleepAll().catch(() => {});
+        }
+      } catch (e) {
+        pushToast(`Failed saving Workflow Rig: ${String(e)}`, "error");
+      }
+    },
+    [pushToast]
+  );
+
+  const applyWorkflowPreset = useCallback(
+    async (presetId: string, respectLocks = true) => {
+      try {
+        const saved = await api.workflowApplyPreset(presetId, respectLocks);
+        setWorkflowRig(saved);
+        const presets = await api.workflowListPresets();
+        setWorkflowPresets(presets);
+        const matched = presets.find((p) => p.id === saved.active_preset_id);
+        if (saved.nodes.find((n) => n.id === "social")?.status === "detached") {
+          void api.sleepAllSocial().catch(() => {});
+        }
+        if (saved.nodes.find((n) => n.id === "browser")?.status === "detached") {
+          void api.browserSleepAll().catch(() => {});
+        }
+        if (matched?.default_section && section !== "rig") {
+          setSection(matched.default_section as AppSection);
+        }
+        pushToast(`Applied workflow preset "${matched?.name ?? presetId}"`, "success");
+      } catch (e) {
+        pushToast(`Workflow preset error: ${String(e)}`, "error");
+      }
+    },
+    [pushToast, section, setSection]
+  );
+
+  const setWorkflowNodeStatus = useCallback(
+    async (nodeId: string, status: WorkflowNodeStatus) => {
+      if (!workflowRig) return;
+      const next: WorkflowRigConfig = {
+        ...workflowRig,
+        nodes: workflowRig.nodes.map((n) => (n.id === nodeId ? { ...n, status } : n)),
+      };
+      await saveWorkflowRig(next);
+      pushToast(
+        status === "locked"
+          ? `Locked ${nodeId.toUpperCase()} node to dock`
+          : status === "detached"
+            ? `Detached ${nodeId.toUpperCase()} (dormant · data preserved)`
+            : status === "headless"
+              ? `${nodeId.toUpperCase()} set to Headless background`
+              : `Docked ${nodeId.toUpperCase()} node`,
+        "info"
+      );
+    },
+    [workflowRig, saveWorkflowRig, pushToast]
+  );
+
+  const reorderWorkflowNode = useCallback(
+    async (nodeId: string, delta: -1 | 1) => {
+      if (!workflowRig) return;
+      const sorted = [...workflowRig.nodes].sort((a, b) => a.order - b.order);
+      const idx = sorted.findIndex((n) => n.id === nodeId);
+      const target = idx + delta;
+      if (idx < 0 || target < 0 || target >= sorted.length) return;
+      const swapped = [...sorted];
+      const tmp = swapped[idx];
+      swapped[idx] = swapped[target];
+      swapped[target] = tmp;
+      const reindexed = swapped.map((n, i) => ({ ...n, order: i }));
+      await saveWorkflowRig({ ...workflowRig, nodes: reindexed });
+    },
+    [workflowRig, saveWorkflowRig]
+  );
+
   const refreshAll = useCallback(async () => {
     const failsafe = window.setTimeout(() => setLoading(false), 3500);
     try {
@@ -1052,6 +1184,8 @@ export const PulseProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         refreshBrowser(),
         refreshTrends(),
         refreshDarwin(),
+        refreshWorkflowRig(),
+        refreshEditor(),
         refreshMcp(),
         refreshLocalLlm(),
         refreshAutomations(),
@@ -1063,7 +1197,19 @@ export const PulseProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       window.clearTimeout(failsafe);
       setLoading(false);
     }
-  }, [refreshAutomations, refreshBrowser, refreshDarwin, refreshLocalLlm, refreshMcp, refreshProductivity, refreshSocial, refreshStudio, refreshTrends]);
+  }, [
+    refreshAutomations,
+    refreshBrowser,
+    refreshDarwin,
+    refreshEditor,
+    refreshLocalLlm,
+    refreshMcp,
+    refreshProductivity,
+    refreshSocial,
+    refreshStudio,
+    refreshTrends,
+    refreshWorkflowRig,
+  ]);
 
   useEffect(() => {
     if (section !== "social") {
@@ -1210,6 +1356,15 @@ export const PulseProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         void api.listClipboardItems(80).then(setClipboardItems).catch(() => {});
       }),
       api.onEvent("pulse://storyboard-updated", () => void refreshStudio()),
+      api.onEvent<WorkflowRigConfig>("pulse://workflow-rig-updated", (rig) => {
+        if (rig && Array.isArray(rig.nodes)) {
+          setWorkflowRig(rig);
+          void api.workflowListPresets().then(setWorkflowPresets).catch(() => {});
+        } else {
+          void refreshWorkflowRig();
+        }
+      }),
+      api.onEvent("pulse://editor-updated", () => void refreshEditor()),
       api.onEvent<{ domain?: string; source?: string }>("pulse://sync", (ev) => {
         const dom = ev?.domain || "all";
         scheduleLiveSync(dom);
@@ -2750,6 +2905,16 @@ export const PulseProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       refreshTrends,
       darwinGraph,
       refreshDarwin,
+      workflowRig,
+      workflowPresets,
+      refreshWorkflowRig,
+      saveWorkflowRig,
+      applyWorkflowPreset,
+      setWorkflowNodeStatus,
+      reorderWorkflowNode,
+      editorProjects,
+      editorStyleSkills,
+      refreshEditor,
       mcpServers,
       mcpTools,
       mcpResources,
@@ -2890,6 +3055,16 @@ export const PulseProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       refreshTrends,
       darwinGraph,
       refreshDarwin,
+      workflowRig,
+      workflowPresets,
+      refreshWorkflowRig,
+      saveWorkflowRig,
+      applyWorkflowPreset,
+      setWorkflowNodeStatus,
+      reorderWorkflowNode,
+      editorProjects,
+      editorStyleSkills,
+      refreshEditor,
       mcpServers,
       mcpTools,
       mcpResources,

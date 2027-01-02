@@ -21,6 +21,8 @@ export type AppSection =
   | "social"
   | "browser"
   | "trends"
+  | "editor"
+  | "rig"
   | "darwin"
   | "guide";
 
@@ -1876,4 +1878,283 @@ export interface NocaStatus {
   http_endpoint: string;
   config: NocaConfig;
   recent_actions: NocaAuditEntry[];
+}
+
+// ============================================================
+// MODULAR WORKFLOW RIG (LOCKABLE / DOCKABLE NODES & PRESETS)
+// ============================================================
+
+export type WorkflowNodeId =
+  | "plan"
+  | "notes"
+  | "studio"
+  | "editor"
+  | "social"
+  | "radar"
+  | "browser";
+
+export type WorkflowNodeStatus = "locked" | "docked" | "detached" | "headless";
+
+export interface WorkflowNodeState {
+  id: WorkflowNodeId | string;
+  status: WorkflowNodeStatus | string;
+  order: number;
+  hidden_sections: string[];
+}
+
+export interface WorkflowConduit {
+  id: string;
+  from_node: string;
+  to_node: string;
+  label: string;
+  action_hint: string;
+  enabled: boolean;
+}
+
+export interface WorkflowRigPreset {
+  id: string;
+  name: string;
+  tagline: string;
+  color: string;
+  icon: string;
+  built_in: boolean;
+  docked_nodes: string[];
+  locked_nodes: string[];
+  default_section: AppSection | string;
+  darwin_modules: string[];
+}
+
+export interface WorkflowRigConfig {
+  active_preset_id: string;
+  nodes: WorkflowNodeState[];
+  conduits: WorkflowConduit[];
+  darwin_modules: string[];
+  custom_presets: WorkflowRigPreset[];
+}
+
+// ============================================================
+// AI VIDEO EDITING SPACE & REFERENCE STYLE SKILL STUDIO
+// ============================================================
+
+export interface EditorClip {
+  id: string;
+  label: string;
+  source_path: string;
+  asset_hash?: string | null;
+  preview_url?: string | null;
+  thumb_url?: string | null;
+  track: number;
+  start_sec: number;
+  duration_sec: number;
+  in_sec: number;
+  out_sec: number;
+  source_duration_secs: number;
+  speed: number;
+  volume: number;
+  opacity: number;
+  zoom_scale: number;
+  zoom_end_scale: number;
+  pan_x: number;
+  pan_y: number;
+  transition_in: string;
+  transition_out: string;
+  color_grade: string;
+  notes: string;
+}
+
+export interface EditorMotionGraphic {
+  id: string;
+  kind: string;
+  label: string;
+  title: string;
+  subtitle: string;
+  start_sec: number;
+  duration_sec: number;
+  x_pct: number;
+  y_pct: number;
+  width_pct: number;
+  height_pct: number;
+  accent_color: string;
+  bg_color: string;
+  text_color: string;
+  animation_in: string;
+  animation_out: string;
+  easing: string;
+  params_json: string;
+}
+
+export interface EditorTextElement {
+  id: string;
+  text: string;
+  role: string;
+  start_sec: number;
+  duration_sec: number;
+  x_pct: number;
+  y_pct: number;
+  font_family: string;
+  font_size: number;
+  font_weight: number;
+  color: string;
+  highlight_color: string;
+  bg_color: string;
+  stroke_color: string;
+  animation: string;
+  emphasis_words: string[];
+  uppercase: boolean;
+}
+
+export interface EditorAudioTrackItem {
+  id: string;
+  label: string;
+  kind: string;
+  source_path?: string | null;
+  asset_hash?: string | null;
+  sfx_preset?: string | null;
+  start_sec: number;
+  duration_sec: number;
+  volume: number;
+  fade_in_sec: number;
+  fade_out_sec: number;
+  duck_under_voice: boolean;
+}
+
+export interface EditorTimelineMarker {
+  id: string;
+  time_sec: number;
+  label: string;
+  color: string;
+  kind: string;
+}
+
+export interface EditorTimelineData {
+  aspect_ratio: string;
+  fps: number;
+  width: number;
+  height: number;
+  duration_secs: number;
+  global_color_grade: string;
+  applied_skill_id?: string | null;
+  applied_skill_name?: string | null;
+  clips: EditorClip[];
+  motion_graphics: EditorMotionGraphic[];
+  text_elements: EditorTextElement[];
+  audio_items: EditorAudioTrackItem[];
+  markers: EditorTimelineMarker[];
+}
+
+export interface VideoEditProject {
+  id: string;
+  name: string;
+  description: string;
+  source_analysis_id?: string | null;
+  applied_skill_id?: string | null;
+  last_render_path?: string | null;
+  timeline: EditorTimelineData;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface StylePacingProfile {
+  avg_shot_secs: number;
+  median_shot_secs: number;
+  cuts_per_min: number;
+  hook_window_secs: number;
+  hook_cuts: number;
+  rhythm_curve: string;
+  j_cut_offset_secs: number;
+  zoom_pulse_interval_secs: number;
+  pattern_interrupt_secs: number;
+  shot_durations_sample: number[];
+}
+
+export interface StyleBeatTemplate {
+  phase: string;
+  start_pct: number;
+  end_pct: number;
+  purpose: string;
+  visual_cue: string;
+  audio_cue: string;
+}
+
+export interface StyleStorytellingBlueprint {
+  hook_archetype: string;
+  narrative_structure: string;
+  beat_sequence: StyleBeatTemplate[];
+  tension_release_cadence: string;
+  cta_timing_pct: number;
+  retention_techniques: string[];
+}
+
+export interface StyleVisualDna {
+  palette_hex: string[];
+  color_grade_preset: string;
+  contrast_profile: string;
+  saturation_profile: string;
+  lighting_mood: string;
+  framing_style: string;
+  primary_transition: string;
+  secondary_transition: string;
+  camera_motion_pattern: string;
+}
+
+export interface StyleTypographyMotionSpec {
+  caption_style: string;
+  caption_position_y_pct: number;
+  font_family: string;
+  font_weight: number;
+  uppercase: boolean;
+  primary_text_color: string;
+  highlight_color: string;
+  text_animation: string;
+  motion_density: string;
+  motion_templates: string[];
+  emphasis_rule: string;
+}
+
+export interface StyleAudioMixSpec {
+  target_lufs: number;
+  speech_wpm: number;
+  music_energy: string;
+  music_duck_db: number;
+  sfx_cadence: string;
+  preferred_sfx: string[];
+}
+
+export interface VideoStyleSkill {
+  id: string;
+  name: string;
+  summary: string;
+  category: string;
+  reference_asset_hash?: string | null;
+  reference_filename: string;
+  reference_preview_url?: string | null;
+  reference_thumb_url?: string | null;
+  reference_duration_secs: number;
+  reference_aspect_ratio: string;
+  pacing_profile: StylePacingProfile;
+  storytelling_blueprint: StyleStorytellingBlueprint;
+  visual_dna: StyleVisualDna;
+  typography_motion_spec: StyleTypographyMotionSpec;
+  audio_mix_spec: StyleAudioMixSpec;
+  ai_execution_rules: string[];
+  skill_markdown: string;
+  engine_used: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface EditorRenderResult {
+  project_id: string;
+  output_path: string;
+  duration_secs: number;
+  file_size_bytes: number;
+  ffmpeg_command_summary: string;
+  rendered_at: string;
+}
+
+export interface EditorAiPromptResult {
+  project: VideoEditProject;
+  summary: string;
+  operations_applied: number;
+  engine_used: string;
 }

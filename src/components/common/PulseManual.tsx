@@ -32,23 +32,23 @@ interface ManualSection {
 const MANUAL_SECTIONS: ManualSection[] = [
   {
     id: "layout",
-    title: "Spatial Layout & Five Chambers",
-    subtitle: "How Pulse organizes your workflow without clutter",
+    title: "Modular Workflow Rig & Custom Nodes",
+    subtitle: "Lock, dock, hide, or detach nodes around DARWIN to match your exact workflow",
     icon: <Compass className="w-4 h-4" />,
     accent: "#6366F1",
     items: [
       {
-        heading: "The Five Chambers (Far-Left Mode Dock)",
-        body: "Pulse splits your workspace into 5 focused phases: Plan (tasks, calendar, goals, notes), Studio (storyboards, video analysis, captions, clipboard), Social (isolated multi-account browsers), Browser (Autonomous Trends Radar + native Rust ad-blocked web), and DARWIN (unified 3D Living Constellations + AI Chat, 3-lane Automations & MCP Protocol Hub). Only the active chamber's tools appear in the sidebar.",
+        heading: "Anchored DARWIN + 7 Modular Nodes (Left Rail & Rig Canvas)",
+        body: "DARWIN stays anchored as your beating heart while 7 independent nodes — Plan, Notes, Studio, Video Editor, Social, Radar, and Browser — can each be Locked (pinned across presets), Docked, Headless (automations/MCP only), or Detached (dormant, reclaiming WebView2 RAM while preserving 100% of SQLite data).",
+      },
+      {
+        heading: "7 Built-In Workflow Presets + Custom Rigs",
+        body: "Open Workflow Rig from the Left Rail or bottom Status Deck to switch between Full Pulse Command OS, Video Editor & Creator, AI Video Studio, Plan Only (Minimal Focus), Deep Research & Knowledge, Builder & Developer, and Social & Community Ops — or save your own custom node layout.",
       },
       {
         heading: "Zen Stage Mode",
-        body: "Click the active Chamber icon again or press Ctrl+\\ to fold the sidebar completely so Storyboard, Calendar, AI Studio, or Social Spaces get nearly the full screen.",
+        body: "Click the active Chamber icon again or press Ctrl+\\ to fold the sidebar completely so Video Editor, Storyboard, Calendar, DARWIN, or Social Spaces get nearly the full screen.",
         shortcut: "Ctrl + \\",
-      },
-      {
-        heading: "Workspace Presets & Bottom Status Deck",
-        body: "Switch entire layouts (Deep Work, Content Studio, Storyboard, Admin) from the bottom bar in 1 click, or click + to save your current section, split-view, board, and Focus Shield state as a custom preset.",
       },
       {
         heading: "Global Floating Quick-Capture (OS-Wide)",
@@ -105,6 +105,15 @@ const MANUAL_SECTIONS: ManualSection[] = [
       {
         heading: "Sight + Sound Local Video Intelligence",
         body: "Drag and drop any .mp4/.mov clip into Storyboard (or Video Drawer). Pulse extracts scene-cut keyframes + 3x3 contact sheet via FFmpeg, transcribes audio locally with Whisper, and runs local Vision analysis to generate real hooks, pacing scores, and platform-specific captions.",
+      },
+      {
+        heading: "AI Video Editing Space & Antigravity MCP Control",
+        body: "Open the dedicated Video Editor node for a full multi-track timeline (Video Clips, Motion Graphics, Kinetic Texts, Audio/SFX, Markers), aspect-locked live composited preview, Micro-Element Inspector, bundled FFmpeg MP4 export, Local/Cloud AI prompt-to-edit bar, and 1-click Antigravity MCP control (http://127.0.0.1:41937/mcp).",
+        example: "Add a kinetic hook 'Stop Scrolling', cyber neon color grade, top progress bar, and whoosh SFX at 0.3s",
+      },
+      {
+        heading: "Reference Video Style Skill Studio & Drag-and-Drop Analyzer",
+        body: "Drop any reference video in Style Skill Studio to extract micro-details (pacing, cuts/min, hook cuts, dominant color DNA, LUT preset, typography/motion grammar, storytelling beats, audio LUFS/WPM) into a reusable Style Skill Preset with inline reference video preview and an AI-optimized SKILL.md absorbed into DARWIN — or drop any clip into the Video Analyzer for instant 3x3 contact sheets, Whisper transcripts, and 1-click Send to Timeline + Auto-Captions.",
       },
       {
         heading: "Executable Storyboards (Run Board)",
@@ -179,7 +188,7 @@ const MANUAL_SECTIONS: ManualSection[] = [
         body: "Run 100% locally on your GPU (Ornith-1.5 9B, Qwen 3.5, or any HuggingFace GGUF) OR configure API keys in Settings → AI & Cloud APIs for Google Gemini, Anthropic Claude, OpenAI ChatGPT, OpenRouter, DeepSeek, Groq, or local Ollama. Switch providers directly from AI Studio's top bar.",
       },
       {
-        heading: "Full 58-Tool Workflow Authority",
+        heading: "Full 83-Tool Workflow & Video Editor Authority",
         body: "Both Local AI and Cloud APIs see your live Spatial World Map (including which Storyboard/Social/Tab is currently active) and can create, edit, bulk-clear, run autonomous multi-source Trend Sweeps, absorb & evolve DARWIN Brain constellations, or automate anything across Tasks, Schedules, Storyboards, Captions, Notes, Goals, Multi-Account Socials, Pulse Browser, Focus Shield, Clipboard, Presets, and external MCP tools.",
       },
       {
@@ -226,7 +235,7 @@ const MANUAL_SECTIONS: ManualSection[] = [
       },
       {
         heading: "Connect External AI Agents to Pulse MCP",
-        body: "Pulse runs a built-in MCP server exposing all 73 native Pulse & Windows OS tools, 10 resources, and 5 prompts over Streamable HTTP (http://127.0.0.1:41937/mcp) or headless stdio (pulse.exe --mcp-stdio) for Antigravity, Claude Desktop, or Cursor. Press F1 anytime to open the full interactive Pulse Guide & DARWIN Prompt Playbook.",
+        body: "Pulse runs a built-in MCP server exposing all 83 native Pulse, Video Editor, Workflow Rig & Windows OS tools, 13 resources, and 5 prompts over Streamable HTTP (http://127.0.0.1:41937/mcp) or headless stdio (pulse.exe --mcp-stdio) for Antigravity, Claude Desktop, or Cursor. Press F1 anytime to open the full interactive Pulse Guide & DARWIN Prompt Playbook.",
         example: "http://127.0.0.1:41937/mcp",
         shortcut: "M",
       },
@@ -309,7 +318,7 @@ export const PulseManual: React.FC = () => {
             className="text-[10px] font-mono px-2 py-0.5 rounded-full shrink-0 flex items-center gap-1"
             style={{ backgroundColor: "var(--accent-soft)", color: "var(--accent-hover)" }}
           >
-            <Sparkles className="w-2.5 h-2.5" /> 73 AI/MCP Tools
+            <Sparkles className="w-2.5 h-2.5" /> 83 AI/MCP Tools
           </span>
         </div>
 

@@ -1,6 +1,14 @@
-import type { AppSection } from "../types";
+import type { AppSection, WorkflowRigConfig } from "../types";
 
-export type PulseChamber = "plan" | "studio" | "social" | "browser" | "darwin";
+export type PulseChamber =
+  | "darwin"
+  | "plan"
+  | "notes"
+  | "studio"
+  | "editor"
+  | "social"
+  | "radar"
+  | "browser";
 
 export interface ChamberMeta {
   id: PulseChamber;
@@ -9,6 +17,8 @@ export interface ChamberMeta {
   accent: string;
   defaultSection: AppSection;
   sections: AppSection[];
+  /** Always anchored at core (DARWIN) vs modular dockable/lockable workflow node */
+  core?: boolean;
 }
 
 export const CHAMBERS: ChamberMeta[] = [
@@ -18,39 +28,64 @@ export const CHAMBERS: ChamberMeta[] = [
     tagline: "Beating heart — 3D Constellations, AI Chat, Flows & MCP",
     accent: "#22D3EE",
     defaultSection: "darwin",
-    sections: ["darwin", "local_ai", "automations", "mcp", "guide"],
+    sections: ["darwin", "local_ai", "automations", "mcp", "guide", "rig"],
+    core: true,
   },
   {
     id: "plan",
     label: "Plan",
-    tagline: "Clarify priorities & time-block",
+    tagline: "Today, Calendar, Inbox, Goals & Smart Focus",
     accent: "#38BDF8",
     defaultSection: "today",
-    sections: ["today", "inbox", "week", "month", "goals", "filters", "notes", "analytics"],
+    sections: ["today", "inbox", "week", "month", "goals", "filters", "analytics"],
+  },
+  {
+    id: "notes",
+    label: "Notes",
+    tagline: "Scratchpad Knowledge & Clipboard Vault",
+    accent: "#A78BFA",
+    defaultSection: "notes",
+    sections: ["notes", "clipboard"],
   },
   {
     id: "studio",
     label: "Studio",
-    tagline: "Direct, draft & capture assets",
+    tagline: "Storyboards, Visual Beats & Caption Vault",
     accent: "#2DD4BF",
     defaultSection: "storyboard",
-    sections: ["storyboard", "drafts", "clipboard"],
+    sections: ["storyboard", "drafts"],
+  },
+  {
+    id: "editor",
+    label: "Editor",
+    tagline: "AI Video Editing Space, Timeline, Motion FX & Style Skills",
+    accent: "#F43F5E",
+    defaultSection: "editor",
+    sections: ["editor"],
   },
   {
     id: "social",
     label: "Social",
-    tagline: "Isolated multi-account spaces",
+    tagline: "Isolated multi-account spaces & Focus Shield",
     accent: "#34D399",
     defaultSection: "social",
     sections: ["social"],
   },
   {
+    id: "radar",
+    label: "Radar",
+    tagline: "Autonomous 13-Source Trends Radar & Velocity Signals",
+    accent: "#F59E0B",
+    defaultSection: "trends",
+    sections: ["trends"],
+  },
+  {
     id: "browser",
     label: "Browser",
-    tagline: "Trends Radar & ad-free web",
+    tagline: "Ad-free Rust WebView2 browser & live web scraper",
     accent: "#06B6D4",
-    defaultSection: "trends",
-    sections: ["trends", "browser"],
+    defaultSection: "browser",
+    sections: ["browser"],
   },
 ];
 
@@ -66,6 +101,8 @@ export const SECTION_LABELS: Record<AppSection, string> = {
   storyboard: "Storyboard",
   drafts: "Caption Vault",
   clipboard: "Clipboard Vault",
+  editor: "AI Video Editor",
+  rig: "Workflow Rig",
   social: "Social Spaces",
   trends: "Trends Radar",
   browser: "Pulse Browser",
@@ -87,4 +124,23 @@ export function chamberForSection(section: AppSection): PulseChamber {
 
 export function getChamberMeta(chamber: PulseChamber): ChamberMeta {
   return CHAMBERS.find((c) => c.id === chamber) ?? CHAMBERS[0];
+}
+
+/** Return DARWIN core + all currently docked/locked modular workflow nodes in user-configured order. */
+export function resolveVisibleChambers(rig: WorkflowRigConfig | null): ChamberMeta[] {
+  const darwin = CHAMBERS[0];
+  if (!rig || !rig.nodes || rig.nodes.length === 0) {
+    return CHAMBERS;
+  }
+  const orderedActive = [...rig.nodes]
+    .filter((n) => n.status === "locked" || n.status === "docked")
+    .sort((a, b) => a.order - b.order);
+  const out: ChamberMeta[] = [darwin];
+  for (const node of orderedActive) {
+    const meta = CHAMBERS.find((c) => c.id === node.id);
+    if (meta && !meta.core) {
+      out.push(meta);
+    }
+  }
+  return out;
 }

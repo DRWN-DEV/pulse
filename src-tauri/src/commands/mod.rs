@@ -30,8 +30,9 @@ use crate::models::{
     UpdateStoryboardCardInput, UpdateStoryboardEdgeInput, UpdateTaskInput, UpsertAutomationInput,
     UpsertBookmarkInput, UpsertContentDraftInput, UpsertMcpMacroInput, UpsertMcpServerInput,
     UpsertScrapeRecipeInput, UpsertTrendSourceInput, UpsertWorkspacePresetInput, VideoAnalysisResult,
-    VideoEngineStatus, VoiceConfig, VoiceEvalReport, VoiceInputDeviceInfo, VoiceMicTestResult,
-    VoiceStatus, WorkspacePreset,
+    VideoEditProject, VideoEngineStatus, VideoStyleSkill, VoiceConfig, VoiceEvalReport,
+    VoiceInputDeviceInfo, VoiceMicTestResult, VoiceStatus, WorkflowRigConfig, WorkflowRigPreset,
+    WorkspacePreset, EditorAiPromptResult, EditorRenderResult,
 };
 use crate::nlp::parse_quick_capture;
 use crate::noca::NocaManager;
@@ -3797,4 +3798,316 @@ pub async fn darwin_create_content_kit(
         );
     }
     Ok(res)
+}
+
+// ============================================================
+// MODULAR WORKFLOW RIG COMMANDS (LOCKABLE / DOCKABLE NODES)
+// ============================================================
+
+#[tauri::command]
+pub fn workflow_get_rig(state: State<'_, AppState>) -> WorkflowRigConfig {
+    state.db.get_workflow_rig()
+}
+
+#[tauri::command]
+pub fn workflow_save_rig(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    rig: WorkflowRigConfig,
+) -> Result<WorkflowRigConfig, String> {
+    let saved = state.db.save_workflow_rig(&rig)?;
+    let _ = app.emit("pulse://workflow-rig-updated", &saved);
+    let _ = app.emit("pulse://external-data-mutated", json!({ "source": "workflow_rig" }));
+    Ok(saved)
+}
+
+#[tauri::command]
+pub fn workflow_list_presets(state: State<'_, AppState>) -> Vec<WorkflowRigPreset> {
+    let rig = state.db.get_workflow_rig();
+    let mut out = crate::editor::builtin_workflow_presets();
+    out.extend(rig.custom_presets);
+    out
+}
+
+#[tauri::command]
+pub fn workflow_apply_preset(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    preset_id: String,
+    respect_locks: Option<bool>,
+) -> Result<WorkflowRigConfig, String> {
+    let current = state.db.get_workflow_rig();
+    let (next_rig, preset) = crate::editor::apply_workflow_preset_to_rig(
+        current,
+        &preset_id,
+        respect_locks.unwrap_or(true),
+    )?;
+    let saved = state.db.save_workflow_rig(&next_rig)?;
+    let _ = app.emit("pulse://workflow-rig-updated", &saved);
+    let _ = app.emit("pulse://external-data-mutated", json!({ "source": "workflow_preset", "preset_id": preset.id }));
+    Ok(saved)
+}
+
+// ============================================================
+// AI VIDEO EDITING SPACE & REFERENCE STYLE SKILL COMMANDS
+// ============================================================
+
+#[tauri::command]
+pub fn editor_list_projects(state: State<'_, AppState>) -> Result<Vec<VideoEditProject>, String> {
+    state.db.list_video_edit_projects()
+}
+
+#[tauri::command]
+pub fn editor_get_project(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<Option<VideoEditProject>, String> {
+    state.db.get_video_edit_project(&id)
+}
+
+#[tauri::command]
+pub fn editor_create_project(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    name: String,
+    description: Option<String>,
+    aspect_ratio: Option<String>,
+    source_path_or_hash: Option<String>,
+) -> Result<VideoEditProject, String> {
+    let proj = crate::editor::create_project_with_optional_media(
+        &state.db,
+        Some(&state.vault),
+        &name,
+        description.as_deref().unwrap_or(""),
+        aspect_ratio.as_deref(),
+        source_path_or_hash.as_deref(),
+    )?;
+    let _ = app.emit("pulse://editor-updated", json!({ "project_id": proj.id }));
+    let _ = app.emit("pulse://external-data-mutated", json!({ "source": "editor_create" }));
+    Ok(proj)
+}
+
+#[tauri::command]
+pub fn editor_update_project(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    mut project: VideoEditProject,
+) -> Result<VideoEditProject, String> {
+    crate::editor::recalculate_timeline_duration(&mut project.timeline);
+    let saved = state.db.upsert_video_edit_project(project)?;
+    let _ = app.emit("pulse://editor-updated", json!({ "project_id": saved.id }));
+    Ok(saved)
+}
+
+#[tauri::command]
+pub fn editor_delete_project(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<(), String> {
+    state.db.delete_video_edit_project(&id)?;
+    let _ = app.emit("pulse://editor-updated", json!({ "deleted_id": id }));
+    let _ = app.emit("pulse://external-data-mutated", json!({ "source": "editor_delete" }));
+    Ok(())
+}
+
+#[tauri::command]
+pub fn editor_apply_operations(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    project_id: String,
+    operations: Vec<Value>,
+) -> Result<VideoEditProject, String> {
+    let (saved, _, _) = crate::editor::apply_timeline_operations(
+        &state.db,
+        Some(&state.vault),
+        &project_id,
+        &operations,
+    )?;
+    let _ = app.emit("pulse://editor-updated", json!({ "project_id": saved.id }));
+    let _ = app.emit("pulse://external-data-mutated", json!({ "source": "editor_ops" }));
+    Ok(saved)
+}
+
+#[tauri::command]
+pub async fn editor_ai_prompt_edit(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    project_id: String,
+    prompt: String,
+    allow_cloud: Option<bool>,
+) -> Result<EditorAiPromptResult, String> {
+    crate::editor::ai_edit_project_with_prompt(
+        &state.db,
+        &state.llm,
+        Some(&state.vault),
+        Some(&app),
+        &project_id,
+        &prompt,
+        allow_cloud.unwrap_or(true),
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn editor_render_project(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    project_id: String,
+    output_path: Option<String>,
+) -> Result<EditorRenderResult, String> {
+    let db = state.db.clone();
+    let vault = state.vault.clone();
+    let pid = project_id.clone();
+    let res = tokio::task::spawn_blocking(move || {
+        crate::editor::render_project_to_mp4(&db, &vault, &pid, output_path.as_deref())
+    })
+    .await
+    .map_err(|e| format!("Render worker failed: {e}"))??;
+    let _ = app.emit("pulse://editor-updated", json!({ "project_id": project_id, "rendered": true }));
+    Ok(res)
+}
+
+#[tauri::command]
+pub fn editor_apply_analysis_captions(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    project_id: String,
+    analysis_id: String,
+) -> Result<VideoEditProject, String> {
+    let analyses = state.db.list_video_analyses(40)?;
+    let analysis = analyses
+        .into_iter()
+        .find(|a| a.id == analysis_id)
+        .ok_or_else(|| format!("Video analysis '{analysis_id}' not found."))?;
+    let saved = crate::editor::apply_analysis_captions_to_project(&state.db, &project_id, &analysis)?;
+    let _ = app.emit("pulse://editor-updated", json!({ "project_id": saved.id }));
+    Ok(saved)
+}
+
+#[tauri::command]
+pub fn editor_list_style_skills(state: State<'_, AppState>) -> Result<Vec<VideoStyleSkill>, String> {
+    state.db.list_video_style_skills()
+}
+
+#[tauri::command]
+pub async fn editor_extract_style_skill(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    path_or_hash: String,
+    name: Option<String>,
+    category: Option<String>,
+    focus_notes: Option<String>,
+    allow_cloud: Option<bool>,
+) -> Result<VideoStyleSkill, String> {
+    crate::editor::extract_style_skill_from_video(
+        &state.db,
+        &state.llm,
+        &state.vault,
+        Some(&app),
+        &path_or_hash,
+        name,
+        category,
+        focus_notes,
+        allow_cloud.unwrap_or(true),
+    )
+    .await
+}
+
+#[tauri::command]
+pub fn editor_upsert_style_skill(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    mut skill: VideoStyleSkill,
+) -> Result<VideoStyleSkill, String> {
+    skill.skill_markdown = crate::editor::compile_ai_optimized_skill_markdown(&skill);
+    let saved = state.db.upsert_video_style_skill(skill)?;
+    let _ = app.emit("pulse://editor-updated", json!({ "skill_id": saved.id }));
+    Ok(saved)
+}
+
+#[tauri::command]
+pub fn editor_delete_style_skill(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<(), String> {
+    state.db.delete_video_style_skill(&id)?;
+    let _ = app.emit("pulse://editor-updated", json!({ "deleted_skill_id": id }));
+    Ok(())
+}
+
+#[tauri::command]
+pub fn editor_apply_style_skill(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    project_id: String,
+    skill_id: String,
+) -> Result<VideoEditProject, String> {
+    let skill = crate::editor::find_style_skill_by_id_or_name(&state.db, &skill_id)?
+        .ok_or_else(|| format!("Style Skill '{skill_id}' not found."))?;
+    let mut proj = state
+        .db
+        .get_video_edit_project(&project_id)?
+        .ok_or_else(|| format!("Video project '{project_id}' not found."))?;
+    crate::editor::apply_style_skill_to_timeline(&mut proj, &skill);
+    let saved = state.db.upsert_video_edit_project(proj)?;
+    let _ = app.emit("pulse://editor-updated", json!({ "project_id": saved.id }));
+    let _ = app.emit("pulse://external-data-mutated", json!({ "source": "editor_apply_skill" }));
+    Ok(saved)
+}
+
+#[tauri::command]
+pub async fn editor_analyze_dropped_video(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    path_or_hash: String,
+    creative_goal: Option<String>,
+    allow_cloud: Option<bool>,
+) -> Result<VideoAnalysisResult, String> {
+    let result = crate::video::analyze_video_with_ai(
+        &state.db,
+        &state.llm,
+        &state.vault,
+        Some(&app),
+        &path_or_hash,
+        None,
+        None,
+        creative_goal,
+        vec!["tiktok".into(), "instagram".into(), "youtube".into()],
+        allow_cloud.unwrap_or(true),
+    )
+    .await?;
+    let _ = state
+        .darwin
+        .absorb_thought(
+            Some(&app),
+            crate::models::DarwinAbsorbInput {
+                title: format!("Video Analysis: {}", result.file_name),
+                content: format!(
+                    "{}\nAspect: {} · Duration: {:.1}s · Cuts: {} · Hook Score: {}/100\nTranscript: {}",
+                    result.ai_summary,
+                    result.aspect_ratio,
+                    result.duration_secs,
+                    result.scene_cut_timestamps.len(),
+                    result.hook_score,
+                    result.transcript.chars().take(600).collect::<String>()
+                ),
+                kind: Some("video_analysis".to_string()),
+                concepts: Some(vec![
+                    "video-analysis".to_string(),
+                    result.aspect_ratio.clone(),
+                ]),
+                pinned: Some(false),
+                run_ai_enrich: Some(false),
+                ai_engine: None,
+                domain: Some("Creative Studio".to_string()),
+                folder: Some("Video Analyses".to_string()),
+                tier: Some("knowledge".to_string()),
+            },
+        )
+        .await;
+    let _ = app.emit("pulse://editor-updated", json!({ "analysis_id": result.id }));
+    let _ = app.emit("pulse://external-data-mutated", json!({ "source": "editor_video_analysis" }));
+    Ok(result)
 }

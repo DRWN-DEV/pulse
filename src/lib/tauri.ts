@@ -68,6 +68,8 @@ import type {
   StoryboardPipelineResult,
   EdgeAnchor,
   EdgeStyle,
+  EditorAiPromptResult,
+  EditorRenderResult,
   Subtask,
   SystemMetrics,
   Tag,
@@ -85,12 +87,16 @@ import type {
   UpsertScrapeRecipeInput,
   UpsertTrendSourceInput,
   VideoAnalysisResult,
+  VideoEditProject,
   VideoEngineStatus,
+  VideoStyleSkill,
   VoiceConfig,
   VoiceEvalReport,
   VoiceInputDeviceInfo,
   VoiceMicTestResult,
   VoiceStatus,
+  WorkflowRigConfig,
+  WorkflowRigPreset,
   WorkspacePreset,
 } from "../types";
 
@@ -906,6 +912,84 @@ export const api = {
   nocaAct: (request: Record<string, unknown>) =>
     invoke<Record<string, unknown>>("noca_act", { request }),
   nocaAbort: () => invoke<NocaStatus>("noca_abort"),
+  // Modular Workflow Rig (Lockable / Dockable Nodes & Presets)
+  workflowGetRig: () => invoke<WorkflowRigConfig>("workflow_get_rig"),
+  workflowSaveRig: (rig: WorkflowRigConfig) =>
+    invoke<WorkflowRigConfig>("workflow_save_rig", { rig }),
+  workflowListPresets: () => invoke<WorkflowRigPreset[]>("workflow_list_presets"),
+  workflowApplyPreset: (presetId: string, respectLocks = true) =>
+    invoke<WorkflowRigConfig>("workflow_apply_preset", {
+      presetId,
+      respectLocks,
+    }),
+
+  // AI Video Editing Space & Reference Video Style Skill Studio
+  editorListProjects: () => invoke<VideoEditProject[]>("editor_list_projects"),
+  editorGetProject: (id: string) =>
+    invoke<VideoEditProject | null>("editor_get_project", { id }),
+  editorCreateProject: (input: {
+    name: string;
+    description?: string | null;
+    aspectRatio?: string | null;
+    sourcePathOrHash?: string | null;
+  }) =>
+    invoke<VideoEditProject>("editor_create_project", {
+      name: input.name,
+      description: input.description ?? null,
+      aspectRatio: input.aspectRatio ?? null,
+      sourcePathOrHash: input.sourcePathOrHash ?? null,
+    }),
+  editorUpdateProject: (project: VideoEditProject) =>
+    invoke<VideoEditProject>("editor_update_project", { project }),
+  editorDeleteProject: (id: string) => invoke<void>("editor_delete_project", { id }),
+  editorApplyOperations: (projectId: string, operations: Record<string, unknown>[]) =>
+    invoke<VideoEditProject>("editor_apply_operations", { projectId, operations }),
+  editorAiPromptEdit: (projectId: string, prompt: string, allowCloud = true) =>
+    invoke<EditorAiPromptResult>("editor_ai_prompt_edit", {
+      projectId,
+      prompt,
+      allowCloud,
+    }),
+  editorRenderProject: (projectId: string, outputPath?: string | null) =>
+    invoke<EditorRenderResult>("editor_render_project", {
+      projectId,
+      outputPath: outputPath ?? null,
+    }),
+  editorApplyAnalysisCaptions: (projectId: string, analysisId: string) =>
+    invoke<VideoEditProject>("editor_apply_analysis_captions", {
+      projectId,
+      analysisId,
+    }),
+  editorListStyleSkills: () => invoke<VideoStyleSkill[]>("editor_list_style_skills"),
+  editorExtractStyleSkill: (input: {
+    pathOrHash: string;
+    name?: string | null;
+    category?: string | null;
+    focusNotes?: string | null;
+    allowCloud?: boolean;
+  }) =>
+    invoke<VideoStyleSkill>("editor_extract_style_skill", {
+      pathOrHash: input.pathOrHash,
+      name: input.name ?? null,
+      category: input.category ?? null,
+      focusNotes: input.focusNotes ?? null,
+      allowCloud: input.allowCloud ?? true,
+    }),
+  editorUpsertStyleSkill: (skill: VideoStyleSkill) =>
+    invoke<VideoStyleSkill>("editor_upsert_style_skill", { skill }),
+  editorDeleteStyleSkill: (id: string) => invoke<void>("editor_delete_style_skill", { id }),
+  editorApplyStyleSkill: (projectId: string, skillId: string) =>
+    invoke<VideoEditProject>("editor_apply_style_skill", { projectId, skillId }),
+  editorAnalyzeDroppedVideo: (
+    pathOrHash: string,
+    creativeGoal?: string | null,
+    allowCloud = true
+  ) =>
+    invoke<VideoAnalysisResult>("editor_analyze_dropped_video", {
+      pathOrHash,
+      creativeGoal: creativeGoal ?? null,
+      allowCloud,
+    }),
   nocaReportResponse: (
     requestId: string,
     payload: Record<string, unknown> | null,

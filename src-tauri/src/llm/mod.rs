@@ -2555,6 +2555,52 @@ pub fn build_live_pulse_context(db: &Database) -> String {
         }
     }
 
+    let rig = db.get_workflow_rig();
+    let active_nodes: Vec<String> = rig
+        .nodes
+        .iter()
+        .filter(|n| n.status != "detached")
+        .map(|n| format!("{}({})", n.id, n.status))
+        .collect();
+    out.push_str(&format!(
+        "\nWORKFLOW RIG [preset:{}]: {}\n",
+        rig.active_preset_id,
+        active_nodes.join(" · ")
+    ));
+
+    if let Ok(vprojs) = db.list_video_edit_projects() {
+        if !vprojs.is_empty() {
+            let list: Vec<String> = vprojs
+                .iter()
+                .take(4)
+                .map(|p| {
+                    format!(
+                        "[{}] {} ({}, {:.1}s, {} clips, {} fx, {} text)",
+                        p.id,
+                        p.name,
+                        p.timeline.aspect_ratio,
+                        p.timeline.duration_secs,
+                        p.timeline.clips.len(),
+                        p.timeline.motion_graphics.len(),
+                        p.timeline.text_elements.len()
+                    )
+                })
+                .collect();
+            out.push_str(&format!("VIDEO EDIT PROJECTS: {}\n", list.join(" · ")));
+        }
+    }
+
+    if let Ok(skills) = db.list_video_style_skills() {
+        if !skills.is_empty() {
+            let list: Vec<String> = skills
+                .iter()
+                .take(6)
+                .map(|s| format!("[{}] {} ({}, {:.1} cuts/min)", s.id, s.name, s.category, s.pacing_profile.cuts_per_min))
+                .collect();
+            out.push_str(&format!("VIDEO STYLE SKILLS: {}\n", list.join(" · ")));
+        }
+    }
+
     out
 }
 

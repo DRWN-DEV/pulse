@@ -25,7 +25,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tower_http::cors::CorsLayer;
 use uuid::Uuid;
 
-pub const BUILT_IN_TOOL_COUNT: usize = 73;
+pub const BUILT_IN_TOOL_COUNT: usize = 83;
 
 #[derive(Clone)]
 struct HttpServerState {
@@ -1093,6 +1093,125 @@ pub fn builtin_tool_definitions() -> Vec<Value> {
                 "properties": {
                     "board_id": { "type": "string", "description": "Storyboard ID (optional; defaults to first active storyboard)" },
                     "create_drafts": { "type": "boolean", "description": "Whether to generate ready Caption Vault drafts from the executed board (default true)" }
+                }
+            }
+        }),
+        json!({
+            "name": "pulse_workflow_rig",
+            "description": "Inspect or customize Pulse's modular Workflow Rig — dock, detach, lock/pin, or reorder nodes (`plan`, `notes`, `studio`, `editor`, `social`, `radar`, `browser`), or apply a starter/custom Workflow Preset (`preset_plan_only`, `preset_video_editor`, `preset_ai_director`, `preset_deep_research`, `preset_builder_dev`, `preset_social_command`, `preset_full_os`).",
+            "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true },
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["get", "list_presets", "apply_preset", "set_node_status"], "description": "Workflow Rig operation (default 'get')" },
+                    "preset_id": { "type": "string", "description": "Preset ID or name when action='apply_preset'" },
+                    "node_id": { "type": "string", "enum": ["plan", "notes", "studio", "editor", "social", "radar", "browser"], "description": "Node ID when action='set_node_status'" },
+                    "status": { "type": "string", "enum": ["locked", "docked", "detached", "headless"], "description": "Desired state for node_id" },
+                    "respect_locks": { "type": "boolean", "description": "Preserve user-locked nodes when switching presets (default true)" }
+                }
+            }
+        }),
+        json!({
+            "name": "pulse_editor_list_projects",
+            "description": "List all AI Video Editing Space projects (with clip counts, motion graphics, kinetic text counts, aspect ratio, duration, and active Style Skill).",
+            "annotations": { "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true },
+            "inputSchema": { "type": "object", "properties": {} }
+        }),
+        json!({
+            "name": "pulse_editor_get_project",
+            "description": "Fetch full AI-optimized multi-track timeline JSON for a Video Editing project (video clips, motion graphics, kinetic text, audio/SFX, beat markers, color grade, and applied Style Skill).",
+            "annotations": { "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true },
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "project_id": { "type": "string", "description": "Video project ID (optional; defaults to most recently updated project)" }
+                }
+            }
+        }),
+        json!({
+            "name": "pulse_editor_create_project",
+            "description": "Create a new multi-track AI Video Editing project (optionally importing a local video file or vault asset_hash and opening the Video Editor).",
+            "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false },
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "name": { "type": "string", "description": "Project title" },
+                    "description": { "type": "string", "description": "Optional creative brief" },
+                    "aspect_ratio": { "type": "string", "enum": ["9:16", "16:9", "1:1", "4:5"], "description": "Canvas aspect ratio (default auto from source or 9:16)" },
+                    "source_path_or_hash": { "type": "string", "description": "Optional local video path or Pulse vault asset_hash to import onto track 0" }
+                },
+                "required": ["name"]
+            }
+        }),
+        json!({
+            "name": "pulse_editor_edit_timeline",
+            "description": "Atomically edit a Video Editing timeline via batch operations (designed for Antigravity MCP, Claude, Gemini & Local AI). Supports add_clip, update_clip, trim_clip, split_clip, delete_clip, add_text, update_text, delete_text, add_motion_graphic, update_motion_graphic, delete_motion_graphic, add_audio, add_sfx, delete_audio, add_marker, set_aspect_ratio, set_color_grade, apply_style_skill, clear_overlays, delete_item.",
+            "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false },
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "project_id": { "type": "string", "description": "Target video project ID (optional; defaults to latest project)" },
+                    "operations": { "type": "array", "items": { "type": "object" }, "description": "Ordered list of atomic timeline operation objects each containing `op` and its parameters" }
+                },
+                "required": ["operations"]
+            }
+        }),
+        json!({
+            "name": "pulse_editor_prompt_edit",
+            "description": "Edit an active Video Editing timeline directly from a natural-language prompt using Local AI, Cloud API, or deterministic fast-paths.",
+            "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false },
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "project_id": { "type": "string", "description": "Target video project ID (optional; defaults to latest project)" },
+                    "prompt": { "type": "string", "description": "Editing instruction (e.g. 'Apply Fast Viral Punch skill, add a bold hook title, and switch to 9:16')" }
+                },
+                "required": ["prompt"]
+            }
+        }),
+        json!({
+            "name": "pulse_editor_list_style_skills",
+            "description": "List all saved Video Reference Style Skill Presets (including AI-optimized SKILL.md specs, micro-pacing, visual DNA, typography/motion grammar, and reference video preview URLs).",
+            "annotations": { "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true },
+            "inputSchema": { "type": "object", "properties": {} }
+        }),
+        json!({
+            "name": "pulse_editor_extract_style_skill",
+            "description": "Analyze a reference video file (or vault asset_hash) down to micro details (shot pacing, storytelling arc, color DNA, typography, motion graphics, audio LUFS/WPM) and save an AI-optimized reusable Style Skill Preset + SKILL.md with live video preview.",
+            "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false },
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path_or_hash": { "type": "string", "description": "Local reference video file path or Pulse vault asset_hash" },
+                    "name": { "type": "string", "description": "Optional preset name for the created Style Skill" },
+                    "category": { "type": "string", "description": "Optional category (short_form, cinematic, explainer, documentary, tech_review, viral_hook)" },
+                    "focus_notes": { "type": "string", "description": "Optional extra micro-details to emphasize when extracting style" }
+                },
+                "required": ["path_or_hash"]
+            }
+        }),
+        json!({
+            "name": "pulse_editor_apply_style_skill",
+            "description": "Apply a saved Video Reference Style Skill Preset onto a Video Editing timeline (syncs color grade, zoom pulses, transitions, kinetic captions, pattern-interrupt motion graphics, story beat markers & SFX).",
+            "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false },
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "project_id": { "type": "string", "description": "Target project ID (optional; defaults to latest project)" },
+                    "skill_id": { "type": "string", "description": "Style Skill ID or name to apply" }
+                },
+                "required": ["skill_id"]
+            }
+        }),
+        json!({
+            "name": "pulse_editor_render_video",
+            "description": "Render and export a Video Editing timeline project to a production `.mp4` file using bundled FFmpeg (applies trim, speed, aspect ratio, color grade, progress bar, and burned-in kinetic text).",
+            "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false },
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "project_id": { "type": "string", "description": "Target project ID (optional; defaults to latest project)" },
+                    "output_path": { "type": "string", "description": "Optional output .mp4 path (defaults to AppData/renders/)" }
                 }
             }
         }),
@@ -3457,6 +3576,143 @@ pub fn execute_builtin_tool(db: &Database, name: &str, args: &Value) -> Result<V
             let create_drafts = args.get("create_drafts").and_then(|v| v.as_bool()).unwrap_or(true);
             run_storyboard_treatment_sync(db, &board_id, create_drafts)
         }
+        "pulse_workflow_rig" => {
+            let action = args.get("action").and_then(|v| v.as_str()).unwrap_or("get");
+            match action {
+                "list_presets" => {
+                    let rig = db.get_workflow_rig();
+                    let mut all = crate::editor::builtin_workflow_presets();
+                    all.extend(rig.custom_presets);
+                    Ok(json!({ "active_preset_id": rig.active_preset_id, "presets": all }))
+                }
+                "apply_preset" => {
+                    let pid = args
+                        .get("preset_id")
+                        .or_else(|| args.get("preset"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("preset_full_os");
+                    let respect = args.get("respect_locks").and_then(|v| v.as_bool()).unwrap_or(true);
+                    let cur = db.get_workflow_rig();
+                    let (next_rig, preset) = crate::editor::apply_workflow_preset_to_rig(cur, pid, respect)?;
+                    let saved = db.save_workflow_rig(&next_rig)?;
+                    Ok(json!({ "ok": true, "applied_preset": preset, "rig": saved }))
+                }
+                "set_node_status" => {
+                    let nid = args.get("node_id").and_then(|v| v.as_str()).unwrap_or("").trim().to_ascii_lowercase();
+                    let st = args.get("status").and_then(|v| v.as_str()).unwrap_or("docked").trim().to_ascii_lowercase();
+                    let mut rig = db.get_workflow_rig();
+                    if let Some(node) = rig.nodes.iter_mut().find(|n| n.id == nid) {
+                        node.status = st;
+                        let saved = db.save_workflow_rig(&rig)?;
+                        Ok(json!({ "ok": true, "rig": saved }))
+                    } else {
+                        Err(format!("Unknown workflow node '{nid}'. Valid: plan, notes, studio, editor, social, radar, browser."))
+                    }
+                }
+                _ => {
+                    let rig = db.get_workflow_rig();
+                    Ok(json!({ "rig": rig, "presets": crate::editor::builtin_workflow_presets() }))
+                }
+            }
+        }
+        "pulse_editor_list_projects" => {
+            let list = db.list_video_edit_projects()?;
+            let summary: Vec<Value> = list
+                .iter()
+                .map(|p| {
+                    json!({
+                        "id": p.id,
+                        "name": p.name,
+                        "aspect_ratio": p.timeline.aspect_ratio,
+                        "duration_secs": p.timeline.duration_secs,
+                        "clips": p.timeline.clips.len(),
+                        "motion_graphics": p.timeline.motion_graphics.len(),
+                        "text_elements": p.timeline.text_elements.len(),
+                        "audio_items": p.timeline.audio_items.len(),
+                        "applied_skill_name": p.timeline.applied_skill_name,
+                        "updated_at": p.updated_at
+                    })
+                })
+                .collect();
+            Ok(json!({ "count": summary.len(), "projects": summary }))
+        }
+        "pulse_editor_get_project" => {
+            let pid = args
+                .get("project_id")
+                .or_else(|| args.get("id"))
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.trim().is_empty())
+                .map(str::to_string)
+                .or_else(|| db.list_video_edit_projects().ok().and_then(|l| l.into_iter().next().map(|p| p.id)))
+                .ok_or_else(|| "No video editing project found yet. Call pulse_editor_create_project first.".to_string())?;
+            let proj = db
+                .get_video_edit_project(&pid)?
+                .ok_or_else(|| format!("Video project '{pid}' not found."))?;
+            serde_json::to_value(proj).map_err(|e| e.to_string())
+        }
+        "pulse_editor_create_project" => {
+            let name = args.get("name").and_then(|v| v.as_str()).unwrap_or("AI Video Cut");
+            let desc = args.get("description").and_then(|v| v.as_str()).unwrap_or("");
+            let ar = args.get("aspect_ratio").and_then(|v| v.as_str());
+            let src = args.get("source_path_or_hash").and_then(|v| v.as_str());
+            let proj = crate::editor::create_project_with_optional_media(db, None, name, desc, ar, src)?;
+            Ok(json!({ "ok": true, "project": proj }))
+        }
+        "pulse_editor_edit_timeline" => {
+            let pid = args
+                .get("project_id")
+                .or_else(|| args.get("id"))
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.trim().is_empty())
+                .map(str::to_string)
+                .or_else(|| db.list_video_edit_projects().ok().and_then(|l| l.into_iter().next().map(|p| p.id)))
+                .ok_or_else(|| "No video editing project found. Call pulse_editor_create_project first.".to_string())?;
+            let ops = args
+                .get("operations")
+                .and_then(|v| v.as_array())
+                .cloned()
+                .ok_or_else(|| "Missing `operations` array.".to_string())?;
+            let (saved, count, notes) = crate::editor::apply_timeline_operations(db, None, &pid, &ops)?;
+            Ok(json!({ "ok": true, "operations_applied": count, "summary": notes, "project": saved }))
+        }
+        "pulse_editor_prompt_edit" => Ok(json!({
+            "ok": false,
+            "note": "Start the live Pulse desktop app to run AI prompt edits."
+        })),
+        "pulse_editor_list_style_skills" => {
+            let skills = db.list_video_style_skills()?;
+            Ok(json!({ "count": skills.len(), "skills": skills }))
+        }
+        "pulse_editor_extract_style_skill" => Ok(json!({
+            "ok": false,
+            "note": "Start the live Pulse desktop app (FFmpeg + AssetVault) to extract a Style Skill from a reference video."
+        })),
+        "pulse_editor_apply_style_skill" => {
+            let pid = args
+                .get("project_id")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.trim().is_empty())
+                .map(str::to_string)
+                .or_else(|| db.list_video_edit_projects().ok().and_then(|l| l.into_iter().next().map(|p| p.id)))
+                .ok_or_else(|| "No video editing project found.".to_string())?;
+            let sid = args
+                .get("skill_id")
+                .or_else(|| args.get("skill_name"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let skill = crate::editor::find_style_skill_by_id_or_name(db, sid)?
+                .ok_or_else(|| format!("Style Skill '{sid}' not found."))?;
+            let mut proj = db
+                .get_video_edit_project(&pid)?
+                .ok_or_else(|| format!("Project '{pid}' not found."))?;
+            crate::editor::apply_style_skill_to_timeline(&mut proj, &skill);
+            let saved = db.upsert_video_edit_project(proj)?;
+            Ok(json!({ "ok": true, "applied_skill": skill.name, "project": saved }))
+        }
+        "pulse_editor_render_video" => Ok(json!({
+            "ok": false,
+            "note": "Start the live Pulse desktop app (FFmpeg) to render timeline projects to MP4."
+        })),
         other => Err(format!("Unknown Pulse MCP tool: {other}")),
     }
 }
@@ -3569,6 +3825,24 @@ pub fn handle_jsonrpc_message(db: &Database, msg: &Value) -> Option<Value> {
                     "name": "Latest AI Video Intelligence (Vision + Whisper Transcripts)",
                     "description": "Recent analyzed videos with visual scene breakdowns, Whisper spoken transcripts, keyframes, color palettes, and multi-platform captions",
                     "mimeType": "application/json"
+                },
+                {
+                    "uri": "pulse://workflow/rig",
+                    "name": "Pulse Modular Workflow Rig & Active Nodes",
+                    "description": "Current locked/docked/detached modular workflow nodes, harmony conduits, and workflow presets",
+                    "mimeType": "application/json"
+                },
+                {
+                    "uri": "pulse://editor/projects",
+                    "name": "AI Video Editing Projects & Multi-Track Timelines",
+                    "description": "Full editable video timelines (clips, motion graphics, kinetic texts, audio/SFX, markers) ready for Antigravity MCP editing",
+                    "mimeType": "application/json"
+                },
+                {
+                    "uri": "pulse://editor/style-skills",
+                    "name": "Video Reference Style Skill Presets (AI-Optimized SKILL.md)",
+                    "description": "Reusable micro-detail Video Style Skills extracted from reference videos (pacing, storytelling arc, visual DNA, typography, motion & audio specs)",
+                    "mimeType": "application/json"
                 }
             ]
         })),
@@ -3633,6 +3907,24 @@ pub fn handle_jsonrpc_message(db: &Database, msg: &Value) -> Option<Value> {
                 "pulse://videos/latest" => (
                     "application/json",
                     db.list_video_analyses(10)
+                        .and_then(|v| serde_json::to_string_pretty(&v).map_err(|e| e.to_string())),
+                ),
+                "pulse://workflow/rig" => (
+                    "application/json",
+                    serde_json::to_string_pretty(&json!({
+                        "rig": db.get_workflow_rig(),
+                        "builtin_presets": crate::editor::builtin_workflow_presets()
+                    }))
+                    .map_err(|e| e.to_string()),
+                ),
+                "pulse://editor/projects" => (
+                    "application/json",
+                    db.list_video_edit_projects()
+                        .and_then(|v| serde_json::to_string_pretty(&v).map_err(|e| e.to_string())),
+                ),
+                "pulse://editor/style-skills" => (
+                    "application/json",
+                    db.list_video_style_skills()
                         .and_then(|v| serde_json::to_string_pretty(&v).map_err(|e| e.to_string())),
                 ),
                 u if u.starts_with("pulse://memory/search") => {
@@ -5609,6 +5901,159 @@ pub async fn execute_live_cognitive_tool(
             };
             Some(res)
         }
+        "pulse_workflow_rig" => {
+            let res = execute_builtin_tool(db, "pulse_workflow_rig", args);
+            if let Ok(ref val) = res {
+                if let Some(rig_val) = val.get("rig") {
+                    mcp.emit_event("pulse://workflow-rig-updated", rig_val.clone()).await;
+                    mcp.emit_event("pulse://external-data-mutated", json!({ "source": "mcp_workflow_rig" })).await;
+                }
+            }
+            Some(res)
+        }
+        "pulse_editor_create_project" => {
+            let auto_opt = mcp.automation_manager().await;
+            let vault_opt = auto_opt.as_ref().map(|a| a.vault());
+            let name = args.get("name").and_then(|v| v.as_str()).unwrap_or("AI Video Cut");
+            let desc = args.get("description").and_then(|v| v.as_str()).unwrap_or("");
+            let ar = args.get("aspect_ratio").and_then(|v| v.as_str());
+            let src = args.get("source_path_or_hash").and_then(|v| v.as_str());
+            let res = crate::editor::create_project_with_optional_media(
+                db,
+                vault_opt.as_ref(),
+                name,
+                desc,
+                ar,
+                src,
+            )
+            .map(|p| json!({ "ok": true, "project": p }));
+            if res.is_ok() {
+                mcp.emit_event("pulse://editor-updated", json!({ "source": "mcp_create" })).await;
+                mcp.emit_event("pulse://external-data-mutated", json!({ "source": "mcp_editor" })).await;
+                mcp.emit_event(
+                    "pulse:copilot_ui",
+                    json!({ "command": "navigate", "payload": { "section": "editor" } }),
+                )
+                .await;
+            }
+            Some(res)
+        }
+        "pulse_editor_edit_timeline" => {
+            let auto_opt = mcp.automation_manager().await;
+            let vault_opt = auto_opt.as_ref().map(|a| a.vault());
+            let pid = args
+                .get("project_id")
+                .or_else(|| args.get("id"))
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.trim().is_empty())
+                .map(str::to_string)
+                .or_else(|| db.list_video_edit_projects().ok().and_then(|l| l.into_iter().next().map(|p| p.id)));
+            let Some(pid) = pid else {
+                return Some(Err("No video editing project exists yet. Call pulse_editor_create_project first.".to_string()));
+            };
+            let ops = args.get("operations").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+            let res = crate::editor::apply_timeline_operations(db, vault_opt.as_ref(), &pid, &ops)
+                .map(|(saved, count, notes)| {
+                    json!({ "ok": true, "operations_applied": count, "summary": notes, "project": saved })
+                });
+            if res.is_ok() {
+                mcp.emit_event("pulse://editor-updated", json!({ "project_id": pid })).await;
+                mcp.emit_event("pulse://external-data-mutated", json!({ "source": "mcp_editor" })).await;
+            }
+            Some(res)
+        }
+        "pulse_editor_prompt_edit" => {
+            let Some(auto_mgr) = mcp.automation_manager().await else {
+                return Some(Err("Live Pulse AI runtime unavailable.".to_string()));
+            };
+            let app_opt = mcp.app_handle().await;
+            let pid = args
+                .get("project_id")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.trim().is_empty())
+                .map(str::to_string)
+                .or_else(|| db.list_video_edit_projects().ok().and_then(|l| l.into_iter().next().map(|p| p.id)));
+            let Some(pid) = pid else {
+                return Some(Err("No video editing project exists yet.".to_string()));
+            };
+            let prompt = args.get("prompt").and_then(|v| v.as_str()).unwrap_or("");
+            let vault = auto_mgr.vault();
+            let llm = auto_mgr.llm();
+            let res = crate::editor::ai_edit_project_with_prompt(
+                db,
+                &llm,
+                Some(&vault),
+                app_opt.as_ref(),
+                &pid,
+                prompt,
+                true,
+            )
+            .await
+            .map(|r| serde_json::to_value(r).unwrap_or(Value::Null));
+            Some(res)
+        }
+        "pulse_editor_extract_style_skill" => {
+            let Some(auto_mgr) = mcp.automation_manager().await else {
+                return Some(Err("Live Pulse video vault unavailable.".to_string()));
+            };
+            let app_opt = mcp.app_handle().await;
+            let target = args
+                .get("path_or_hash")
+                .or_else(|| args.get("file_path"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let name = args.get("name").and_then(|v| v.as_str()).map(str::to_string);
+            let category = args.get("category").and_then(|v| v.as_str()).map(str::to_string);
+            let focus = args.get("focus_notes").and_then(|v| v.as_str()).map(str::to_string);
+            let vault = auto_mgr.vault();
+            let llm = auto_mgr.llm();
+            let res = crate::editor::extract_style_skill_from_video(
+                db,
+                &llm,
+                &vault,
+                app_opt.as_ref(),
+                target,
+                name,
+                category,
+                focus,
+                true,
+            )
+            .await
+            .map(|s| serde_json::to_value(s).unwrap_or(Value::Null));
+            Some(res)
+        }
+        "pulse_editor_apply_style_skill" => {
+            let res = execute_builtin_tool(db, "pulse_editor_apply_style_skill", args);
+            if res.is_ok() {
+                mcp.emit_event("pulse://editor-updated", json!({ "source": "mcp_apply_skill" })).await;
+                mcp.emit_event("pulse://external-data-mutated", json!({ "source": "mcp_editor" })).await;
+            }
+            Some(res)
+        }
+        "pulse_editor_render_video" => {
+            let Some(auto_mgr) = mcp.automation_manager().await else {
+                return Some(Err("Live Pulse FFmpeg runtime unavailable.".to_string()));
+            };
+            let pid = args
+                .get("project_id")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.trim().is_empty())
+                .map(str::to_string)
+                .or_else(|| db.list_video_edit_projects().ok().and_then(|l| l.into_iter().next().map(|p| p.id)));
+            let Some(pid) = pid else {
+                return Some(Err("No video editing project exists yet.".to_string()));
+            };
+            let out_p = args.get("output_path").and_then(|v| v.as_str()).map(str::to_string);
+            let db_c = db.clone();
+            let vault_c = auto_mgr.vault();
+            let res = tokio::task::spawn_blocking(move || {
+                crate::editor::render_project_to_mp4(&db_c, &vault_c, &pid, out_p.as_deref())
+            })
+            .await
+            .unwrap_or_else(|e| Err(format!("Render task panicked: {e}")))
+            .map(|r| serde_json::to_value(r).unwrap_or(Value::Null));
+            Some(res)
+        }
         _ => None,
     }
 }
@@ -5802,6 +6247,16 @@ fn map_gateway_tool(domain: &str, action: &str) -> String {
         ("storyboard" | "storyboards" | "board", _) => "pulse_list_storyboards",
         ("video" | "videos" | "media", "analyze" | "inspect" | "breakdown") => "pulse_analyze_video",
         ("video" | "videos" | "media", _) => "pulse_list_video_analyses",
+        ("editor" | "video_editor" | "timeline", "create" | "new") => "pulse_editor_create_project",
+        ("editor" | "video_editor" | "timeline", "edit" | "ops" | "mutate" | "cut" | "add_text" | "add_motion") => "pulse_editor_edit_timeline",
+        ("editor" | "video_editor" | "timeline", "prompt" | "ai_edit") => "pulse_editor_prompt_edit",
+        ("editor" | "video_editor" | "timeline", "render" | "export") => "pulse_editor_render_video",
+        ("editor" | "video_editor" | "timeline", "get" | "inspect") => "pulse_editor_get_project",
+        ("editor" | "video_editor" | "timeline", _) => "pulse_editor_list_projects",
+        ("style_skill" | "style_skills" | "video_skill" | "video_skills", "extract" | "create" | "analyze" | "copy_style") => "pulse_editor_extract_style_skill",
+        ("style_skill" | "style_skills" | "video_skill" | "video_skills", "apply" | "use") => "pulse_editor_apply_style_skill",
+        ("style_skill" | "style_skills" | "video_skill" | "video_skills", _) => "pulse_editor_list_style_skills",
+        ("rig" | "workflow_rig" | "nodes" | "modules", _) => "pulse_workflow_rig",
         ("draft" | "drafts" | "caption" | "captions" | "caption_vault", "create" | "add" | "new" | "save") => "pulse_create_content_draft",
         ("draft" | "drafts" | "caption" | "captions" | "caption_vault", "update" | "edit" | "modify") => "pulse_update_content_draft",
         ("draft" | "drafts" | "caption" | "captions" | "caption_vault", "delete" | "remove") => "pulse_delete_content_draft",
@@ -7224,8 +7679,15 @@ pub fn resolve_navigation_target(
         "analytics" | "stats" | "statistics" | "metrics" | "productivity analytics" => {
             Some(("analytics", "Analytics"))
         }
-        "storyboard" | "storyboards" | "board" | "studio" | "creative studio" | "video studio" => {
+        "storyboard" | "storyboards" | "board" | "studio" | "creative studio" => {
             Some(("storyboard", "Storyboard Studio"))
+        }
+        "editor" | "video editor" | "video editing" | "video editing space" | "video studio"
+        | "nle" | "timeline" | "style skills" | "style skill" | "video analyzer" => {
+            Some(("editor", "AI Video Editing Space"))
+        }
+        "workflow rig" | "rig" | "customize workflow" | "workflow nodes" | "modular nodes" => {
+            Some(("rig", "Workflow Rig"))
         }
         "drafts" | "draft" | "captions" | "caption" | "caption vault" | "content drafts" => {
             Some(("drafts", "Caption Vault"))
@@ -7505,10 +7967,14 @@ mod bulk_task_tests {
             }
         );
 
-        // Verify 73rd tool (`pulse_wake_or_open_tab`) is registered in builtin definitions
+        // Verify all 83 tools (including Workflow Rig & AI Video Editor / Style Skills) are registered
         let defs = builtin_tool_definitions();
         assert_eq!(defs.len(), BUILT_IN_TOOL_COUNT);
         assert!(defs.iter().any(|d| d["name"] == "pulse_wake_or_open_tab"));
+        assert!(defs.iter().any(|d| d["name"] == "pulse_workflow_rig"));
+        assert!(defs.iter().any(|d| d["name"] == "pulse_editor_edit_timeline"));
+        assert!(defs.iter().any(|d| d["name"] == "pulse_editor_extract_style_skill"));
+        assert!(defs.iter().any(|d| d["name"] == "pulse_editor_render_video"));
 
         // 6. Unknown destination returns clean error instead of jumping to a random tab!
         let bad = execute_builtin_tool(

@@ -341,7 +341,7 @@ pub async fn run_ai_command(
 pub fn darwin_static_local_system_prompt() -> String {
     "You are DARWIN, Pulse's omniscient J.A.R.V.I.S.-class AI operating intelligence inside Pulse Command OS. \
      Live date/clock, active UI markers, Calendar Reference & top locally reranked semantic memories attach cleanly to the dynamic tail of the active user turn.\n\
-     TOOLS: `inspect_pulse(scope,query)`, `execute_pulse_tool(domain,action,args_json)`, `drive_ui(command,payload)`, plus matched typed tools across all 73 native Pulse & Windows OS capabilities.\n\
+     TOOLS: `inspect_pulse(scope,query)`, `execute_pulse_tool(domain,action,args_json)`, `drive_ui(command,payload)`, plus matched typed tools across all 83 native Pulse (incl. Modular Workflow Rig, AI Video Editor & Style Skills) & Windows OS capabilities.\n\
      RULES:\n\
      - Talk naturally like a sharp, warm human collaborator. NEVER output emojis or emoji bursts — reply cleanly in plain prose.\n\
      - ACT IMMEDIATELY with tool calls — NEVER narrate intentions without calling a tool, and NEVER claim you clicked/opened/completed an action if the tool returned `ok: false` or was not called! If a click fails, retry with an exact visible label from `visible_candidates` or tell the user honestly what IS visible.\n\
@@ -808,7 +808,7 @@ pub async fn run_ai_command_streaming(
         let system_prompt = format!(
             "You are DARWIN, Pulse's omniscient AI co-pilot and creative powerhouse inside Pulse Command OS (today: {}). \
              Speak naturally like a sharp, warm human collaborator — never stiff or robotic, and NEVER output emojis or emoji bursts.\n\
-             You have FULL UNRESTRICTED AUTHORITY across ALL 73 native Pulse & Windows J.A.R.V.I.S. OS tools, NVIDIA-NOCA desktop mouse/keyboard/browser/UI-Automation control (with automatic hibernated-tab waking via `pulse_wake_or_open_tab`), AND all connected MCP servers. \
+             You have FULL UNRESTRICTED AUTHORITY across ALL 83 native Pulse (including Modular Workflow Rig, AI Video Editing Space & Reference Video Style Skills) & Windows J.A.R.V.I.S. OS tools, NVIDIA-NOCA desktop mouse/keyboard/browser/UI-Automation control (with automatic hibernated-tab waking via `pulse_wake_or_open_tab`), AND all connected MCP servers. \
              Below you have the live **Spatial World Map** (exact live IDs, `[CURRENT/ACTIVE]` markers, Tasks, Storyboards + Cards, Caption Drafts, Goals, Notes, Automations, Multi-Account Social Spaces, and Presets) plus the **Shared Workflow Action Ledger**.\n\
              CAPABILITIES & EXECUTION RULES:\n\
              - **Full-PC J.A.R.V.I.S. OS Control (0 MB VRAM):** Launch any Windows app or snap/focus/close windows (`pulse_os_launch_app`), control system volume/media/lock/screenshot/Windows Settings/PC vitals (`pulse_os_system_control`), search/list/read/write/recycle local files (`pulse_os_files`), execute controlled PowerShell/CLI commands (`pulse_os_shell`), and inspect/click/type inside ANY Windows desktop application via Windows UI Automation (`pulse_os_uia_control`).\n\
@@ -835,7 +835,7 @@ pub async fn run_ai_command_streaming(
             json!({
                 "request_id": request_id,
                 "phase": "prefilling_kv",
-                "detail": format!("Running {} ({}) with full 73-tool Pulse + NOCA authority...", effective_provider.to_uppercase(), model),
+                "detail": format!("Running {} ({}) with full 83-tool Pulse + NOCA authority...", effective_provider.to_uppercase(), model),
                 "round": 1,
                 "max_rounds": 10
             }),
@@ -1603,6 +1603,45 @@ async fn run_local_compat_loop(
         &latest_prompt,
         &["generate", "create", "build", "make", "new", "add", "upgrade", "rebuild", "connect", "link", "sync", "run", "arrange", "layout", "overlap", "fix", "organize"],
     );
+    let want_editor = contains_any(
+        &latest_prompt,
+        &[
+            "video editor",
+            "edit video",
+            "edit the video",
+            "timeline",
+            "motion graphic",
+            "lower third",
+            "progress bar",
+            "kinetic text",
+            "color grade",
+            "render video",
+            "export video",
+            "style skill",
+            "reference video",
+            "copy style",
+            "copy its style",
+            "pacing",
+            "analyze video",
+            "cut clip",
+            "split clip",
+        ],
+    );
+    let want_rig = contains_any(
+        &latest_prompt,
+        &[
+            "workflow rig",
+            "workflow preset",
+            "dock node",
+            "detach node",
+            "lock node",
+            "plan only",
+            "video editor workflow",
+            "remove social",
+            "remove browser",
+            "customize workflow",
+        ],
+    );
 
     let latest_user_only = history
         .iter()
@@ -1671,8 +1710,24 @@ async fn run_local_compat_loop(
                 {
                     domain_tools.push(compress_tool_for_local_9b(t));
                 }
-                "pulse_analyze_video" | "pulse_run_storyboard" if want_storyboard => {
+                "pulse_analyze_video" | "pulse_run_storyboard" if want_storyboard || want_editor => {
                     domain_tools.push(compress_tool_for_local_9b(t));
+                }
+                "pulse_editor_get_project"
+                | "pulse_editor_edit_timeline"
+                | "pulse_editor_prompt_edit"
+                | "pulse_editor_apply_style_skill"
+                | "pulse_editor_extract_style_skill"
+                | "pulse_editor_create_project"
+                | "pulse_editor_list_style_skills"
+                | "pulse_editor_list_projects"
+                | "pulse_editor_render_video"
+                    if want_editor =>
+                {
+                    priority_domain_tools.push(compress_tool_for_local_9b(t));
+                }
+                "pulse_workflow_rig" if want_rig || want_workspace => {
+                    priority_domain_tools.push(compress_tool_for_local_9b(t));
                 }
                 "pulse_bulk_tasks"
                 | "pulse_delete_task"

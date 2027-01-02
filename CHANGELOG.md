@@ -3,6 +3,21 @@
 All notable changes to **Pulse** will be documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.4.0] - 2027-01-02
+
+### Added — Modular Lockable/Dockable Workflow Rig, Starter Presets, AI Video Editing Space, Drag-and-Drop Video Analyzer & Reference Style Skill Studio
+- **Modular Lockable & Dockable Workflow Rig (`src-tauri/src/editor/mod.rs`, `src-tauri/src/db/editor.rs`, `src/lib/chambers.ts`, `WorkflowRigView.tsx`, `LeftRail.tsx`, `StatusDeck.tsx`):**
+  - Anchored **DARWIN** at the core and cleanly separated Pulse into **7 independently lockable, dockable, reorderable Workflow Nodes**: `Plan`, `Notes` (Scratchpad + Clipboard Vault), `Studio` (Storyboard + Caption Vault), `Editor` (AI Video Editing Space), `Social`, `Radar` (separated from Browser), and `Browser`.
+  - Added 4 node states (**Locked/Pinned**, **Docked**, **Headless Background**, **Detached/Dormant** — reclaiming 100% of detached WebView2 RAM while keeping all SQLite data intact), per-node sub-view toggles, animated orbital **Workflow Rig Canvas** with toggleable cross-node **Harmony Conduits**, and **7 Built-In Starter Workflow Presets** (*Full Pulse Command OS*, *Video Editor & Creator*, *AI Video Studio*, *Plan Only (Minimal Focus)*, *Deep Research & Knowledge*, *Builder & Developer*, *Social & Community Ops*) plus unlimited custom saved rigs.
+- **AI Video Editing Space & Antigravity MCP Timeline Control (`src-tauri/src/editor/mod.rs`, `src/components/editor/VideoEditorView.tsx`, `src-tauri/src/mcp/server.rs`):**
+  - Built an interactive multi-track Video Editor (`Clips`, `Motion FX`, `Kinetic Text`, `Audio/SFX`, `Beat Markers`) with an aspect-locked (`9:16`, `16:9`, `1:1`, `4:5`) live composited preview monitor, CSS LUT preview + Ken Burns zoom, click-to-edit **Micro-Element Inspector**, playhead splitting, drag-and-drop video upload via streaming Vault, Local/Cloud AI **Prompt-to-Edit Bar**, 1-click **Antigravity MCP Connect** (`http://127.0.0.1:41937/mcp`), and real bundled **FFmpeg MP4 export rendering**.
+- **Video Reference Style Skill Studio (`StyleSkillStudioPanel.tsx`, `src-tauri/src/editor/mod.rs`):**
+  - Drop any reference video to forensically extract its micro-details (shot durations, cuts/min, rhythm curve, hook cuts, dominant hex color DNA, LUT preset, typography/motion grammar, storytelling beats, and audio LUFS/WPM) via FFmpeg + Local/Cloud Vision AI into a reusable **Style Skill Preset** featuring a **live inline reference video preview player**, an AI-optimized **`SKILL.md`** contract, automatic **DARWIN 3D Constellation** absorption, and 1-click **Apply Preset to Timeline**.
+- **Drag-and-Drop Deep Video Analyzer (`VideoDropAnalyzerPanel.tsx`):**
+  - Dedicated drag-and-drop video analyzer right inside the Video Editing Space showing live video playback, 3×3 keyframe contact sheet, Hook Energy score, scene cuts, color DNA swatches, and Whisper timestamped transcripts — with 1-click **Send to Timeline + Auto-Captions** and **Clone into Style Skill**.
+- **10 New Native MCP Tools & 3 Live MCP Resources (`BUILT_IN_TOOL_COUNT: 73 → 83`):**
+  - Added `pulse_workflow_rig`, `pulse_editor_list_projects`, `pulse_editor_get_project`, `pulse_editor_create_project`, `pulse_editor_edit_timeline`, `pulse_editor_prompt_edit`, `pulse_editor_list_style_skills`, `pulse_editor_extract_style_skill`, `pulse_editor_apply_style_skill`, and `pulse_editor_render_video` plus `pulse://workflow/rig`, `pulse://editor/projects`, and `pulse://editor/style-skills` so Antigravity MCP, Claude, Gemini & DARWIN Local AI share 100% live editing parity.
+
 ## [3.3.0] - 2027-01-02
 
 ### Upgraded — Universal, High-Accuracy Local Voice Activation & Understanding (Open-Source Cross-Platform Release)

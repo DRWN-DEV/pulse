@@ -2,6 +2,7 @@ pub mod analytics;
 pub mod automations;
 pub mod browser;
 pub mod darwin;
+pub mod editor;
 pub mod habits;
 pub mod mcp_store;
 pub mod notes;
@@ -861,6 +862,41 @@ impl Database {
                 created_at TEXT NOT NULL
             );
             CREATE INDEX IF NOT EXISTS idx_darwin_research_created ON darwin_research_runs(created_at DESC);",
+        );
+
+        // AI Video Editing Space (Projects + Editable Multi-Track Timelines + Reference Video Style Skills)
+        let _ = conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS video_edit_projects (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                description TEXT NOT NULL DEFAULT '',
+                source_analysis_id TEXT,
+                applied_skill_id TEXT,
+                last_render_path TEXT,
+                timeline_json TEXT NOT NULL DEFAULT '{}',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_video_edit_projects_updated ON video_edit_projects(updated_at DESC);
+
+            CREATE TABLE IF NOT EXISTS video_style_skills (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                summary TEXT NOT NULL DEFAULT '',
+                category TEXT NOT NULL DEFAULT 'short_form',
+                reference_asset_hash TEXT,
+                reference_filename TEXT NOT NULL DEFAULT '',
+                reference_preview_url TEXT,
+                reference_thumb_url TEXT,
+                reference_duration_secs REAL NOT NULL DEFAULT 0.0,
+                reference_aspect_ratio TEXT NOT NULL DEFAULT '9:16',
+                spec_json TEXT NOT NULL DEFAULT '{}',
+                skill_markdown TEXT NOT NULL DEFAULT '',
+                engine_used TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_video_style_skills_updated ON video_style_skills(updated_at DESC);",
         );
 
         // Create native sqlite-vec virtual table when sqlite-vec extension is registered

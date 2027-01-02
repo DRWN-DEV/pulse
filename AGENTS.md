@@ -11,7 +11,7 @@ This file is the **single source of truth** for safely understanding, modifying,
 
 - **Runtime footprint:** ~38–44 MB native Rust binary (zero Electron bloat).
 - **Local-first storage:** SQLite (`rusqlite` with `bundled-full` in **WAL mode** + **FTS5** + **`sqlite-vec`** semantic embeddings) at `%LOCALAPPDATA%\com.pulse.command\pulse.db`.
-- **Bidirectional MCP & Pulse-NOCA:** Built-in MCP Server (`http://127.0.0.1:41937/mcp` + headless `pulse.exe --mcp-stdio`) with **73 native tools**, **10 live resources**, and **5 prompts**, native **Pulse-NOCA** full app, WebView2 & Windows UIA control endpoints (`http://127.0.0.1:41937/noca/*`), PLUS a native MCP Client Hub for connecting external stdio/HTTP MCP servers.
+- **Bidirectional MCP & Pulse-NOCA:** Built-in MCP Server (`http://127.0.0.1:41937/mcp` + headless `pulse.exe --mcp-stdio`) with **83 native tools**, **13 live resources**, and **5 prompts**, native **Pulse-NOCA** full app, WebView2 & Windows UIA control endpoints (`http://127.0.0.1:41937/noca/*`), PLUS a native MCP Client Hub for connecting external stdio/HTTP MCP servers.
 
 ---
 
@@ -23,10 +23,10 @@ This file is the **single source of truth** for safely understanding, modifying,
 | `main.rs` | Entrypoint — supports headless `--mcp-stdio` mode before booting Tauri GUI. |
 | `lib.rs` | Tauri builder, app state setup, System Tray, global shortcut (`Ctrl+Shift+Space`), all `invoke_handler!` registrations. |
 | `models.rs` | Shared Serde structs for Tasks, Goals, Notes, Storyboards, Video Analyses, Social Accounts, Automations, MCP, Local/Cloud AI, Telemetry. |
-| `db/` | Local SQLite WAL + FTS5 persistence (`mod.rs`, `tasks.rs`, `studio.rs`, `social.rs`, `automations.rs`). |
+| `db/` | Local SQLite WAL + FTS5 persistence (`mod.rs`, `tasks.rs`, `studio.rs`, `social.rs`, `automations.rs`, `editor.rs`). |
 | `commands/mod.rs` | All `#[tauri::command]` IPC handlers invoked from `src/lib/tauri.ts`. |
 | `brain/mod.rs` | **3-Layer Pulse OS Brain:** Layer 1 Spatial World Map (`[CURRENT/ACTIVE]` markers), Layer 2 Event Ring-Buffer + Shared Action Ledger, Layer 3 `sqlite-vec` Semantic Memory & MCP Tool Router. |
-| `mcp/server.rs` | **73-Tool Built-In MCP Server** (Axum HTTP `:41937` + stdio JSON-RPC 2.0) + Pulse-NOCA HTTP controller (`/noca/*`) + streaming binary media upload endpoint (`POST /vault/upload`) + local webhook triggers (`/webhook/:id`). |
+| `mcp/server.rs` | **83-Tool Built-In MCP Server** (Axum HTTP `:41937` + stdio JSON-RPC 2.0) + Pulse-NOCA HTTP controller (`/noca/*`) + streaming binary media upload endpoint (`POST /vault/upload`) + local webhook triggers (`/webhook/:id`). |
 | `noca/` | **Pulse-NOCA Full App, WebView2 & Windows UIA Control Engine** (`mod.rs`, `screen.rs`, `uia.rs`, 0 MB VRAM) — external Separation-of-Authority policy guard (`full` / `supervised` / `read_only`), `obs_id` action-to-observation binding, Smart Auto-Surface Cascade (`Browser WebView2 → Social WebView2 → Pulse React App → Native Windows UIA`), multi-step `batch` reconciliation with Escape kill switch, CSP-immune WebView2 `WebMessageReceived` bridge, password redaction, and 100-entry live audit trail. |
 | `os_agent/mod.rs` | **Full-PC Native Windows J.A.R.V.I.S. OS Command Engine** (0 MB VRAM) — Start Menu `.lnk` + URI app launcher (`pulse_os_launch_app`), Win32 system/volume/media/screenshot/vitals controller (`pulse_os_system_control`), safe Recycle Bin file manager (`pulse_os_files`), blocklist-hardened shell runner (`pulse_os_shell`), and Windows UIA cross-app controller (`pulse_os_uia_control`). |
 | `mcp/ai.rs` | Autonomous AI Orchestrator for **Local GPU GGUF** AND **9 Cloud/API Providers** (Gemini, Claude, OpenAI, OpenRouter, DeepSeek, Groq, Ollama, Custom), context budget governor, Deep Think non-empty recovery guard, prefill watchdog, live tool traces, and UI driving (`pulse://copilot-ui`). |
@@ -38,6 +38,7 @@ This file is the **single source of truth** for safely understanding, modifying,
 | `darwin/mod.rs` | **DARWIN Evolving 3D Constellation Brain** — living cognitive knowledge graph implementing omni-Pulse absorption, `[[wikilink]]` + semantic synapse wiring, Hebbian plasticity & Ebbinghaus pruning, named 3D celestial constellations, A-MEM retroactive AI evolution, and 2-hop hybrid Graph-RAG. |
 | `automations/mod.rs` | **3-Lane Tokio Automation Engine:** `LOCAL` (parallel <10ms), `LOCAL AI` (VRAM-safe serialized semaphore), `CLOUD / MCP` (async retry pool) with Cron, Event Bus, OS Folder Watcher (`notify`), Clipboard Pattern, Webhook, Manual, and MCP triggers + Studio Taste Review approval gates. |
 | `video/mod.rs` | **Studio Video Intelligence:** Bundled/PATH `ffmpeg` & `ffprobe` resolution (`resolve_media_binary`), scene-cut keyframe extraction, 3×3 contact sheets, audio loudness telemetry, local Whisper CPU transcription, and multimodal Vision caption generation. |
+| `editor/mod.rs` | **Modular Workflow Rig & AI Video Editing Space:** Lockable/dockable 7-node Workflow Rig + starter presets, multi-track editable timelines (`clips`, `motion_graphics`, `text_elements`, `audio_items`, `markers`), Local/Cloud AI & Antigravity MCP prompt-to-edit, Reference Video Style Skill extraction (`SKILL.md` + DARWIN absorption + live preview), and bundled FFmpeg MP4 rendering. |
 | `voice/` | **Universal DARWIN Live Voice Link (100% CPU-Only · 0 MB GPU VRAM):** Cross-platform (`win`/`macOS`/`Linux`, `x64`/`arm64`) **UniversalOfflineAsrEngine** (`ffi.rs`) with hardware/language-adaptive tiers (**Moonshine v2**, **Parakeet-TDT-0.6B v2 & v3**, **SenseVoice-Small INT8**, **Whisper Large-v3-Turbo**), pure-Rust CPU **SpectralDenoiser** (`denoise.rs`), **400 ms Pre-Roll + Adaptive Smart End-of-Turn** (`turn.rs`), **Dynamic Workspace Vocabulary Biasing + Phonetic Repair + Two-Pass Escalation** (`vocab.rs`), **Reproducible Local WAV Eval Harness** (`eval.rs`, `--voice-eval <dir>`), **WebRTC AEC3 (`aec3_engine.rs`) + WASAPI Loopback** full-duplex echo cancellation, **Kyutai Pocket TTS** (`pocket.rs`) + **Dynamic Affective Prosody** (`prosody.rs`), Silero VAD, and butler persona (`text.rs`). |
 | `nlp/mod.rs` | Natural-language date/time/tag/priority/recurrence parser. |
 | `system/mod.rs` | Windows Credential Manager (`keyring`) per-provider API key storage, clipboard vault watcher, encrypted backups/ZIP export, system telemetry (`sysinfo`). |
@@ -50,12 +51,14 @@ This file is the **single source of truth** for safely understanding, modifying,
 | `src/App.tsx` | Main window shell (Titlebar + Two-Tier LeftRail + framed `.pulse-stage` + bottom StatusDeck + global keyboard shortcuts + modals) plus detached routes (`?mode=quick-capture`, `?mode=popout`). |
 | `src/store/PulseContext.tsx` | Global React state + real-time Tauri event listeners (`pulse://external-data-mutated`, `pulse://storyboard-updated`, `pulse://copilot-ui`, `pulse://automation-review-required`, etc.). |
 | `src/lib/tauri.ts` | Typed wrappers for every `invoke(...)` command. |
-| `src/lib/chambers.ts` | **Five Chambers** navigation registry (`plan`, `studio`, `social`, `browser`, `darwin`). |
+| `src/lib/chambers.ts` | **Modular Workflow Rig Registry:** Anchored `darwin` core + 7 lockable, dockable, reorderable nodes (`plan`, `notes`, `studio`, `editor`, `social`, `radar`, `browser`). |
 | `src/lib/motion.ts` | Calibrated spring physics presets & animation variants (`MotionConfig`). |
 | `src/types/index.ts` | Shared TypeScript interfaces mirroring `src-tauri/src/models.rs`. |
 | `src/components/layout/` | `Titlebar.tsx`, `LeftRail.tsx` (Mode Dock + contextual drawer + multi-account platform groups), `StatusDeck.tsx`. |
 | `src/components/views/` | `InboxView`, `TodayView`, `WeekView`, `MonthView`, `GoalsView`, `SmartFiltersView`, `NotesView`, `AnalyticsView`. |
 | `src/components/storyboard/` | `StoryboardView`, `StoryboardCardContent`, `PopoutCardWindow`, `VideoIntelligenceDrawer`, `SynapseMargin`. |
+| `src/components/editor/` | `VideoEditorView` (Multi-track AI Video Editing Space + Live Composited Preview + AI Prompt Bar + FFmpeg Render), `StyleSkillStudioPanel` (Reference Video Style Skill Presets with inline video preview & `SKILL.md`), `VideoDropAnalyzerPanel` (Drag-and-Drop Deep Video Analyzer). |
+| `src/components/workflow/` | `WorkflowRigView` (Interactive orbital Workflow Rig Canvas, node locking/docking/headless/detaching, Harmony Conduits, and 7 Starter + Custom Presets). |
 | `src/components/social/` | `SocialViewport` (Account Switcher Strip + Split-View + Captions + Shield), `AddSocialModal`, `ContentDraftsView`. |
 | `src/components/llm/` | `LocalLlmView` (Task AI Chat + Engine Switcher + Models & Hub), `AiTelemetryCockpit`. |
 | `src/components/automations/` | `AutomationsView`, `AutomationInspector`, `ReviewPublishModal`, `automationCatalog.ts`. |

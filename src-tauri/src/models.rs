@@ -2241,3 +2241,434 @@ pub struct NocaStatus {
     pub config: NocaConfig,
     pub recent_actions: Vec<NocaAuditEntry>,
 }
+
+// ============================================================
+// MODULAR WORKFLOW RIG (LOCKABLE / DOCKABLE NODES & PRESETS)
+// ============================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkflowNodeState {
+    /// "plan" | "notes" | "studio" | "editor" | "social" | "radar" | "browser"
+    pub id: String,
+    /// "locked" | "docked" | "detached" | "headless"
+    pub status: String,
+    pub order: i32,
+    #[serde(default)]
+    pub hidden_sections: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkflowConduit {
+    pub id: String,
+    pub from_node: String,
+    pub to_node: String,
+    pub label: String,
+    pub action_hint: String,
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkflowRigPreset {
+    pub id: String,
+    pub name: String,
+    pub tagline: String,
+    pub color: String,
+    pub icon: String,
+    #[serde(default)]
+    pub built_in: bool,
+    pub docked_nodes: Vec<String>,
+    #[serde(default)]
+    pub locked_nodes: Vec<String>,
+    pub default_section: String,
+    #[serde(default)]
+    pub darwin_modules: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkflowRigConfig {
+    pub active_preset_id: String,
+    pub nodes: Vec<WorkflowNodeState>,
+    #[serde(default)]
+    pub conduits: Vec<WorkflowConduit>,
+    #[serde(default)]
+    pub darwin_modules: Vec<String>,
+    #[serde(default)]
+    pub custom_presets: Vec<WorkflowRigPreset>,
+}
+
+// ============================================================
+// AI VIDEO EDITING SPACE & REFERENCE STYLE SKILL STUDIO
+// ============================================================
+
+fn default_one_f64() -> f64 {
+    1.0
+}
+fn default_editor_fps() -> i32 {
+    30
+}
+fn default_editor_width() -> i32 {
+    1080
+}
+fn default_editor_height() -> i32 {
+    1920
+}
+fn default_editor_aspect() -> String {
+    "9:16".to_string()
+}
+fn default_color_grade() -> String {
+    "neutral".to_string()
+}
+fn default_transition() -> String {
+    "cut".to_string()
+}
+fn default_font_family() -> String {
+    "Inter".to_string()
+}
+fn default_font_size() -> f64 {
+    48.0
+}
+fn default_font_weight() -> i32 {
+    800
+}
+fn default_easing() -> String {
+    "spring".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EditorClip {
+    pub id: String,
+    pub label: String,
+    pub source_path: String,
+    #[serde(default)]
+    pub asset_hash: Option<String>,
+    #[serde(default)]
+    pub preview_url: Option<String>,
+    #[serde(default)]
+    pub thumb_url: Option<String>,
+    #[serde(default)]
+    pub track: i32,
+    pub start_sec: f64,
+    pub duration_sec: f64,
+    #[serde(default)]
+    pub in_sec: f64,
+    pub out_sec: f64,
+    #[serde(default)]
+    pub source_duration_secs: f64,
+    #[serde(default = "default_one_f64")]
+    pub speed: f64,
+    #[serde(default = "default_one_f64")]
+    pub volume: f64,
+    #[serde(default = "default_one_f64")]
+    pub opacity: f64,
+    #[serde(default = "default_one_f64")]
+    pub zoom_scale: f64,
+    #[serde(default = "default_one_f64")]
+    pub zoom_end_scale: f64,
+    #[serde(default)]
+    pub pan_x: f64,
+    #[serde(default)]
+    pub pan_y: f64,
+    #[serde(default = "default_transition")]
+    pub transition_in: String,
+    #[serde(default = "default_transition")]
+    pub transition_out: String,
+    #[serde(default = "default_color_grade")]
+    pub color_grade: String,
+    #[serde(default)]
+    pub notes: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EditorMotionGraphic {
+    pub id: String,
+    /// "lower_third" | "callout_box" | "progress_bar" | "kinetic_badge" | "glow_frame" | "arrow_pointer" | "sound_wave" | "stat_counter" | "chapter_pill"
+    pub kind: String,
+    pub label: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub subtitle: String,
+    pub start_sec: f64,
+    pub duration_sec: f64,
+    pub x_pct: f64,
+    pub y_pct: f64,
+    pub width_pct: f64,
+    pub height_pct: f64,
+    #[serde(default)]
+    pub accent_color: String,
+    #[serde(default)]
+    pub bg_color: String,
+    #[serde(default)]
+    pub text_color: String,
+    #[serde(default)]
+    pub animation_in: String,
+    #[serde(default)]
+    pub animation_out: String,
+    #[serde(default = "default_easing")]
+    pub easing: String,
+    #[serde(default)]
+    pub params_json: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EditorTextElement {
+    pub id: String,
+    pub text: String,
+    /// "hook" | "caption" | "title" | "callout" | "cta"
+    #[serde(default)]
+    pub role: String,
+    pub start_sec: f64,
+    pub duration_sec: f64,
+    pub x_pct: f64,
+    pub y_pct: f64,
+    #[serde(default = "default_font_family")]
+    pub font_family: String,
+    #[serde(default = "default_font_size")]
+    pub font_size: f64,
+    #[serde(default = "default_font_weight")]
+    pub font_weight: i32,
+    #[serde(default)]
+    pub color: String,
+    #[serde(default)]
+    pub highlight_color: String,
+    #[serde(default)]
+    pub bg_color: String,
+    #[serde(default)]
+    pub stroke_color: String,
+    #[serde(default)]
+    pub animation: String,
+    #[serde(default)]
+    pub emphasis_words: Vec<String>,
+    #[serde(default)]
+    pub uppercase: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EditorAudioTrackItem {
+    pub id: String,
+    pub label: String,
+    /// "voiceover" | "music" | "sfx"
+    pub kind: String,
+    #[serde(default)]
+    pub source_path: Option<String>,
+    #[serde(default)]
+    pub asset_hash: Option<String>,
+    #[serde(default)]
+    pub sfx_preset: Option<String>,
+    pub start_sec: f64,
+    pub duration_sec: f64,
+    #[serde(default = "default_one_f64")]
+    pub volume: f64,
+    #[serde(default)]
+    pub fade_in_sec: f64,
+    #[serde(default)]
+    pub fade_out_sec: f64,
+    #[serde(default)]
+    pub duck_under_voice: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EditorTimelineMarker {
+    pub id: String,
+    pub time_sec: f64,
+    pub label: String,
+    pub color: String,
+    pub kind: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EditorTimelineData {
+    #[serde(default = "default_editor_aspect")]
+    pub aspect_ratio: String,
+    #[serde(default = "default_editor_fps")]
+    pub fps: i32,
+    #[serde(default = "default_editor_width")]
+    pub width: i32,
+    #[serde(default = "default_editor_height")]
+    pub height: i32,
+    #[serde(default)]
+    pub duration_secs: f64,
+    #[serde(default = "default_color_grade")]
+    pub global_color_grade: String,
+    #[serde(default)]
+    pub applied_skill_id: Option<String>,
+    #[serde(default)]
+    pub applied_skill_name: Option<String>,
+    #[serde(default)]
+    pub clips: Vec<EditorClip>,
+    #[serde(default)]
+    pub motion_graphics: Vec<EditorMotionGraphic>,
+    #[serde(default)]
+    pub text_elements: Vec<EditorTextElement>,
+    #[serde(default)]
+    pub audio_items: Vec<EditorAudioTrackItem>,
+    #[serde(default)]
+    pub markers: Vec<EditorTimelineMarker>,
+}
+
+impl Default for EditorTimelineData {
+    fn default() -> Self {
+        Self {
+            aspect_ratio: default_editor_aspect(),
+            fps: default_editor_fps(),
+            width: default_editor_width(),
+            height: default_editor_height(),
+            duration_secs: 15.0,
+            global_color_grade: default_color_grade(),
+            applied_skill_id: None,
+            applied_skill_name: None,
+            clips: Vec::new(),
+            motion_graphics: Vec::new(),
+            text_elements: Vec::new(),
+            audio_items: Vec::new(),
+            markers: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VideoEditProject {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub source_analysis_id: Option<String>,
+    #[serde(default)]
+    pub applied_skill_id: Option<String>,
+    #[serde(default)]
+    pub last_render_path: Option<String>,
+    pub timeline: EditorTimelineData,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct StylePacingProfile {
+    pub avg_shot_secs: f64,
+    pub median_shot_secs: f64,
+    pub cuts_per_min: f64,
+    pub hook_window_secs: f64,
+    pub hook_cuts: i32,
+    /// "punchy_fast" | "accelerating" | "rhythmic" | "cinematic_slow" | "balanced"
+    pub rhythm_curve: String,
+    pub j_cut_offset_secs: f64,
+    pub zoom_pulse_interval_secs: f64,
+    pub pattern_interrupt_secs: f64,
+    #[serde(default)]
+    pub shot_durations_sample: Vec<f64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct StyleBeatTemplate {
+    pub phase: String,
+    pub start_pct: f64,
+    pub end_pct: f64,
+    pub purpose: String,
+    pub visual_cue: String,
+    pub audio_cue: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct StyleStorytellingBlueprint {
+    pub hook_archetype: String,
+    pub narrative_structure: String,
+    #[serde(default)]
+    pub beat_sequence: Vec<StyleBeatTemplate>,
+    pub tension_release_cadence: String,
+    pub cta_timing_pct: f64,
+    #[serde(default)]
+    pub retention_techniques: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct StyleVisualDna {
+    #[serde(default)]
+    pub palette_hex: Vec<String>,
+    pub color_grade_preset: String,
+    pub contrast_profile: String,
+    pub saturation_profile: String,
+    pub lighting_mood: String,
+    pub framing_style: String,
+    pub primary_transition: String,
+    pub secondary_transition: String,
+    pub camera_motion_pattern: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct StyleTypographyMotionSpec {
+    pub caption_style: String,
+    pub caption_position_y_pct: f64,
+    pub font_family: String,
+    pub font_weight: i32,
+    pub uppercase: bool,
+    pub primary_text_color: String,
+    pub highlight_color: String,
+    pub text_animation: String,
+    pub motion_density: String,
+    #[serde(default)]
+    pub motion_templates: Vec<String>,
+    pub emphasis_rule: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct StyleAudioMixSpec {
+    pub target_lufs: f64,
+    pub speech_wpm: f64,
+    pub music_energy: String,
+    pub music_duck_db: f64,
+    pub sfx_cadence: String,
+    #[serde(default)]
+    pub preferred_sfx: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VideoStyleSkill {
+    pub id: String,
+    pub name: String,
+    pub summary: String,
+    pub category: String,
+    #[serde(default)]
+    pub reference_asset_hash: Option<String>,
+    #[serde(default)]
+    pub reference_filename: String,
+    #[serde(default)]
+    pub reference_preview_url: Option<String>,
+    #[serde(default)]
+    pub reference_thumb_url: Option<String>,
+    #[serde(default)]
+    pub reference_duration_secs: f64,
+    #[serde(default = "default_editor_aspect")]
+    pub reference_aspect_ratio: String,
+    pub pacing_profile: StylePacingProfile,
+    pub storytelling_blueprint: StyleStorytellingBlueprint,
+    pub visual_dna: StyleVisualDna,
+    pub typography_motion_spec: StyleTypographyMotionSpec,
+    pub audio_mix_spec: StyleAudioMixSpec,
+    #[serde(default)]
+    pub ai_execution_rules: Vec<String>,
+    #[serde(default)]
+    pub skill_markdown: String,
+    #[serde(default)]
+    pub engine_used: String,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EditorRenderResult {
+    pub project_id: String,
+    pub output_path: String,
+    pub duration_secs: f64,
+    pub file_size_bytes: u64,
+    pub ffmpeg_command_summary: String,
+    pub rendered_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EditorAiPromptResult {
+    pub project: VideoEditProject,
+    pub summary: String,
+    pub operations_applied: usize,
+    pub engine_used: String,
+}

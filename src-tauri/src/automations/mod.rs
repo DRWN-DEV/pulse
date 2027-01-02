@@ -150,6 +150,10 @@ impl AutomationManager {
         self.vault.clone()
     }
 
+    pub fn llm(&self) -> LocalLlmManager {
+        self.llm.clone()
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub async fn analyze_video_via_engine(
         &self,

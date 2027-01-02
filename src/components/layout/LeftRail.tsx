@@ -15,12 +15,14 @@ import {
   Dna,
   FilePenLine,
   FileText,
+  Film,
   Filter,
   Flame,
   Globe,
   Inbox,
   Keyboard,
   Layers,
+  Lock,
   Moon,
   MoonStar,
   PanelLeftClose,
@@ -43,7 +45,12 @@ import {
   X,
   Zap,
 } from "lucide-react";
-import { CHAMBERS, chamberForSection, getChamberMeta, type PulseChamber } from "../../lib/chambers";
+import {
+  chamberForSection,
+  getChamberMeta,
+  resolveVisibleChambers,
+  type PulseChamber,
+} from "../../lib/chambers";
 import { AnimatedThemeToggler } from "../fx";
 import { addDaysISO, isOverdue, normalizeDateISO, todayISO } from "../../lib/dates";
 import { springs } from "../../lib/motion";
@@ -78,11 +85,14 @@ const PLATFORM_NAMES: Record<string, string> = {
 };
 
 const CHAMBER_ICONS: Record<PulseChamber, React.ReactNode> = {
-  plan: <Compass className="w-[18px] h-[18px]" />,
-  studio: <Clapperboard className="w-[18px] h-[18px]" />,
-  social: <Globe className="w-[18px] h-[18px]" />,
-  browser: <Radar className="w-[18px] h-[18px]" />,
   darwin: <Dna className="w-[18px] h-[18px]" />,
+  plan: <Compass className="w-[18px] h-[18px]" />,
+  notes: <FileText className="w-[18px] h-[18px]" />,
+  studio: <Clapperboard className="w-[18px] h-[18px]" />,
+  editor: <Film className="w-[18px] h-[18px]" />,
+  social: <Globe className="w-[18px] h-[18px]" />,
+  radar: <Flame className="w-[18px] h-[18px]" />,
+  browser: <Radar className="w-[18px] h-[18px]" />,
 };
 
 interface NavEntry {
@@ -143,6 +153,10 @@ export const LeftRail: React.FC = () => {
     pushToast,
     trendDashboard,
     darwinGraph,
+    workflowRig,
+    editorProjects,
+    editorStyleSkills,
+    notes,
   } = usePulse();
 
   const [expandedPlatforms, setExpandedPlatforms] = useState<Record<string, boolean>>({});
@@ -154,12 +168,31 @@ export const LeftRail: React.FC = () => {
     }));
   }, []);
   const [lastSectionPerChamber, setLastSectionPerChamber] = useState<Record<PulseChamber, AppSection>>({
-    plan: "today",
-    studio: "storyboard",
-    social: "social",
-    browser: "trends",
     darwin: "darwin",
+    plan: "today",
+    notes: "notes",
+    studio: "storyboard",
+    editor: "editor",
+    social: "social",
+    radar: "trends",
+    browser: "browser",
   });
+
+  const visibleChambers = useMemo(() => resolveVisibleChambers(workflowRig), [workflowRig]);
+  const lockedNodeSet = useMemo(
+    () =>
+      new Set(
+        (workflowRig?.nodes ?? []).filter((n) => n.status === "locked").map((n) => n.id)
+      ),
+    [workflowRig]
+  );
+  const hiddenSectionsForNode = useCallback(
+    (nodeId: string) =>
+      new Set(
+        workflowRig?.nodes.find((n) => n.id === nodeId)?.hidden_sections ?? []
+      ),
+    [workflowRig]
+  );
 
   const activeChamber = chamberForSection(section);
   const chamberMeta = getChamberMeta(activeChamber);
@@ -250,31 +283,45 @@ export const LeftRail: React.FC = () => {
   const waitingApprovalsCount = automationStatus?.waiting_approvals ?? 0;
   const runningAutomationsCount = automationStatus?.active_runs ?? 0;
 
-  const planHorizons: NavEntry[] = [
-    { id: "inbox", label: "Inbox", icon: <Inbox className="w-4 h-4" />, badge: inboxCount || undefined, kbd: "1" },
-    { id: "today", label: "Today", icon: <Sun className="w-4 h-4" />, badge: todayCount || undefined, kbd: "2" },
-    { id: "week", label: "This Week", icon: <CalendarDays className="w-4 h-4" />, badge: weekCount || undefined, kbd: "3" },
-    { id: "month", label: "This Month", icon: <Calendar className="w-4 h-4" />, badge: monthCount || undefined, kbd: "4" },
-  ];
+  const planHidden = hiddenSectionsForNode("plan");
+  const planHorizons: NavEntry[] = (
+    [
+      { id: "inbox", label: "Inbox", icon: <Inbox className="w-4 h-4" />, badge: inboxCount || undefined, kbd: "1" },
+      { id: "today", label: "Today", icon: <Sun className="w-4 h-4" />, badge: todayCount || undefined, kbd: "2" },
+      { id: "week", label: "This Week", icon: <CalendarDays className="w-4 h-4" />, badge: weekCount || undefined, kbd: "3" },
+      { id: "month", label: "This Month", icon: <Calendar className="w-4 h-4" />, badge: monthCount || undefined, kbd: "4" },
+    ] as NavEntry[]
+  ).filter((e) => !planHidden.has(e.id));
 
-  const planStrategy: NavEntry[] = [
-    { id: "goals", label: "Goals & OKRs", icon: <Target className="w-4 h-4" />, badge: goalsCount || undefined, kbd: "5" },
-    {
-      id: "filters",
-      label: "Smart Filters",
-      icon: <Filter className="w-4 h-4" />,
-      badge: overdueCount > 0 ? overdueCount : undefined,
-      badgeTone: "danger",
-    },
-    { id: "notes", label: "Scratchpad", icon: <FileText className="w-4 h-4" /> },
-    { id: "analytics", label: "Analytics", icon: <BarChart3 className="w-4 h-4" /> },
-  ];
+  const planStrategy: NavEntry[] = (
+    [
+      { id: "goals", label: "Goals & OKRs", icon: <Target className="w-4 h-4" />, badge: goalsCount || undefined, kbd: "5" },
+      {
+        id: "filters",
+        label: "Smart Filters",
+        icon: <Filter className="w-4 h-4" />,
+        badge: overdueCount > 0 ? overdueCount : undefined,
+        badgeTone: "danger",
+      },
+      { id: "analytics", label: "Analytics", icon: <BarChart3 className="w-4 h-4" /> },
+    ] as NavEntry[]
+  ).filter((e) => !planHidden.has(e.id));
 
-  const studioEntries: NavEntry[] = [
-    { id: "storyboard", label: "Storyboard", icon: <Layers className="w-4 h-4" />, badge: storyboards.length || undefined, kbd: "6" },
-    { id: "drafts", label: "Caption Vault", icon: <FilePenLine className="w-4 h-4" />, badge: contentDrafts.length || undefined, kbd: "7" },
-    { id: "clipboard", label: "Clipboard", icon: <ClipboardList className="w-4 h-4" />, badge: clipboardItems.length || undefined, kbd: "8" },
-  ];
+  const notesHidden = hiddenSectionsForNode("notes");
+  const notesEntries: NavEntry[] = (
+    [
+      { id: "notes", label: "Scratchpad", icon: <FileText className="w-4 h-4" />, badge: notes.length || undefined },
+      { id: "clipboard", label: "Clipboard Vault", icon: <ClipboardList className="w-4 h-4" />, badge: clipboardItems.length || undefined, kbd: "8" },
+    ] as NavEntry[]
+  ).filter((e) => !notesHidden.has(e.id));
+
+  const studioHidden = hiddenSectionsForNode("studio");
+  const studioEntries: NavEntry[] = (
+    [
+      { id: "storyboard", label: "Storyboard", icon: <Layers className="w-4 h-4" />, badge: storyboards.length || undefined, kbd: "6" },
+      { id: "drafts", label: "Caption Vault", icon: <FilePenLine className="w-4 h-4" />, badge: contentDrafts.length || undefined, kbd: "7" },
+    ] as NavEntry[]
+  ).filter((e) => !studioHidden.has(e.id));
 
   const darwinEntries: NavEntry[] = [
     {
@@ -436,17 +483,18 @@ export const LeftRail: React.FC = () => {
         style={{ borderColor: "rgba(34, 211, 238, 0.12)" }}
       >
         <nav className="relative flex flex-col items-center gap-2 w-full px-1.5" aria-label="Workspace chambers">
-          {/* Continuous Bioluminescent Vertical Fiber-Optic Spine flowing from DARWIN Heart to all Chambers */}
+          {/* Continuous Bioluminescent Vertical Fiber-Optic Spine flowing from DARWIN Heart to all docked Nodes */}
           {(() => {
-            const activeIdx = Math.max(0, CHAMBERS.findIndex((c) => c.id === activeChamber));
-            const ys = [27, 89, 147, 205, 263];
+            const activeIdx = Math.max(0, visibleChambers.findIndex((c) => c.id === activeChamber));
+            const ys = visibleChambers.map((_, idx) => (idx === 0 ? 27 : 89 + (idx - 1) * 58));
             const activeY = ys[activeIdx] ?? 27;
-            const heartY = ys[0];
+            const heartY = ys[0] ?? 27;
+            const svgH = Math.max(90, (ys[ys.length - 1] ?? 27) + 32);
             return (
               <svg
                 width="68"
-                height="292"
-                viewBox="0 0 68 292"
+                height={svgH}
+                viewBox={`0 0 68 ${svgH}`}
                 className="absolute top-0 left-0 pointer-events-none"
                 aria-hidden="true"
               >
@@ -501,22 +549,27 @@ export const LeftRail: React.FC = () => {
             );
           })()}
 
-          {CHAMBERS.map((ch) => {
+          {visibleChambers.map((ch) => {
             const isActive = activeChamber === ch.id;
             const isHeart = ch.id === "darwin";
+            const isLocked = lockedNodeSet.has(ch.id);
             const alertDot =
               ch.id === "plan" && overdueCount > 0
                 ? "#FB7185"
                 : ch.id === "social" && warmSocialAccounts.length > 0
                   ? "#34D399"
-                  : ch.id === "browser" &&
-                      browserTabs.some((t) => t.url !== "pulse://newtab" && t.runtime_state !== "sleeping")
-                    ? "#22D3EE"
-                    : ch.id === "darwin" && waitingApprovalsCount > 0
-                      ? "#FBBF24"
-                      : ch.id === "darwin" && localLlmStatus?.state === "ready"
-                        ? "#10B981"
-                        : null;
+                  : ch.id === "radar" && (trendDashboard?.breakout_count ?? 0) > 0
+                    ? "#F59E0B"
+                    : ch.id === "editor" && editorProjects.length > 0
+                      ? "#F43F5E"
+                      : ch.id === "browser" &&
+                          browserTabs.some((t) => t.url !== "pulse://newtab" && t.runtime_state !== "sleeping")
+                        ? "#22D3EE"
+                        : ch.id === "darwin" && waitingApprovalsCount > 0
+                          ? "#FBBF24"
+                          : ch.id === "darwin" && localLlmStatus?.state === "ready"
+                            ? "#10B981"
+                            : null;
 
             if (isHeart) {
               return (
@@ -612,12 +665,38 @@ export const LeftRail: React.FC = () => {
                     />
                   )}
                 </span>
-                <span className="relative z-10 text-[9.5px] font-medium tracking-tight leading-none">
+                <span className="relative z-10 text-[9.5px] font-medium tracking-tight leading-none flex items-center gap-0.5">
                   {ch.label}
                 </span>
+                {isLocked && (
+                  <span
+                    className="absolute top-1 right-1 z-20 opacity-75"
+                    style={{ color: "#67E8F9" }}
+                    title={`${ch.label} is Locked to your Workflow Rig`}
+                  >
+                    <Lock className="w-2.5 h-2.5" />
+                  </span>
+                )}
               </motion.button>
             );
           })}
+
+          {/* Customize Modular Workflow Rig & Presets Button */}
+          <button
+            type="button"
+            data-noca-label="Workflow Rig"
+            onClick={() => setSection("rig")}
+            className="mt-1 w-[46px] h-[30px] rounded-xl border border-dashed flex items-center justify-center gap-1 cursor-pointer transition-all hover:border-cyan-400/60 hover:bg-cyan-500/10"
+            style={{
+              borderColor: section === "rig" ? "rgba(34,211,238,0.8)" : "rgba(34,211,238,0.28)",
+              backgroundColor: section === "rig" ? "rgba(34,211,238,0.16)" : "transparent",
+              color: section === "rig" ? "#67E8F9" : "var(--text-muted)",
+            }}
+            title="Customize Modular Workflow Rig (Dock, Lock, Detach Nodes & Switch Presets)"
+            aria-label="Customize Workflow Rig"
+          >
+            <Workflow className="w-3.5 h-3.5" />
+          </button>
         </nav>
 
         {/* Live Warm Social Quick-Jump Avatars (only shown when active/warm outside Social chamber) */}
@@ -807,6 +886,125 @@ export const LeftRail: React.FC = () => {
                       </button>
                     </div>
                   </>
+                )}
+
+                {activeChamber === "notes" && (
+                  <div className="space-y-3">
+                    <div className="space-y-1">
+                      <div
+                        className="px-3 pb-1 text-[10px] font-semibold uppercase tracking-wider"
+                        style={{ color: "var(--text-muted)" }}
+                      >
+                        Capture &amp; Knowledge
+                      </div>
+                      <nav className="space-y-0.5">{notesEntries.map(renderNavRow)}</nav>
+                    </div>
+                    <div
+                      className="mx-1 rounded-xl border p-2.5 text-[11px] space-y-1"
+                      style={{
+                        backgroundColor: "var(--bg-surface)",
+                        borderColor: "var(--border-subtle)",
+                        color: "var(--text-muted)",
+                      }}
+                    >
+                      <div className="font-semibold text-[11px]" style={{ color: "var(--text-primary)" }}>
+                        DARWIN Synced
+                      </div>
+                      <div>
+                        Every note and pinned clipboard item feeds DARWIN&apos;s hybrid memory &amp; 3D Constellation automatically.
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {activeChamber === "editor" && (
+                  <div className="space-y-3">
+                    <div className="space-y-1">
+                      <div
+                        className="px-3 pb-1 text-[10px] font-semibold uppercase tracking-wider"
+                        style={{ color: "var(--text-muted)" }}
+                      >
+                        AI Video Editing Space
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setSection("editor")}
+                        className="w-full flex items-center gap-2 px-3 py-2 rounded-xl text-[12px] font-semibold cursor-pointer transition-all"
+                        style={{
+                          backgroundColor: "rgba(244, 63, 94, 0.16)",
+                          color: "#FDA4AF",
+                          boxShadow: "inset 2px 0 0 #F43F5E",
+                        }}
+                      >
+                        <Film className="w-4 h-4 shrink-0" />
+                        <span className="flex-1 text-left">Timeline &amp; Style Skills</span>
+                        <span className="text-[10px] font-mono">{editorProjects.length}</span>
+                      </button>
+                    </div>
+                    <div
+                      className="mx-1 rounded-xl border p-2.5 text-[11px] space-y-1.5"
+                      style={{
+                        backgroundColor: "var(--bg-surface)",
+                        borderColor: "rgba(244, 63, 94, 0.25)",
+                      }}
+                    >
+                      <div className="flex items-center justify-between text-[10.5px] font-semibold text-rose-300">
+                        <span>Style Skill Presets</span>
+                        <span className="font-mono">{editorStyleSkills.length}</span>
+                      </div>
+                      {editorStyleSkills.length === 0 ? (
+                        <div className="text-[10.5px]" style={{ color: "var(--text-muted)" }}>
+                          Drop a reference video in Editor → Style Skills to clone its pacing, visuals &amp; motion DNA.
+                        </div>
+                      ) : (
+                        <div className="space-y-1">
+                          {editorStyleSkills.slice(0, 5).map((s) => (
+                            <div
+                              key={s.id}
+                              className="px-2 py-1 rounded-lg text-[10.5px] truncate border"
+                              style={{
+                                backgroundColor: "var(--bg-canvas)",
+                                borderColor: "var(--border-subtle)",
+                              }}
+                            >
+                              {s.name}
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {activeChamber === "radar" && (
+                  <div className="space-y-3">
+                    <div className="space-y-1">
+                      <div
+                        className="px-3 pb-1 text-[10px] font-semibold uppercase tracking-wider"
+                        style={{ color: "var(--text-muted)" }}
+                      >
+                        Autonomous Radar
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setSection("trends")}
+                        className="w-full flex items-center gap-2 px-3 py-2 rounded-xl text-[12px] font-semibold cursor-pointer transition-all"
+                        style={{
+                          backgroundColor: "rgba(245, 158, 11, 0.16)",
+                          color: "#FCD34D",
+                          boxShadow: "inset 2px 0 0 #F59E0B",
+                        }}
+                      >
+                        <Flame className="w-4 h-4 shrink-0" />
+                        <span className="flex-1 text-left">Trends Radar</span>
+                        {(trendDashboard?.breakout_count ?? 0) > 0 && (
+                          <span className="text-[9.5px] font-mono px-1.5 py-0.5 rounded-full bg-rose-500/20 text-rose-300">
+                            {trendDashboard?.breakout_count}
+                          </span>
+                        )}
+                      </button>
+                    </div>
+                  </div>
                 )}
 
                 {activeChamber === "studio" && (
