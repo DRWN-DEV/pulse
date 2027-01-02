@@ -101,7 +101,6 @@ const INCOMPLETE_TRAILING_PHRASES: &[&str] = &[
     "new storyboard",
     "new task",
     "new note",
-    "deep research",
     "search the web",
     "look up",
     "switch to",
@@ -328,14 +327,17 @@ impl SmartTurnController {
         }
     }
 
-    /// Poll during silence frames; once the adaptive hold expires without renewed speech,
-    /// flushes the complete stitched turn!
+    /// Poll during silence frames; once the adaptive hold expires without renewed speech
+    /// (OR hard 2.2s cap expires so ambient noise can NEVER deadlock a pending turn!), flushes cleanly!
     pub fn poll_ready(&mut self, vad_speech_active: bool) -> Option<Vec<Vec<f32>>> {
-        if self.pending_segments.is_empty() || vad_speech_active {
+        if self.pending_segments.is_empty() {
             return None;
         }
         if let Some(ended_at) = self.last_segment_ended_at {
-            if ended_at.elapsed() >= self.required_hold {
+            let elapsed = ended_at.elapsed();
+            if (!vad_speech_active && elapsed >= self.required_hold)
+                || elapsed >= Duration::from_millis(2_200)
+            {
                 return Some(self.take_pending());
             }
         }

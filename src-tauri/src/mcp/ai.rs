@@ -835,7 +835,7 @@ pub async fn run_ai_command_streaming(
             json!({
                 "request_id": request_id,
                 "phase": "prefilling_kv",
-                "detail": format!("Running {} ({}) with full 85-tool Pulse + NOCA authority...", effective_provider.to_uppercase(), model),
+                "detail": format!("Running {} ({}) with full 87-tool Pulse + NOCA authority...", effective_provider.to_uppercase(), model),
                 "round": 1,
                 "max_rounds": 10
             }),
@@ -872,7 +872,7 @@ pub async fn run_ai_command_streaming(
             res = turn_fut => Some(res?),
             _ = llm.wait_for_cancel(&cloud_cancel) => None,
         };
-        llm.set_stream_cancel(None);
+        llm.clear_stream_cancel_if_matches(&cloud_cancel);
 
         let Some(msg) = msg_opt else {
             // Instant mid-sentence barge-in aborted this Cloud AI turn — do NOT speak or emit stale output!
@@ -2953,7 +2953,7 @@ async fn run_local_compat_loop(
     }
     .await;
 
-    llm.set_stream_cancel(None);
+    llm.clear_stream_cancel_if_matches(&cancel);
     llm.finish_inference();
     if let Some(app_handle) = app {
         let _ = app_handle.emit(
@@ -5877,6 +5877,45 @@ async fn try_direct_deep_research_command(
     voice_active: bool,
     voice_persona: Option<&str>,
 ) -> Option<AiChatMessage> {
+    let low_prompt = prompt
+        .trim()
+        .trim_end_matches(['.', '!', '?'])
+        .to_ascii_lowercase();
+    let bare_deep_research = matches!(
+        low_prompt.as_str(),
+        "make a deep research"
+            | "make a dip research"
+            | "do a deep research"
+            | "run a deep research"
+            | "start a deep research"
+            | "deep research"
+            | "make deep research"
+            | "do deep research"
+    );
+    if bare_deep_research {
+        mcp.emit_event(
+            "pulse:copilot_ui",
+            json!({
+                "command": "open_darwin_research",
+                "payload": { "running": false }
+            }),
+        )
+        .await;
+        let butler = voice_persona.unwrap_or("butler").eq_ignore_ascii_case("butler");
+        let content = if voice_active && butler {
+            "Deep Research is open and ready, sir. What topic would you like me to investigate?"
+                .to_string()
+        } else {
+            "Opened DARWIN Deep Research — what topic would you like me to research?".to_string()
+        };
+        return Some(AiChatMessage {
+            role: "assistant".to_string(),
+            content,
+            tool_calls: None,
+            timestamp: Utc::now().to_rfc3339(),
+        });
+    }
+
     let (topic, depth) = extract_direct_deep_research_request(prompt)?;
     let research = mcp.research_engine().await?;
     let app_opt = mcp.app_handle().await;

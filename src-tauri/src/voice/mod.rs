@@ -49,7 +49,7 @@ use rodio::buffer::SamplesBuffer;
 use serde_json::json;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
@@ -317,7 +317,7 @@ pub struct VoiceManager {
     runtime: Arc<Mutex<VoiceRuntime>>,
     tts_gen: Arc<AtomicU64>,
     tts_cancel: Arc<AtomicBool>,
-    ai_turn_in_flight: Arc<AtomicBool>,
+    ai_turn_in_flight: Arc<AtomicUsize>,
     sherpa_rt: Arc<Mutex<Option<Arc<SherpaRuntime>>>>,
     far_end_ref: FarEndPlaybackRef,
 }
@@ -337,7 +337,7 @@ impl VoiceManager {
             runtime: Arc::new(Mutex::new(VoiceRuntime::default())),
             tts_gen: Arc::new(AtomicU64::new(1)),
             tts_cancel: Arc::new(AtomicBool::new(false)),
-            ai_turn_in_flight: Arc::new(AtomicBool::new(false)),
+            ai_turn_in_flight: Arc::new(AtomicUsize::new(0)),
             sherpa_rt: Arc::new(Mutex::new(None)),
             far_end_ref: FarEndPlaybackRef::new(),
         })
@@ -1151,7 +1151,26 @@ impl VoiceManager {
     }
 
     pub fn set_ai_turn_in_flight(&self, active: bool) {
-        self.ai_turn_in_flight.store(active, Ordering::SeqCst);
+        if active {
+            self.ai_turn_in_flight.fetch_add(1, Ordering::SeqCst);
+        } else {
+            let mut cur = self.ai_turn_in_flight.load(Ordering::SeqCst);
+            while cur > 0 {
+                match self.ai_turn_in_flight.compare_exchange_weak(
+                    cur,
+                    cur - 1,
+                    Ordering::SeqCst,
+                    Ordering::SeqCst,
+                ) {
+                    Ok(_) => break,
+                    Err(next) => cur = next,
+                }
+            }
+        }
+    }
+
+    pub fn is_ai_turn_in_flight(&self) -> bool {
+        self.ai_turn_in_flight.load(Ordering::SeqCst) > 0
     }
 
     pub fn is_speaking_or_queued(&self) -> bool {
@@ -2718,9 +2737,9 @@ impl VoiceManager {
                 let vad = match SileroVadEngine::new_with_params(
                     sherpa.clone(),
                     &vad_path,
-                    0.42,
+                    0.34,
                     init_turn_mode.vad_min_silence_secs(),
-                    0.16,
+                    0.14,
                     20.0,
                 ) {
                     Ok(v) => v,
@@ -2902,6 +2921,7 @@ impl VoiceManager {
                 let mut last_telem_emit = Instant::now();
                 let mut last_pcm_at = Instant::now();
                 let mut last_reopen_at = Instant::now();
+                let mut zero_rms_since: Option<Instant> = None;
                 let mut prev_state = String::new();
                 let mut skip_next_vad_reset = false;
                 let mut vad_speech_started_at: Option<Instant> = None;
@@ -2918,7 +2938,7 @@ impl VoiceManager {
                     if last_watchdog_tick.elapsed() >= Duration::from_millis(250) {
                         last_watchdog_tick = Instant::now();
                         let cfg_now = self_mgr.get_config(&db);
-                        let ai_busy = self_mgr.ai_turn_in_flight.load(Ordering::Relaxed);
+                        let ai_busy = self_mgr.ai_turn_in_flight.load(Ordering::Relaxed) > 0;
                         let mut state_changed = false;
                         let mut is_active_unmuted = false;
                         if let Ok(mut rt) = self_mgr.runtime.lock() {
@@ -2986,26 +3006,41 @@ impl VoiceManager {
                             self_mgr.emit_state(&app, &db);
                         }
 
-                        // Self-heal Windows WASAPI microphone if driver dropped or stalled >3.5s
+                        // Self-heal Windows WASAPI microphone if driver dropped, stalled >3.5s,
+                        // emitted >7s of pure-zero dead frames, or lost its stream!
+                        let dead_zero_stream = zero_rms_since
+                            .map(|t| t.elapsed() >= Duration::from_secs(7))
+                            .unwrap_or(false);
                         let need_reopen = is_active_unmuted
                             && last_reopen_at.elapsed() >= Duration::from_secs(2)
-                            && (mic_stream_errored.swap(false, Ordering::SeqCst)
-                                || last_pcm_at.elapsed() >= Duration::from_millis(3500));
+                            && (stream.is_none()
+                                || mic_stream_errored.swap(false, Ordering::SeqCst)
+                                || last_pcm_at.elapsed() >= Duration::from_millis(3500)
+                                || dead_zero_stream);
                         if need_reopen {
                             last_reopen_at = Instant::now();
+                            zero_rms_since = None;
                             drop(stream.take());
                             std::thread::sleep(Duration::from_millis(120));
                             while pcm_rx.try_recv().is_ok() {}
-                            if let Ok(rebuilt) = open_mic_stream(
-                                preferred_input_device.as_deref(),
+                            let latest_pref = cfg_now.input_device.clone();
+                            let rebuilt_res = open_mic_stream(
+                                latest_pref.as_deref(),
                                 &pcm_tx,
                                 &mic_stream_errored,
-                            ) {
+                            )
+                            .or_else(|_| {
+                                // Never stay stranded with stream=None if preferred USB/Bluetooth mic disconnected!
+                                open_mic_stream(None, &pcm_tx, &mic_stream_errored)
+                            });
+                            if let Ok(rebuilt) = rebuilt_res {
                                 stream = Some(rebuilt);
                                 last_pcm_at = Instant::now();
                                 vad.reset();
                                 vad_buf.clear();
                                 vad_speech_started_at = None;
+                                smart_turn.reset();
+                                pending_interim_text = None;
                             }
                         }
                     }
@@ -3027,6 +3062,11 @@ impl VoiceManager {
                     // so speaker playback / TikTok audio is NEVER boosted 5x into false self-barge-in!
                     mic_hpf.process_in_place(&mut chunk);
                     let raw_rms = compute_rms(&chunk);
+                    if raw_rms < 1e-6 {
+                        zero_rms_since.get_or_insert_with(Instant::now);
+                    } else {
+                        zero_rms_since = None;
+                    }
 
                     // Feed live Windows WASAPI System Loopback (exact post-mixer speaker output) into WebRTC AEC3!
                     let mut drained_loopback = false;
@@ -3359,13 +3399,13 @@ impl VoiceManager {
                         }
                     }
 
-                    // Thinking-Phase Interruption: if you speak while DARWIN is still thinking/prefilling
-                    // (before his first spoken word), cancel the in-flight Local or Cloud AI turn cleanly
-                    // and capture your new sentence from syllable one!
+                    // Thinking-Phase Interruption: ONLY cancel an in-flight AI turn during prefill if
+                    // the user unmistakably speaks loudly (>=950ms grace, >=280ms sustained speech) —
+                    // NEVER let a breath, click, or headset rustle silently kill DARWIN's reply!
                     if state == "thinking" {
                         let cfg_now = self_mgr.get_config(&db);
                         let grace_ok = thinking_started
-                            .map(|t| t.elapsed() >= Duration::from_millis(200))
+                            .map(|t| t.elapsed() >= Duration::from_millis(950))
                             .unwrap_or(false);
                         if cfg_now.barge_in_enabled && grace_ok {
                             pre_roll.push_slice(&chunk);
@@ -3383,17 +3423,17 @@ impl VoiceManager {
                                 let _ = bv.pop_segments();
                             }
                             let sens_scale = match cfg_now.barge_in_sensitivity.as_str() {
-                                "high" => 0.78f32,
-                                "low" => 1.35f32,
-                                _ => 1.0f32,
+                                "high" => 0.85f32,
+                                "low" => 1.40f32,
+                                _ => 1.05f32,
                             };
-                            let norm_noise = (mic_preamp.noise_floor() * mic_gain).min(0.014);
+                            let norm_noise = (mic_preamp.noise_floor() * mic_gain).min(0.016);
                             let norm_raw_rms = raw_rms * mic_gain;
-                            let think_thresh = ((norm_noise * 2.3).max(0.014)) * sens_scale;
+                            let think_thresh = ((norm_noise * 3.8).max(0.032)) * sens_scale;
                             let sustain_ms = match cfg_now.barge_in_sensitivity.as_str() {
-                                "high" => 85u64,
-                                "low" => 170u64,
-                                _ => 115u64,
+                                "high" => 220u64,
+                                "low" => 420u64,
+                                _ => 300u64,
                             };
                             let dt_ms = chunk.len() as f32 / 16.0;
                             let triggered = thinking_integrator.update(
@@ -3449,13 +3489,25 @@ impl VoiceManager {
                         }
                     }
 
-                    // Studio Mic Front-End v4 (Cross-Platform 0 MB VRAM):
-                    // 1) When WebRTC AEC3 + WASAPI Loopback are active, feed echo-cancelled audio.
-                    // 2) Apply lightweight pure-Rust CPU SpectralDenoiser automatically when AEC3
-                    //    noise suppression is not already active (macOS, Linux, non-loopback Windows)
-                    //    or when user selects "strong" mode for noisy fans/keyboards.
+                    // Studio Mic Front-End v4.1 (Zero-Deafen Safety Guard!):
+                    // 1) In Headset mode OR when no far-end speaker audio is playing, NEVER let WebRTC AEC3's
+                    //    nonlinear echo suppressor crush the user's microphone! Only swap to `aec3_cleaned`
+                    //    when open speakers are active AND AEC3 preserves real voice energy (>=10% raw RMS).
+                    // 2) Apply lightweight pure-Rust CPU SpectralDenoiser automatically when AEC3 is bypassed.
                     let cfg_loop = self_mgr.get_config(&db);
-                    let aec3_cleaned_used = has_aec3 && has_loopback && !aec3_cleaned.is_empty();
+                    let is_headset_profile = matches!(
+                        cfg_loop.audio_output_profile.trim().to_ascii_lowercase().as_str(),
+                        "headphones" | "headset"
+                    );
+                    let far_end_active = self_mgr.far_end_ref.is_actively_playing()
+                        || last_tts_end
+                            .map(|t| t.elapsed() < Duration::from_millis(750))
+                            .unwrap_or(false)
+                        || aec3_telem.render_rms > 0.004;
+                    let aec3_rms = compute_rms(&aec3_cleaned);
+                    let aec3_safe = raw_rms < 0.003 || aec3_rms >= raw_rms * 0.10;
+                    let aec3_cleaned_used =
+                        !is_headset_profile && far_end_active && has_aec3 && has_loopback && !aec3_cleaned.is_empty() && aec3_safe;
                     if aec3_cleaned_used {
                         chunk = aec3_cleaned;
                     }
@@ -3640,6 +3692,7 @@ impl VoiceManager {
                         let speech_now = vad.is_speech_detected();
                         smart_turn.observe_audio(&chunk, speech_now);
 
+                        let mut watchdog_flushed = false;
                         if speech_now {
                             let started = *vad_speech_started_at.get_or_insert_with(Instant::now);
                             if let Ok(mut rt) = self_mgr.runtime.lock() {
@@ -3649,10 +3702,11 @@ impl VoiceManager {
                                 }
                             }
                             // Anti-Lockout VAD Watchdog: if continuous background noise / fan keeps Silero VAD
-                            // latched open past 10.5s, force-flush so real speech fires immediately (or reset noise)!
+                            // latched open past 10.5s, flush first so pending speech is rescued before any reset.
                             if started.elapsed() >= Duration::from_millis(10_500) {
                                 vad.flush();
                                 vad_speech_started_at = None;
+                                watchdog_flushed = true;
                             }
                         } else {
                             vad_speech_started_at = None;
@@ -3661,6 +3715,9 @@ impl VoiceManager {
                         let turn_mode =
                             TurnDetectionMode::from_str_lossy(&cfg_loop.turn_detection_mode);
                         let new_segments = vad.pop_segments();
+                        if watchdog_flushed && new_segments.is_empty() {
+                            vad.reset();
+                        }
                         let mut finalized_turn: Option<(Vec<Vec<f32>>, Option<String>)> = None;
 
                         if !new_segments.is_empty() {
@@ -4672,8 +4729,8 @@ impl AdaptiveMicPreamp {
     /// Slightly raise learned ambient noise floor after a rejected long ambient VAD trigger
     /// so steady fan/AC hum cannot repeatedly latch Silero VAD open.
     fn nudge_noise_floor_up(&mut self) {
-        self.noise_floor = (self.noise_floor * 1.25).clamp(0.002, 0.025);
-        self.current_gain = self.current_gain.min((0.0085 / self.noise_floor).clamp(1.0, 3.0));
+        self.noise_floor = (self.noise_floor * 1.15).clamp(0.0015, 0.016);
+        self.current_gain = self.current_gain.min((0.012 / self.noise_floor).clamp(1.6, 3.5));
     }
 
     /// Apply the frozen listening gain (capped safely) without updating `noise_floor` or `speech_env`.
@@ -4757,11 +4814,11 @@ pub fn prepare_speech_for_asr(segments: &[Vec<f32>]) -> Option<Vec<f32>> {
     sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
     let noise_floor = sorted[sorted.len() * 15 / 100];
     let p90_rms = sorted[sorted.len() * 90 / 100];
-    if p90_rms < 0.004 {
+    if p90_rms < 0.0022 {
         return None;
     }
 
-    let voice_thresh = (noise_floor * 2.2).max(p90_rms * 0.16).max(0.004);
+    let voice_thresh = (noise_floor * 1.9).max(p90_rms * 0.14).max(0.0022);
     let voiced_indices: Vec<usize> = frame_rms
         .iter()
         .enumerate()

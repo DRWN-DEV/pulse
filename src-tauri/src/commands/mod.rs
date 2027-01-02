@@ -32,7 +32,8 @@ use crate::models::{
     UpsertScrapeRecipeInput, UpsertTrendSourceInput, UpsertWorkspacePresetInput, VideoAnalysisResult,
     VideoEditProject, VideoEngineStatus, VideoStyleSkill, VoiceConfig, VoiceEvalReport,
     VoiceInputDeviceInfo, VoiceMicTestResult, VoiceStatus, WorkflowRigConfig, WorkflowRigPreset,
-    WorkspacePreset, EditorAiPromptResult, EditorHardwareInfo, EditorMagicResult,
+    WorkspacePreset, BrollImportResult, BrollSearchResponse, BrollSuggestionSlot,
+    EditorAiPromptResult, EditorHardwareInfo, EditorMagicResult,
     EditorRenderOptions, EditorRenderResult,
 };
 use crate::nlp::parse_quick_capture;
@@ -710,9 +711,8 @@ pub async fn ai_chat_stream(
     )
     .await;
     state.voice.set_ai_turn_in_flight(false);
-    // Recover from "thinking" on errors OR whenever a completed turn did not queue TTS
-    // (e.g. auto_speak_replies disabled, empty spoken reply, or interrupted stream) so mic NEVER stalls!
-    if res.is_err() || !state.voice.is_speaking_or_queued() {
+    // Recover from "thinking" ONLY when no newer AI turn is active and no TTS is speaking/queued!
+    if !state.voice.is_ai_turn_in_flight() && (res.is_err() || !state.voice.is_speaking_or_queued()) {
         state.voice.recover_from_thinking(&app, &state.db);
     }
     res
@@ -4094,6 +4094,126 @@ pub fn editor_delete_transcript_range(
     let _ = app.emit("pulse://editor-updated", json!({ "project_id": project_id }));
     let _ = app.emit("pulse://external-data-mutated", json!({ "source": "editor_text_cut" }));
     Ok(res)
+}
+
+#[tauri::command]
+pub async fn editor_search_broll(
+    query: String,
+    orientation: Option<String>,
+    source_filter: Option<String>,
+    limit: Option<usize>,
+) -> Result<BrollSearchResponse, String> {
+    crate::editor::broll::search_broll_videos(
+        &query,
+        orientation.as_deref(),
+        source_filter.as_deref(),
+        limit.unwrap_or(24),
+    )
+    .await
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn editor_import_broll(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    download_url: String,
+    fallback_preview_url: Option<String>,
+    title: String,
+    save_to_downloads: Option<bool>,
+    project_id: Option<String>,
+    track: Option<i32>,
+    at_sec: Option<f64>,
+) -> Result<BrollImportResult, String> {
+    crate::editor::broll::download_and_import_broll(
+        &state.db,
+        &state.vault,
+        Some(&app),
+        &download_url,
+        fallback_preview_url.as_deref(),
+        &title,
+        save_to_downloads.unwrap_or(true),
+        project_id.as_deref(),
+        track.unwrap_or(1),
+        at_sec,
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn editor_suggest_broll(
+    state: State<'_, AppState>,
+    project_id: String,
+) -> Result<Vec<BrollSuggestionSlot>, String> {
+    crate::editor::broll::suggest_broll_for_project(
+        &state.db,
+        Some(&state.mcp),
+        &state.llm,
+        &project_id,
+    )
+    .await
+}
+
+#[tauri::command]
+pub fn editor_save_broll_api_key(provider: String, api_key: String) -> Result<(), String> {
+    crate::editor::broll::save_broll_api_key(&provider, &api_key)
+}
+
+#[tauri::command]
+pub async fn editor_auto_caption_clip(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    project_id: String,
+    clip_id: Option<String>,
+) -> Result<EditorMagicResult, String> {
+    let proj = state
+        .db
+        .get_video_edit_project(&project_id)?
+        .ok_or_else(|| format!("Project '{project_id}' not found."))?;
+    let clip = if let Some(cid) = clip_id.as_deref() {
+        proj.timeline.clips.iter().find(|c| c.id == cid)
+    } else {
+        proj.timeline.clips.first()
+    }
+    .cloned()
+    .ok_or_else(|| "Import a video clip before running 1-Click Auto-Captions.".to_string())?;
+
+    let target = clip
+        .asset_hash
+        .as_deref()
+        .unwrap_or(clip.source_path.as_str());
+    let analysis = crate::video::analyze_video_with_ai(
+        &state.db,
+        &state.llm,
+        &state.vault,
+        Some(&app),
+        target,
+        None,
+        None,
+        Some("Extract accurate spoken transcript segments & scene cuts for kinetic captions".to_string()),
+        vec!["tiktok".into()],
+        false,
+    )
+    .await?;
+
+    let seg_count = analysis.transcript_segments.len();
+    let updated =
+        crate::editor::apply_analysis_captions_to_project(&state.db, &project_id, &analysis)?;
+    let _ = app.emit("pulse://editor-updated", json!({ "project_id": updated.id }));
+    let _ = app.emit(
+        "pulse://external-data-mutated",
+        json!({ "source": "editor_auto_captions" }),
+    );
+    Ok(EditorMagicResult {
+        project: updated,
+        action: "auto_captions".to_string(),
+        summary: if seg_count > 0 {
+            format!("Generated {seg_count} timed kinetic captions & unlocked Text-Based Editing!")
+        } else {
+            "Analyzed clip & added scene cut markers (no spoken dialogue detected).".to_string()
+        },
+        items_affected: seg_count,
+    })
 }
 
 #[tauri::command]

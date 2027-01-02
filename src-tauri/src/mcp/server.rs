@@ -25,7 +25,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tower_http::cors::CorsLayer;
 use uuid::Uuid;
 
-pub const BUILT_IN_TOOL_COUNT: usize = 85;
+pub const BUILT_IN_TOOL_COUNT: usize = 87;
 
 #[derive(Clone)]
 struct HttpServerState {
@@ -1238,6 +1238,39 @@ pub fn builtin_tool_definitions() -> Vec<Value> {
                     "min_silence_sec": { "type": "number" },
                     "start_sec": { "type": "number" },
                     "end_sec": { "type": "number" }
+                }
+            }
+        }),
+        json!({
+            "name": "pulse_editor_search_broll",
+            "description": "Search & scrape royalty-free stock B-Roll videos across Mixkit, Coverr, Wikimedia Commons, Internet Archive, optional Pexels/Pixabay APIs, or any pasted webpage URL by keyword.",
+            "annotations": { "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true },
+            "inputSchema": {
+                "type": "object",
+                "required": ["query"],
+                "properties": {
+                    "query": { "type": "string", "description": "Visual B-Roll keyword (e.g. 'neon city night', 'coding laptop') or direct webpage URL" },
+                    "orientation": { "type": "string", "description": "all | landscape | portrait" },
+                    "source_filter": { "type": "string", "description": "all | mixkit | coverr | wikimedia | archive | pexels | pixabay" },
+                    "limit": { "type": "integer", "description": "Max clips to return (default 18)" }
+                }
+            }
+        }),
+        json!({
+            "name": "pulse_editor_import_broll",
+            "description": "Download a B-Roll video clip from URL to Pulse Vault + Downloads/Pulse B-Roll and drop it straight onto the active Video Editor timeline (Track V2 B-Roll or V1).",
+            "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false },
+            "inputSchema": {
+                "type": "object",
+                "required": ["download_url", "title"],
+                "properties": {
+                    "download_url": { "type": "string" },
+                    "fallback_preview_url": { "type": "string" },
+                    "title": { "type": "string" },
+                    "project_id": { "type": "string" },
+                    "track": { "type": "integer", "description": "0=V1 Main, 1=V2 B-Roll (default 1)" },
+                    "at_sec": { "type": "number" },
+                    "save_to_downloads": { "type": "boolean" }
                 }
             }
         }),
@@ -3781,6 +3814,14 @@ pub fn execute_builtin_tool(db: &Database, name: &str, args: &Value) -> Result<V
                 _ => Ok(json!({ "ok": false, "note": format!("Action '{action}' requires live Pulse runtime or valid action name.") })),
             }
         }
+        "pulse_editor_search_broll" => Ok(json!({
+            "ok": false,
+            "note": "Start the live Pulse desktop app to scrape live B-Roll feeds."
+        })),
+        "pulse_editor_import_broll" => Ok(json!({
+            "ok": false,
+            "note": "Start the live Pulse desktop app to download and import B-Roll clips."
+        })),
         other => Err(format!("Unknown Pulse MCP tool: {other}")),
     }
 }
@@ -6181,6 +6222,50 @@ pub async fn execute_live_cognitive_tool(
             }
             Some(res)
         }
+        "pulse_editor_search_broll" => {
+            let q = args.get("query").and_then(|v| v.as_str()).unwrap_or("");
+            let orient = args.get("orientation").and_then(|v| v.as_str());
+            let src = args.get("source_filter").and_then(|v| v.as_str());
+            let lim = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(18) as usize;
+            let res = crate::editor::broll::search_broll_videos(q, orient, src, lim)
+                .await
+                .map(|r| serde_json::to_value(r).unwrap_or(Value::Null));
+            Some(res)
+        }
+        "pulse_editor_import_broll" => {
+            let Some(auto_mgr) = mcp.automation_manager().await else {
+                return Some(Err("Live Pulse Vault unavailable.".to_string()));
+            };
+            let dl_url = args.get("download_url").and_then(|v| v.as_str()).unwrap_or("");
+            let prev = args.get("fallback_preview_url").and_then(|v| v.as_str());
+            let title = args.get("title").and_then(|v| v.as_str()).unwrap_or("B-Roll Clip");
+            let save_dl = args.get("save_to_downloads").and_then(|v| v.as_bool()).unwrap_or(true);
+            let pid = args
+                .get("project_id")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.trim().is_empty())
+                .map(str::to_string)
+                .or_else(|| db.list_video_edit_projects().ok().and_then(|l| l.into_iter().next().map(|p| p.id)));
+            let track = args.get("track").and_then(|v| v.as_i64()).unwrap_or(1) as i32;
+            let at_sec = args.get("at_sec").and_then(|v| v.as_f64());
+            let vault = auto_mgr.vault();
+            let app_opt = mcp.app_handle().await;
+            let res = crate::editor::broll::download_and_import_broll(
+                db,
+                &vault,
+                app_opt.as_ref(),
+                dl_url,
+                prev,
+                title,
+                save_dl,
+                pid.as_deref(),
+                track,
+                at_sec,
+            )
+            .await
+            .map(|r| serde_json::to_value(r).unwrap_or(Value::Null));
+            Some(res)
+        }
         _ => None,
     }
 }
@@ -8104,6 +8189,8 @@ mod bulk_task_tests {
         assert!(defs.iter().any(|d| d["name"] == "pulse_editor_render_video"));
         assert!(defs.iter().any(|d| d["name"] == "pulse_editor_hardware_info"));
         assert!(defs.iter().any(|d| d["name"] == "pulse_editor_magic_action"));
+        assert!(defs.iter().any(|d| d["name"] == "pulse_editor_search_broll"));
+        assert!(defs.iter().any(|d| d["name"] == "pulse_editor_import_broll"));
 
         // 6. Unknown destination returns clean error instead of jumping to a random tab!
         let bad = execute_builtin_tool(

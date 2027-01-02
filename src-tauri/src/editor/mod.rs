@@ -12,6 +12,8 @@
 //!   (with live reference video preview), absorbs it into DARWIN's 3D Constellation, and
 //!   applies it to any timeline in 1 click or via MCP/voice!
 
+pub mod broll;
+
 use crate::db::Database;
 use crate::llm::LocalLlmManager;
 use crate::mcp::McpManager;

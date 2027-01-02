@@ -15,6 +15,7 @@ import {
   Play,
   RotateCcw,
   Scissors,
+  Search,
   Send,
   Sliders,
   Sparkles,
@@ -22,6 +23,7 @@ import {
   Undo2,
   Upload,
   Volume2,
+  Wand2,
   X,
   Zap,
 } from "lucide-react";
@@ -69,6 +71,8 @@ interface LeftDockProps {
   onDeleteTranscriptSegment: (clipId: string, startSec: number, endSec: number) => void;
   onRemoveSilences: () => void;
   onDetectBeats: () => void;
+  onAutoCaptionClip: () => void;
+  onOpenBrollFinder: () => void;
   onOpenAnalyzer: () => void;
 }
 
@@ -91,6 +95,8 @@ export const LeftStudioDock: React.FC<LeftDockProps> = ({
   onDeleteTranscriptSegment,
   onRemoveSilences,
   onDetectBeats,
+  onAutoCaptionClip,
+  onOpenBrollFinder,
   onOpenAnalyzer,
 }) => {
   const clipsWithTranscript = timeline.clips.filter(
@@ -134,6 +140,15 @@ export const LeftStudioDock: React.FC<LeftDockProps> = ({
               className="w-full py-2 px-3 rounded-xl border border-dashed border-cyan-400/40 bg-cyan-500/8 hover:bg-cyan-500/15 text-cyan-200 font-semibold text-[11px] flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
             >
               <Upload className="w-3.5 h-3.5" /> Import Video / B-Roll
+            </button>
+
+            <button
+              type="button"
+              onClick={onOpenBrollFinder}
+              className="w-full py-1.5 px-3 rounded-xl border border-purple-400/35 bg-purple-500/10 hover:bg-purple-500/20 text-purple-200 font-semibold text-[10.5px] flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+              title="Search & scrape free stock B-Roll from Mixkit, Coverr, Wikimedia & Archive"
+            >
+              <Search className="w-3 h-3" /> Find &amp; Scrape Stock B-Roll
             </button>
 
             <div className="space-y-1.5">
@@ -343,6 +358,16 @@ export const LeftStudioDock: React.FC<LeftDockProps> = ({
               <p className="text-[10px] text-slate-300 leading-relaxed">
                 Click any spoken line to seek, or hit the Cut icon to ripple-delete that exact moment from the video &amp; captions.
               </p>
+              <button
+                type="button"
+                disabled={busyMagic !== null || timeline.clips.length === 0}
+                onClick={onAutoCaptionClip}
+                className="w-full py-1.5 px-2.5 rounded-lg bg-cyan-400/20 hover:bg-cyan-400/30 text-cyan-100 border border-cyan-400/45 text-[10px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-45"
+                title="Transcribe active timeline clip via local Whisper CPU and populate T1 captions + word-level Text Cut"
+              >
+                <Wand2 className="w-3 h-3" />
+                {busyMagic === "captions" ? "Transcribing Clip..." : "1-Click Auto-Captions (Whisper)"}
+              </button>
               <div className="flex gap-1 pt-0.5">
                 <button
                   type="button"
@@ -366,13 +391,13 @@ export const LeftStudioDock: React.FC<LeftDockProps> = ({
             {clipsWithTranscript.length === 0 ? (
               <div className="p-3 rounded-xl border border-white/10 bg-white/[0.02] space-y-2 text-[10.5px] text-slate-400">
                 <p>
-                  No Whisper transcript attached to this timeline yet. Run Drop &amp; Analyze on your video and click{" "}
-                  <strong className="text-cyan-300">Send to Timeline + Captions</strong> to unlock instant word-level text cutting!
+                  No Whisper transcript attached to this timeline yet. Click{" "}
+                  <strong className="text-cyan-300">1-Click Auto-Captions</strong> above to transcribe your clip directly onto Track T1 and unlock instant word-level text cutting!
                 </p>
                 <button
                   type="button"
                   onClick={onOpenAnalyzer}
-                  className="w-full py-1.5 rounded-lg bg-cyan-400 text-slate-950 font-semibold text-[10.5px] cursor-pointer"
+                  className="w-full py-1.5 rounded-lg border border-cyan-400/35 bg-cyan-500/10 hover:bg-cyan-500/20 text-cyan-200 font-semibold text-[10.5px] cursor-pointer"
                 >
                   Open Drop &amp; Analyze
                 </button>

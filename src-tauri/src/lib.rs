@@ -592,6 +592,11 @@ pub fn run() {
             commands::editor_generate_proxy,
             commands::editor_extract_waveform,
             commands::editor_delete_transcript_range,
+            commands::editor_search_broll,
+            commands::editor_import_broll,
+            commands::editor_suggest_broll,
+            commands::editor_save_broll_api_key,
+            commands::editor_auto_caption_clip,
             // Floating Windows, Backups, Vault Secrets & System
             commands::toggle_quick_capture_bar,
             commands::hide_quick_capture_bar,

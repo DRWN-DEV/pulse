@@ -354,6 +354,16 @@ export const DarwinChatProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         round: 1,
         max_rounds: 6,
       });
+      // Safety watchdog: never allow the chat UI to lock up in `streaming=true` permanently if IPC drops
+      const stuckGuardTimer = window.setTimeout(() => {
+        if (activeReqIdRef.current === reqId) {
+          activeReqIdRef.current = null;
+          streamingRef.current = false;
+          setStreaming(false);
+          setLivePhase(null);
+          pushToast("DARWIN turn timed out — ready for your next prompt.", "warning");
+        }
+      }, 95_000);
 
       try {
         if (settings.ai_provider === "local" && !isLocalReady) {
@@ -413,6 +423,8 @@ export const DarwinChatProvider: React.FC<{ children: React.ReactNode }> = ({ ch
             },
           ]);
         }
+      } finally {
+        window.clearTimeout(stuckGuardTimer);
       }
     },
     [
@@ -427,6 +439,7 @@ export const DarwinChatProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       markUnreadIfAway,
       persistSession,
       pinnedContextTokens,
+      pushToast,
       refreshDarwin,
       refreshLocalLlm,
       refreshProductivity,
@@ -615,6 +628,10 @@ export const DarwinChatProvider: React.FC<{ children: React.ReactNode }> = ({ ch
   ]);
 
   const stopStream = useCallback(async () => {
+    activeReqIdRef.current = null;
+    streamingRef.current = false;
+    setStreaming(false);
+    setLivePhase(null);
     await api.stopAiStream().catch(() => {});
   }, []);
 

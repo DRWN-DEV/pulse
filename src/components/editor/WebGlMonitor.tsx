@@ -205,6 +205,7 @@ export const WebGlMonitor: React.FC<Props> = ({
   const sampleCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const lastSampleTsRef = useRef(0);
   const [webglReady, setWebglReady] = useState(true);
+  const [glResetTick, setGlResetTick] = useState(0);
   const [draggingOverlay, setDraggingOverlay] = useState<{
     kind: "motion" | "text";
     id: string;
@@ -215,10 +216,21 @@ export const WebGlMonitor: React.FC<Props> = ({
     ? (useProxy && activeClip.proxy_url ? activeClip.proxy_url : activeClip.preview_url) || ""
     : "";
 
-  // Initialize WebGL2 pipeline once on canvas mount
+  // Initialize WebGL2 pipeline once on canvas mount + gracefully survive GPU context loss/restore
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
+    const onContextLost = (e: Event) => {
+      e.preventDefault();
+      glStateRef.current = null;
+      setWebglReady(false);
+    };
+    const onContextRestored = () => {
+      setGlResetTick((t) => t + 1);
+    };
+    canvas.addEventListener("webglcontextlost", onContextLost);
+    canvas.addEventListener("webglcontextrestored", onContextRestored);
+
     const gl = canvas.getContext("webgl2", {
       alpha: false,
       antialias: false,
@@ -227,7 +239,10 @@ export const WebGlMonitor: React.FC<Props> = ({
     });
     if (!gl) {
       setWebglReady(false);
-      return;
+      return () => {
+        canvas.removeEventListener("webglcontextlost", onContextLost);
+        canvas.removeEventListener("webglcontextrestored", onContextRestored);
+      };
     }
     const vs = compileShader(gl, gl.VERTEX_SHADER, VERT_SRC);
     const fs = compileShader(gl, gl.FRAGMENT_SHADER, FRAG_SRC);
@@ -307,13 +322,15 @@ export const WebGlMonitor: React.FC<Props> = ({
     setWebglReady(true);
 
     return () => {
+      canvas.removeEventListener("webglcontextlost", onContextLost);
+      canvas.removeEventListener("webglcontextrestored", onContextRestored);
       gl.deleteTexture(tex);
       gl.deleteProgram(prog);
       gl.deleteShader(vs);
       gl.deleteShader(fs);
       glStateRef.current = null;
     };
-  }, [videoSrc]);
+  }, [videoSrc, glResetTick]);
 
   // Keep parent video ref updated
   useEffect(() => {

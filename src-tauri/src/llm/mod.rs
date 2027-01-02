@@ -896,6 +896,18 @@ impl LocalLlmManager {
         }
     }
 
+    /// Clear `stream_cancel` ONLY if it still points to `expected`, preventing a finishing/aborted
+    /// earlier turn from ever clobbering a newly-started turn's cancellation token!
+    pub fn clear_stream_cancel_if_matches(&self, expected: &Arc<AtomicBool>) {
+        if let Ok(mut rt) = self.runtime.lock() {
+            if let Some(ref current) = rt.stream_cancel {
+                if Arc::ptr_eq(current, expected) {
+                    rt.stream_cancel = None;
+                }
+            }
+        }
+    }
+
     pub fn cancel_active_stream(&self) {
         if let Ok(rt) = self.runtime.lock() {
             if let Some(flag) = &rt.stream_cancel {

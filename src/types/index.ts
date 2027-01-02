@@ -2257,3 +2257,48 @@ export interface EditorMagicResult {
   summary: string;
   items_affected: number;
 }
+
+export interface BrollVideoItem {
+  id: string;
+  title: string;
+  source: string;
+  preview_url: string;
+  download_url: string;
+  thumbnail_url?: string | null;
+  page_url?: string | null;
+  duration_secs?: number | null;
+  width?: number | null;
+  height?: number | null;
+  orientation: string;
+  license: string;
+  author: string;
+  tags: string[];
+}
+
+export interface BrollSearchResponse {
+  query: string;
+  items: BrollVideoItem[];
+  sources_queried: string[];
+  source_counts: Record<string, number>;
+  elapsed_ms: number;
+  has_pexels_key: boolean;
+  has_pixabay_key: boolean;
+}
+
+export interface BrollImportResult {
+  title: string;
+  asset_hash: string;
+  vault_path: string;
+  downloads_path?: string | null;
+  preview_url: string;
+  project?: VideoEditProject | null;
+  clip_id?: string | null;
+}
+
+export interface BrollSuggestionSlot {
+  time_sec: number;
+  duration_sec: number;
+  context_line: string;
+  search_query: string;
+  reason: string;
+}

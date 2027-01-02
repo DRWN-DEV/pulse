@@ -34,6 +34,7 @@ import {
   type LeftDockTab,
   type RightDockTab,
 } from "./EditorSidePanels";
+import { BrollFinderPanel } from "./BrollFinderPanel";
 import { ProTimeline, type NleToolMode, type TimelineSelection } from "./ProTimeline";
 import { StyleSkillStudioPanel } from "./StyleSkillStudioPanel";
 import { VideoDropAnalyzerPanel } from "./VideoDropAnalyzerPanel";
@@ -45,7 +46,7 @@ import {
   mergeEffectiveColorGrade,
 } from "./editorMath";
 
-type EditorWorkspace = "editing" | "color" | "text_cut" | "skills" | "analyzer";
+type EditorWorkspace = "editing" | "broll" | "color" | "text_cut" | "skills" | "analyzer";
 
 export const VideoEditorView: React.FC = () => {
   const {
@@ -518,6 +519,27 @@ export const VideoEditorView: React.FC = () => {
     }
   };
 
+  const handleAutoCaptionClip = async () => {
+    if (!projectDraft) return;
+    setBusyMagic("captions");
+    try {
+      setUndoStack((s) => [...s.slice(-29), projectDraft]);
+      pushToast("Transcribing audio via local Whisper CPU & generating T1 captions...", "info");
+      const res = await api.editorAutoCaptionClip(
+        projectDraft.id,
+        selected?.kind === "clip" ? selected.id : null
+      );
+      setProjectDraft(res.project);
+      await refreshEditor();
+      setLeftTab("transcript");
+      pushToast(res.summary, "success");
+    } catch (e) {
+      pushToast(`Auto-captions failed: ${String(e)}`, "error");
+    } finally {
+      setBusyMagic(null);
+    }
+  };
+
   const handleStartExport = async (opts: EditorRenderOptions) => {
     if (!projectDraft) return;
     setRendering(true);
@@ -564,6 +586,8 @@ export const VideoEditorView: React.FC = () => {
               "pulse_editor_edit_timeline",
               "pulse_editor_prompt_edit",
               "pulse_editor_magic_action",
+              "pulse_editor_search_broll",
+              "pulse_editor_import_broll",
               "pulse_editor_extract_style_skill",
               "pulse_editor_apply_style_skill",
               "pulse_editor_render_video",
@@ -625,6 +649,7 @@ export const VideoEditorView: React.FC = () => {
             {(
               [
                 ["editing", "Editing"],
+                ["broll", "B-Roll Feed"],
                 ["color", "Color & Scopes"],
                 ["text_cut", "Text Cut"],
                 ["skills", `Style Skills (${editorStyleSkills.length})`],
@@ -693,7 +718,7 @@ export const VideoEditorView: React.FC = () => {
             type="button"
             onClick={() => void copyAntigravityMcp()}
             className="px-2.5 py-1 rounded-lg border border-cyan-400/35 bg-cyan-500/10 hover:bg-cyan-500/20 text-cyan-200 text-[10.5px] font-mono flex items-center gap-1 cursor-pointer"
-            title="Copy Antigravity MCP connection config (85 live tools)"
+            title="Copy Antigravity MCP connection config (87 live tools)"
           >
             {mcpCopied ? <Copy className="w-3 h-3 text-emerald-300" /> : <Sparkles className="w-3 h-3" />}
             <span>{mcpCopied ? "Copied!" : "MCP :41937"}</span>
@@ -710,8 +735,20 @@ export const VideoEditorView: React.FC = () => {
         </div>
       </div>
 
-      {/* BODY: Style Skills OR Drop Analyzer OR Full Premiere Pro NLE Workspace */}
-      {workspace === "skills" ? (
+      {/* BODY: B-Roll Feed OR Style Skills OR Drop Analyzer OR Full Premiere Pro NLE Workspace */}
+      {workspace === "broll" ? (
+        <div className="flex-1 min-h-0">
+          <BrollFinderPanel
+            activeProjectId={projectDraft?.id ?? null}
+            playhead={playhead}
+            onImportedToTimeline={(updated) => {
+              setProjectDraft(updated);
+              void refreshEditor();
+              handleSwitchWorkspace("editing");
+            }}
+          />
+        </div>
+      ) : workspace === "skills" ? (
         <div className="flex-1 min-h-0">
           <StyleSkillStudioPanel
             activeProjectId={projectDraft?.id ?? null}
@@ -816,6 +853,8 @@ export const VideoEditorView: React.FC = () => {
                 }}
                 onRemoveSilences={() => void handleRemoveSilences()}
                 onDetectBeats={() => void handleDetectBeats()}
+                onAutoCaptionClip={() => void handleAutoCaptionClip()}
+                onOpenBrollFinder={() => setWorkspace("broll")}
                 onOpenAnalyzer={() => setWorkspace("analyzer")}
               />
 

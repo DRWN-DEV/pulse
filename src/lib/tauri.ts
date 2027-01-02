@@ -68,6 +68,9 @@ import type {
   StoryboardPipelineResult,
   EdgeAnchor,
   EdgeStyle,
+  BrollImportResult,
+  BrollSearchResponse,
+  BrollSuggestionSlot,
   EditorAiPromptResult,
   EditorHardwareInfo,
   EditorMagicResult,
@@ -1002,6 +1005,45 @@ export const api = {
       clipId,
       startSec,
       endSec,
+    }),
+  editorSearchBroll: (
+    query: string,
+    orientation?: string | null,
+    sourceFilter?: string | null,
+    limit?: number
+  ) =>
+    invoke<BrollSearchResponse>("editor_search_broll", {
+      query,
+      orientation: orientation ?? null,
+      sourceFilter: sourceFilter ?? null,
+      limit: limit ?? 24,
+    }),
+  editorImportBroll: (input: {
+    downloadUrl: string;
+    fallbackPreviewUrl?: string | null;
+    title: string;
+    saveToDownloads?: boolean;
+    projectId?: string | null;
+    track?: number;
+    atSec?: number | null;
+  }) =>
+    invoke<BrollImportResult>("editor_import_broll", {
+      downloadUrl: input.downloadUrl,
+      fallbackPreviewUrl: input.fallbackPreviewUrl ?? null,
+      title: input.title,
+      saveToDownloads: input.saveToDownloads ?? true,
+      projectId: input.projectId ?? null,
+      track: input.track ?? 1,
+      atSec: input.atSec ?? null,
+    }),
+  editorSuggestBroll: (projectId: string) =>
+    invoke<BrollSuggestionSlot[]>("editor_suggest_broll", { projectId }),
+  editorSaveBrollApiKey: (provider: "pexels" | "pixabay", apiKey: string) =>
+    invoke<void>("editor_save_broll_api_key", { provider, apiKey }),
+  editorAutoCaptionClip: (projectId: string, clipId?: string | null) =>
+    invoke<EditorMagicResult>("editor_auto_caption_clip", {
+      projectId,
+      clipId: clipId ?? null,
     }),
   editorApplyAnalysisCaptions: (projectId: string, analysisId: string) =>
     invoke<VideoEditProject>("editor_apply_analysis_captions", {

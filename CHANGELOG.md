@@ -3,6 +3,30 @@
 All notable changes to **Pulse** will be documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [4.1.0] - 2027-01-02
+
+### Fixed & Hardened — DARWIN No-Reply Bug, Live Mic Pickup Reliability & Whole-App Stability Reinforcement
+- **Fixed DARWIN Failing to Reply After Barge-In / Voice Prompts (`src-tauri/src/voice/mod.rs`, `src-tauri/src/llm/mod.rs`, `src-tauri/src/mcp/ai.rs`, `src-tauri/src/voice/turn.rs`, `src/store/DarwinChatContext.tsx`):**
+  - Eliminated the thinking-phase self-cancellation race where faint breath/headset noise triggered premature `barge-in` mid-prefill: raised thinking barge-in grace (`200 ms → 950 ms`), RMS threshold (`0.014 → 0.032`), and sustain window (`115 ms → 300 ms`), and replaced racy boolean flags with pointer-matched stream cancel tokens (`clear_stream_cancel_if_matches`) and an atomic `ai_turn_in_flight` reference counter.
+  - Added a 2.2-second hard ceiling in `SmartTurnController::poll_ready` (and removed `"deep research"` from incomplete trailing phrases) so spoken prompts like *"Make a deep research"* dispatch cleanly every time, plus instant direct-routing for bare Deep Research voice requests.
+  - Added a 95-second frontend streaming safety watchdog and immediate local stream-state recovery in `DarwinChatContext.tsx`.
+- **Fixed Microphone Pickup Dropouts & Headset AEC3 Deafness (`src-tauri/src/voice/mod.rs`):**
+  - Added an **AEC3 Zero-Suppression Safety Guard** so WebRTC AEC3 only modifies the mic stream when speakers are actively playing far-end TTS and output RMS stays valid — preventing Headset mode and quiet listening from ever being muted to zero.
+  - Added **Silent Dead-Buffer Watchdog & Automatic OS-Default Mic Fallback**: detects >7s all-zero WASAPI buffers or `None` streams, dynamically re-reads the selected mic, and falls back to the OS default device so voice capture never silently dies.
+  - Tuned Silero VAD listening threshold (`0.42 → 0.34`), quiet-speech ASR gate (`0.004 → 0.0022`), preamp floor protection (`>= 1.6x`), and safe post-pop VAD watchdog flushing.
+- **Whole-App Resilience Hardening (`WebGlMonitor.tsx`, `App.tsx`, `broll.rs`):**
+  - Added `webglcontextlost` / `webglcontextrestored` recovery to the 60fps GPU WebGL2 monitor so GPU driver resets never leave a black screen.
+  - Added a global `unhandledrejection` guard in `App.tsx` alongside existing per-view `<ErrorBoundary>` shells.
+
+### Added — Multi-Source Zero-API-Key B-Roll Finder & Scraper, AI B-Roll Script Matcher & 1-Click Auto-Captions
+- **Multi-Source B-Roll Feed & Webpage Video Scraper (`src-tauri/src/editor/broll.rs`, `src/components/editor/BrollFinderPanel.tsx`):**
+  - Search any keyword (or paste any webpage URL) inside **Editor → B-Roll Feed** to concurrently scrape playable stock/public-domain MP4/WebM feeds across **Mixkit**, **Coverr**, **Wikimedia Commons**, and **Internet Archive** with **zero API keys required** — plus optional **Pexels** and **Pixabay** 4K API support stored encrypted in OS Credential Manager.
+  - Hover any clip to preview live, then 1-click **Download MP4** to `Downloads/Pulse B-Roll/` OR **Drop directly onto Track V2** at the active playhead!
+- **Creator Editing Superchargers (`VideoEditorView.tsx`, `EditorSidePanels.tsx`, `src-tauri/src/commands/mod.rs`):**
+  - **AI Auto-B-Roll Script Matcher:** Analyzes your timeline transcript/captions and recommends timestamped B-Roll shot queries you can search and drop onto V2 in one click.
+  - **1-Click Auto-Captions (Whisper CPU):** Transcribe any timeline clip directly inside **Text Cut** to auto-populate `T1` kinetic captions and unlock Premiere Text-Based Editing without leaving the timeline.
+  - Added 2 new native MCP tools (`pulse_editor_search_broll`, `pulse_editor_import_broll`), bringing Pulse to **87 native MCP tools**.
+
 ## [4.0.0] - 2027-01-02
 
 ### Revolutionary Upgrade — Premiere Pro / DaVinci Resolve–Class AI Video Editing Suite, GPU WebGL2 Grading & Scopes, Hardware-Accelerated FFmpeg & Unified AI Co-Director

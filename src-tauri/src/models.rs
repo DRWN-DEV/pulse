@@ -2898,3 +2898,63 @@ pub struct EditorMagicResult {
     pub summary: String,
     pub items_affected: usize,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BrollVideoItem {
+    pub id: String,
+    pub title: String,
+    /// "mixkit" | "coverr" | "wikimedia" | "archive" | "pexels" | "pixabay" | "custom_url"
+    pub source: String,
+    pub preview_url: String,
+    pub download_url: String,
+    #[serde(default)]
+    pub thumbnail_url: Option<String>,
+    #[serde(default)]
+    pub page_url: Option<String>,
+    #[serde(default)]
+    pub duration_secs: Option<f64>,
+    #[serde(default)]
+    pub width: Option<i32>,
+    #[serde(default)]
+    pub height: Option<i32>,
+    /// "landscape" | "portrait" | "square"
+    #[serde(default)]
+    pub orientation: String,
+    #[serde(default)]
+    pub license: String,
+    #[serde(default)]
+    pub author: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BrollSearchResponse {
+    pub query: String,
+    pub items: Vec<BrollVideoItem>,
+    pub sources_queried: Vec<String>,
+    pub source_counts: std::collections::HashMap<String, usize>,
+    pub elapsed_ms: u64,
+    pub has_pexels_key: bool,
+    pub has_pixabay_key: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BrollImportResult {
+    pub title: String,
+    pub asset_hash: String,
+    pub vault_path: String,
+    pub downloads_path: Option<String>,
+    pub preview_url: String,
+    pub project: Option<VideoEditProject>,
+    pub clip_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BrollSuggestionSlot {
+    pub time_sec: f64,
+    pub duration_sec: f64,
+    pub context_line: String,
+    pub search_query: String,
+    pub reason: String,
+}
