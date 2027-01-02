@@ -178,6 +178,8 @@ export const SettingsModal: React.FC = () => {
   const [reloadingEngine, setReloadingEngine] = useState(false);
   const [voiceStatus, setVoiceStatus] = useState<VoiceStatus | null>(null);
   const [installingVoice, setInstallingVoice] = useState(false);
+  const [installingSttTier, setInstallingSttTier] = useState<string | null>(null);
+  const [modelsDirDraft, setModelsDirDraft] = useState("");
   const [previewingVoice, setPreviewingVoice] = useState(false);
   const [cloneVoiceName, setCloneVoiceName] = useState("");
   const [cloningVoice, setCloningVoice] = useState(false);
@@ -241,8 +243,46 @@ export const SettingsModal: React.FC = () => {
   ];
 
   const isPocketEngine = (voiceStatus?.config.tts_engine ?? "pocket") !== "kokoro";
-  const isParakeetStt = (voiceStatus?.config.stt_engine ?? "parakeet") !== "whisper";
+  const selectedSttTier = voiceStatus?.config.stt_engine ?? "auto";
+  const activeSttTier = voiceStatus?.active_stt_engine ?? "parakeet";
+  const activeSttInstalled =
+    (voiceStatus?.stt_tiers ?? []).some(
+      (t) => t.id === activeSttTier && t.installed
+    ) || Boolean(voiceStatus?.whisper_installed);
   const activeVoiceOptions = isPocketEngine ? POCKET_VOICE_OPTIONS : KOKORO_VOICE_OPTIONS;
+
+  const VOICE_LANGUAGE_OPTIONS: HoloSelectOption[] = [
+    { value: "auto", label: "Auto-Detect Language", dotColor: "#22D3EE", meta: "Auto" },
+    { value: "en", label: "English", dotColor: "#34D399", meta: "EN" },
+    { value: "es", label: "Spanish (Español)", dotColor: "#38BDF8", meta: "ES" },
+    { value: "fr", label: "French (Français)", dotColor: "#38BDF8", meta: "FR" },
+    { value: "de", label: "German (Deutsch)", dotColor: "#38BDF8", meta: "DE" },
+    { value: "it", label: "Italian (Italiano)", dotColor: "#38BDF8", meta: "IT" },
+    { value: "pt", label: "Portuguese (Português)", dotColor: "#38BDF8", meta: "PT" },
+    { value: "nl", label: "Dutch (Nederlands)", dotColor: "#38BDF8", meta: "NL" },
+    { value: "pl", label: "Polish (Polski)", dotColor: "#38BDF8", meta: "PL" },
+    { value: "ja", label: "Japanese (日本語)", dotColor: "#A78BFA", meta: "JA" },
+    { value: "ko", label: "Korean (한국어)", dotColor: "#A78BFA", meta: "KO" },
+    { value: "zh", label: "Chinese (中文)", dotColor: "#A78BFA", meta: "ZH" },
+    { value: "tl", label: "Tagalog / Filipino", dotColor: "#F59E0B", meta: "TL" },
+    { value: "hi", label: "Hindi (हिन्दी)", dotColor: "#F59E0B", meta: "HI" },
+    { value: "ar", label: "Arabic (العربية)", dotColor: "#F59E0B", meta: "AR" },
+    { value: "vi", label: "Vietnamese (Tiếng Việt)", dotColor: "#F59E0B", meta: "VI" },
+    { value: "ru", label: "Russian (Русский)", dotColor: "#F59E0B", meta: "RU" },
+  ];
+
+  const VOICE_NOISE_OPTIONS: HoloSelectOption[] = [
+    { value: "auto", label: "Auto (AEC3 / CPU Spectral Denoiser)", dotColor: "#22D3EE", meta: "Recommended" },
+    { value: "strong", label: "Strong (Loud Fans & Mechanical Keyboards)", dotColor: "#34D399", meta: "Max" },
+    { value: "light", label: "Light (Quiet Studio / Headset)", dotColor: "#38BDF8", meta: "Gentle" },
+    { value: "off", label: "Off (Raw 16 kHz PCM)", dotColor: "#94A3B8", meta: "Raw" },
+  ];
+
+  const VOICE_TURN_OPTIONS: HoloSelectOption[] = [
+    { value: "smart", label: "Smart Adaptive (Holds Mid-Thought Pauses)", dotColor: "#22D3EE", meta: "Recommended" },
+    { value: "fast", label: "Fast (~420 ms Crisp Commands)", dotColor: "#34D399", meta: "Snappy" },
+    { value: "patient", label: "Patient (~1.4 s Deliberate Dictation)", dotColor: "#A78BFA", meta: "Long" },
+  ];
 
   const handleImportCustomVoiceFile = async (file: File | null | undefined) => {
     if (!file) return;
@@ -1348,9 +1388,8 @@ export const SettingsModal: React.FC = () => {
                         </div>
                         <div className="flex items-center gap-2">
                           {voiceStatus.pack_installed &&
-                          voiceStatus.whisper_installed &&
-                          (!isPocketEngine || voiceStatus.pocket_installed) &&
-                          (!isParakeetStt || voiceStatus.parakeet_installed) ? (
+                          activeSttInstalled &&
+                          (!isPocketEngine || voiceStatus.pocket_installed) ? (
                             <button
                               type="button"
                               disabled={previewingVoice}
@@ -1382,7 +1421,7 @@ export const SettingsModal: React.FC = () => {
                                 try {
                                   const st = await api.voiceInstallPack();
                                   setVoiceStatus(st);
-                                  pushToast("DARWIN Voice + Parakeet ASR Pack installed & ready!", "success");
+                                  pushToast("DARWIN Universal Voice Pack installed & ready!", "success");
                                 } catch (e) {
                                   pushToast(`Voice Pack install failed: ${String(e)}`, "error");
                                 } finally {
@@ -1394,11 +1433,9 @@ export const SettingsModal: React.FC = () => {
                               <Download className="w-3.5 h-3.5" />
                               {voiceStatus.downloading
                                 ? `${Math.round(voiceStatus.download_percent)}%`
-                                : voiceStatus.pack_installed && !voiceStatus.parakeet_installed
-                                  ? "Install Parakeet ASR (~460 MB)"
-                                  : voiceStatus.pack_installed && !voiceStatus.pocket_installed
-                                    ? "Install Pocket TTS (~230 MB)"
-                                    : "Install Voice Pack (~720 MB)"}
+                                : voiceStatus.pack_installed && !voiceStatus.pocket_installed
+                                  ? "Install Pocket TTS (~230 MB)"
+                                  : "Install Recommended Voice Pack"}
                             </button>
                           )}
                         </div>
@@ -1456,33 +1493,243 @@ export const SettingsModal: React.FC = () => {
                           </div>
                         </div>
 
-                        <div className="flex flex-wrap items-center justify-between gap-2 p-2 rounded-xl border" style={{ backgroundColor: "var(--bg-canvas)", borderColor: "var(--border-subtle)" }}>
-                          <div className="flex items-center gap-1.5 text-[11px] font-medium">
-                            <Mic className="w-3.5 h-3.5 text-emerald-400" />
-                            <span>Speech Recognition Engine (STT)</span>
-                          </div>
-                          <div className="flex items-center gap-1 p-0.5 rounded-lg border" style={{ borderColor: "var(--border-subtle)" }}>
+                        {/* Hardware- & Language-Adaptive Tiered Local Speech Recognition (0 MB VRAM) */}
+                        <div
+                          className="p-2.5 rounded-xl border space-y-2.5"
+                          style={{
+                            backgroundColor: "var(--bg-canvas)",
+                            borderColor: "var(--border-subtle)",
+                          }}
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex items-center gap-1.5 text-[11px] font-medium">
+                              <Mic className="w-3.5 h-3.5 text-emerald-400" />
+                              <span>Universal Local Speech Recognition (STT · CPU-Only)</span>
+                            </div>
                             <button
                               type="button"
-                              onClick={() => void patchVoiceConfig({ stt_engine: "parakeet" })}
-                              className={`px-2.5 py-1 rounded-md text-[10.5px] font-semibold transition cursor-pointer ${
-                                isParakeetStt
-                                  ? "bg-emerald-400/20 text-emerald-200 border border-emerald-400/40"
-                                  : "text-slate-400 hover:text-slate-200"
+                              onClick={() => void patchVoiceConfig({ stt_engine: "auto" })}
+                              className={`px-2 py-0.5 rounded-md text-[10px] font-semibold transition cursor-pointer ${
+                                selectedSttTier === "auto"
+                                  ? "bg-cyan-400/20 text-cyan-200 border border-cyan-400/40"
+                                  : "text-slate-400 hover:text-slate-200 border border-transparent"
                               }`}
                             >
-                              NVIDIA Parakeet-TDT 0.6B · Ultra-Accurate
+                              Auto ({activeSttTier.toUpperCase()})
                             </button>
+                          </div>
+
+                          {voiceStatus.recommended_reason && (
+                            <div
+                              className="text-[10px] px-2.5 py-1.5 rounded-lg border"
+                              style={{
+                                backgroundColor: "rgba(34, 211, 238, 0.06)",
+                                borderColor: "rgba(34, 211, 238, 0.22)",
+                                color: "#BAE6FD",
+                              }}
+                            >
+                              {voiceStatus.recommended_reason}
+                            </div>
+                          )}
+
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                            {(voiceStatus.stt_tiers ?? []).map((tier) => {
+                              const isSelected =
+                                selectedSttTier === tier.id ||
+                                (selectedSttTier === "auto" && activeSttTier === tier.id);
+                              const isTierDownloading = installingSttTier === tier.id;
+                              return (
+                                <div
+                                  key={tier.id}
+                                  className="rounded-lg border p-2 flex flex-col justify-between gap-1.5 transition"
+                                  style={{
+                                    backgroundColor: isSelected
+                                      ? "rgba(16, 185, 129, 0.10)"
+                                      : "var(--bg-surface)",
+                                    borderColor: isSelected
+                                      ? "rgba(52, 211, 153, 0.45)"
+                                      : "var(--border-subtle)",
+                                  }}
+                                >
+                                  <div className="space-y-0.5">
+                                    <div className="flex items-center justify-between gap-1">
+                                      <span className="text-[11px] font-semibold truncate">
+                                        {tier.name}
+                                      </span>
+                                      <span className="text-[9px] font-mono px-1.5 py-0.5 rounded bg-slate-800/80 text-slate-300 shrink-0">
+                                        {tier.size_mb} MB · {tier.license}
+                                      </span>
+                                    </div>
+                                    <div className="text-[9.5px] text-cyan-300/85">
+                                      {tier.tier_label} · {tier.languages}
+                                    </div>
+                                    <div
+                                      className="text-[9.5px] leading-snug"
+                                      style={{ color: "var(--text-muted)" }}
+                                    >
+                                      {tier.description}
+                                    </div>
+                                  </div>
+                                  <div className="flex items-center justify-between gap-1.5 pt-0.5">
+                                    <div className="flex items-center gap-1">
+                                      {tier.recommended && (
+                                        <span className="text-[9px] px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 font-mono">
+                                          Recommended
+                                        </span>
+                                      )}
+                                      {tier.installed && (
+                                        <span className="text-[9px] px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 font-mono">
+                                          Installed
+                                        </span>
+                                      )}
+                                    </div>
+                                    {tier.installed ? (
+                                      <button
+                                        type="button"
+                                        onClick={() => void patchVoiceConfig({ stt_engine: tier.id })}
+                                        className={`px-2 py-0.5 rounded-md text-[10px] font-semibold cursor-pointer ${
+                                          isSelected
+                                            ? "bg-emerald-500/25 text-emerald-200 border border-emerald-400/40"
+                                            : "border border-slate-700 text-slate-300 hover:border-cyan-400/40"
+                                        }`}
+                                      >
+                                        {isSelected ? "Active" : "Use"}
+                                      </button>
+                                    ) : (
+                                      <button
+                                        type="button"
+                                        disabled={voiceStatus.downloading || isTierDownloading}
+                                        onClick={async () => {
+                                          setInstallingSttTier(tier.id);
+                                          try {
+                                            const st = await api.voiceInstallSttTier(tier.id);
+                                            setVoiceStatus(st);
+                                            await patchVoiceConfig({ stt_engine: tier.id });
+                                            pushToast(`${tier.name} installed & activated!`, "success");
+                                          } catch (e) {
+                                            pushToast(`Failed installing ${tier.name}: ${String(e)}`, "error");
+                                          } finally {
+                                            setInstallingSttTier(null);
+                                          }
+                                        }}
+                                        className="px-2 py-0.5 rounded-md text-[10px] font-semibold bg-cyan-400/20 text-cyan-200 border border-cyan-400/40 hover:bg-cyan-400/30 cursor-pointer disabled:opacity-50"
+                                      >
+                                        {isTierDownloading ? "Installing..." : `Install (${tier.size_mb} MB)`}
+                                      </button>
+                                    )}
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+
+                          {/* Language, Noise Suppression & Adaptive Smart Turn Controls */}
+                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1">
+                            <div className="space-y-1">
+                              <span className="text-[10px]" style={{ color: "var(--text-muted)" }}>
+                                Spoken Language
+                              </span>
+                              <HoloSelect
+                                value={voiceStatus.config.language ?? "auto"}
+                                options={VOICE_LANGUAGE_OPTIONS}
+                                onChange={(val) => void patchVoiceConfig({ language: val })}
+                                size="sm"
+                                accentBorder
+                                className="w-full rounded-lg"
+                                ariaLabel="Voice Recognition Language"
+                              />
+                            </div>
+                            <div className="space-y-1">
+                              <span className="text-[10px]" style={{ color: "var(--text-muted)" }}>
+                                CPU Noise Suppression
+                              </span>
+                              <HoloSelect
+                                value={voiceStatus.config.noise_suppression ?? "auto"}
+                                options={VOICE_NOISE_OPTIONS}
+                                onChange={(val) => void patchVoiceConfig({ noise_suppression: val })}
+                                size="sm"
+                                accentBorder
+                                className="w-full rounded-lg"
+                                ariaLabel="Noise Suppression Mode"
+                              />
+                            </div>
+                            <div className="space-y-1">
+                              <span className="text-[10px]" style={{ color: "var(--text-muted)" }}>
+                                Turn Pause Detection
+                              </span>
+                              <HoloSelect
+                                value={voiceStatus.config.turn_detection_mode ?? "smart"}
+                                options={VOICE_TURN_OPTIONS}
+                                onChange={(val) => void patchVoiceConfig({ turn_detection_mode: val })}
+                                size="sm"
+                                accentBorder
+                                className="w-full rounded-lg"
+                                ariaLabel="Turn Detection Mode"
+                              />
+                            </div>
+                          </div>
+
+                          {/* Vocabulary Biasing, Two-Pass Escalation & Offline Local Models Directory */}
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-0.5">
+                            <label className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border cursor-pointer text-[10.5px]" style={{ borderColor: "var(--border-subtle)", backgroundColor: "var(--bg-surface)" }}>
+                              <div>
+                                <div className="font-medium">Dynamic Pulse Vocabulary Biasing</div>
+                                <div className="text-[9.5px]" style={{ color: "var(--text-muted)" }}>
+                                  Biases commands toward your active tabs, storyboards &amp; tools (100% local)
+                                </div>
+                              </div>
+                              <input
+                                type="checkbox"
+                                checked={voiceStatus.config.dynamic_vocab_biasing ?? true}
+                                onChange={(e) =>
+                                  void patchVoiceConfig({ dynamic_vocab_biasing: e.target.checked })
+                                }
+                                className="accent-cyan-400"
+                              />
+                            </label>
+                            <label className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border cursor-pointer text-[10.5px]" style={{ borderColor: "var(--border-subtle)", backgroundColor: "var(--bg-surface)" }}>
+                              <div>
+                                <div className="font-medium">Two-Pass Confidence Escalation</div>
+                                <div className="text-[9.5px]" style={{ color: "var(--text-muted)" }}>
+                                  Re-checks uncertain clips on a secondary installed multilingual STT tier
+                                </div>
+                              </div>
+                              <input
+                                type="checkbox"
+                                checked={voiceStatus.config.two_pass_escalation ?? false}
+                                onChange={(e) =>
+                                  void patchVoiceConfig({ two_pass_escalation: e.target.checked })
+                                }
+                                className="accent-cyan-400"
+                              />
+                            </label>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                            <input
+                              type="text"
+                              value={modelsDirDraft || voiceStatus.config.models_dir_override || ""}
+                              onChange={(e) => setModelsDirDraft(e.target.value)}
+                              placeholder={`Offline models dir (default: ${voiceStatus.resolved_models_dir ?? "AppData/voice/models"})`}
+                              className="flex-1 min-w-[200px] px-2.5 py-1 rounded-lg border text-[10.5px] font-mono outline-none focus:border-cyan-400/50"
+                              style={{
+                                backgroundColor: "var(--bg-surface)",
+                                borderColor: "var(--border-subtle)",
+                              }}
+                            />
                             <button
                               type="button"
-                              onClick={() => void patchVoiceConfig({ stt_engine: "whisper" })}
-                              className={`px-2.5 py-1 rounded-md text-[10.5px] font-semibold transition cursor-pointer ${
-                                !isParakeetStt
-                                  ? "bg-indigo-400/20 text-indigo-200 border border-indigo-400/40"
-                                  : "text-slate-400 hover:text-slate-200"
-                              }`}
+                              onClick={() => {
+                                const cleaned = modelsDirDraft.trim();
+                                void patchVoiceConfig({
+                                  models_dir_override: cleaned ? cleaned : null,
+                                });
+                                setModelsDirDraft("");
+                              }}
+                              className="px-2.5 py-1 rounded-lg border text-[10.5px] font-semibold text-cyan-300 hover:bg-cyan-500/15 cursor-pointer"
+                              style={{ borderColor: "rgba(34,211,238,0.35)" }}
                             >
-                              Whisper CPU · Multilingual
+                              Set Offline Dir
                             </button>
                           </div>
                         </div>

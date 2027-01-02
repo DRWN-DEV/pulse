@@ -30,8 +30,8 @@ use crate::models::{
     UpdateStoryboardCardInput, UpdateStoryboardEdgeInput, UpdateTaskInput, UpsertAutomationInput,
     UpsertBookmarkInput, UpsertContentDraftInput, UpsertMcpMacroInput, UpsertMcpServerInput,
     UpsertScrapeRecipeInput, UpsertTrendSourceInput, UpsertWorkspacePresetInput, VideoAnalysisResult,
-    VideoEngineStatus, VoiceConfig, VoiceInputDeviceInfo, VoiceMicTestResult, VoiceStatus,
-    WorkspacePreset,
+    VideoEngineStatus, VoiceConfig, VoiceEvalReport, VoiceInputDeviceInfo, VoiceMicTestResult,
+    VoiceStatus, WorkspacePreset,
 };
 use crate::nlp::parse_quick_capture;
 use crate::noca::NocaManager;
@@ -3460,6 +3460,10 @@ pub fn voice_update_config(
     }
     if prev.wake_phrase != updated.wake_phrase
         || prev.stt_engine != updated.stt_engine
+        || prev.language != updated.language
+        || prev.turn_detection_mode != updated.turn_detection_mode
+        || prev.two_pass_escalation != updated.two_pass_escalation
+        || prev.models_dir_override != updated.models_dir_override
         || prev.input_device != updated.input_device
     {
         if let Err(err) = state
@@ -3600,6 +3604,28 @@ pub async fn voice_install_jarvis_dataset(
     state: State<'_, AppState>,
 ) -> Result<VoiceStatus, String> {
     state.voice.install_jarvis_dataset(&app, &state.db).await
+}
+
+#[tauri::command]
+pub async fn voice_install_stt_tier(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    tier: String,
+) -> Result<VoiceStatus, String> {
+    state.voice.install_stt_tier(&app, &state.db, &tier).await
+}
+
+#[tauri::command]
+pub async fn voice_evaluate_wav_dir(
+    state: State<'_, AppState>,
+    dir_path: String,
+) -> Result<VoiceEvalReport, String> {
+    let voice = state.voice.clone();
+    let db = state.db.clone();
+    let path = std::path::PathBuf::from(dir_path.trim());
+    tokio::task::spawn_blocking(move || crate::voice::eval::evaluate_wav_directory(&voice, &db, &path))
+        .await
+        .map_err(|e| format!("Voice eval task error: {e}"))?
 }
 
 // ============================================================

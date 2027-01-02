@@ -3,6 +3,28 @@
 All notable changes to **Pulse** will be documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.3.0] - 2027-01-02
+
+### Upgraded — Universal, High-Accuracy Local Voice Activation & Understanding (Open-Source Cross-Platform Release)
+- **Zero Hardcoded Machine Assumptions & Cross-Platform Runtime (`src-tauri/src/voice/mod.rs`, `src-tauri/src/voice/ffi.rs`, `.gitignore`):**
+  - Replaced Windows-only hardcoded runtime/library resolution with cross-platform `sherpa_runtime_asset()` and dynamic shared-library loading supporting **Windows (`x64`/`arm64` `.dll`)**, **macOS (`arm64`/`x64` `.dylib`)**, and **Linux (`x64`/`aarch64` `.so`)**, strictly CPU-only (`0 MB` GPU VRAM) so local LLM VRAM is never contested.
+  - Added user-managed offline local models directory support (`models_dir_override` in Settings and `PULSE_VOICE_MODELS_DIR` env var) for air-gapped installs, plus `.gitignore` protections for local audio clips (`.wav`, `.mp3`, `.flac`, `.m4a`, `.ogg`, `.opus`), model weights (`.onnx`, `.ort`, `.safetensors`, `.tar.bz2`), `voice_eval_clips/`, and `local_models/`.
+- **Hardware- & Language-Adaptive Tiered Local STT (`UniversalOfflineAsrEngine` in `ffi.rs`, `voice/mod.rs`, `SettingsModal.tsx`):**
+  - Added on-demand per-tier installation (`voice_install_stt_tier`) and automatic hardware/language recommendation (`recommend_stt_tier`, zero hardcoded hardware specs) across 5 permissive open-source tiers:
+    - **Moonshine v2 Quantized** (`106 MB`, MIT — ultra-fast variable-length CPU tier for 8 GB RAM / compact laptops without 30s padding)
+    - **NVIDIA Parakeet-TDT-0.6B-v2 INT8** (`460 MB`, CC-BY-4.0 — high-accuracy English)
+    - **NVIDIA Parakeet-TDT-0.6B-v3 INT8** (`466 MB`, CC-BY-4.0 — 25 European languages)
+    - **SenseVoice-Small INT8** (`158 MB`, Apache-2.0 — fast East Asian + English multilingual with ITN & auto language detect)
+    - **Whisper Large-v3-Turbo Q5_0 / Small Q5_1** (`574 MB` / `190 MB`, MIT — 99+ languages & mixed-language code-switching)
+- **Pure-Rust CPU Spectral Noise Suppressor (`src-tauri/src/voice/denoise.rs`):**
+  - Added a 16 kHz Hann-windowed STFT MCRA/Wiener noise suppressor + mechanical keyboard transient limiter (`auto` / `strong` / `light` / `off`, `~16 ms` latency, `0 MB` VRAM) that engages automatically whenever WebRTC AEC3 noise suppression is not active (macOS, Linux, or Windows hosts without loopback).
+- **400 ms Pre-Roll Speech Onset & Adaptive Smart End-of-Turn (`src-tauri/src/voice/turn.rs`):**
+  - Added a rolling 400 ms circular pre-roll buffer during listening & wake standby so opening consonants are never clipped, paired with `SmartTurnController` (`smart` / `fast` / `patient`) that holds mid-thought pauses (*"create a storyboard about..."*) open up to `~1.43 s` to seamlessly stitch continuations while finalizing complete commands immediately with zero redundant re-decoding, plus detection of drop-in local `smart-turn-v3.2-cpu.onnx` models.
+- **Dynamic Local Workspace Vocabulary Biasing, Context-Aware Phonetic Repair & Two-Pass Escalation (`src-tauri/src/voice/vocab.rs`):**
+  - Dynamically harvests active Pulse chambers/views plus the user's live SQLite Storyboards, Social Accounts, Automations, Goals, Tags, Constellations, Presets & MCP servers (zero hardcoded personal names), feeds dynamic `initial_prompt` conditioning to Whisper, repairs phonetically misheard commands (`"open tell a gram"` → `"open Telegram"`, `"go to story bored"` → `"go to Storyboard"`) without touching free prose dictation, and supports optional **Two-Pass Confidence Escalation** on a secondary installed STT engine.
+- **Reproducible Local WAV Evaluation Harness (`src-tauri/src/voice/eval.rs`, `--voice-eval <dir>`, `voice_evaluate_wav_dir`):**
+  - Added a pure-Rust multi-format WAV benchmark harness (CLI `pulse --voice-eval <dir>` + Tauri command) evaluating gitignored local `.wav` suites + optional `expected.json` through the full DSP → Denoise → Active STT → Vocab Repair pipeline and reporting **WER**, **Exact Command Match %**, **Median/P95 ASR Latency (ms)**, **RTF**, and **RAM Delta**.
+
 ## [3.2.0] - 2027-01-02
 
 ### Upgraded — Co-Optimized 3-Layer Local AI Architecture (Decode Runtime · Immutable Prefill & 3-Tier Reasoning · Millisecond Embedded Hybrid Retrieval)

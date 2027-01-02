@@ -1,22 +1,30 @@
 pub mod aec3_engine;
+pub mod denoise;
 pub mod duplex;
+pub mod eval;
 pub mod ffi;
 pub mod jarvis;
 pub mod pocket;
 pub mod prosody;
 pub mod text;
+pub mod turn;
+pub mod vocab;
 
 use crate::db::Database;
 use crate::llm::LocalLlmManager;
 use crate::models::{
     CustomVoiceProfile, VoiceConfig, VoiceInputDeviceInfo, VoiceMicTestResult, VoiceStatus,
+    VoiceSttTierInfo,
 };
 use crate::voice::aec3_engine::PulseAec3Processor;
+use crate::voice::denoise::{DenoiseMode, SpectralDenoiser};
 use crate::voice::duplex::{
     compute_barge_in_params, ActiveDuckProbe, BargeInIntegrator, DuckProbeVerdict,
     DuplexEchoCanceller, DuplexGatedSource, FarEndPlaybackRef, PreRollRingBuffer,
 };
-use crate::voice::ffi::{KokoroTtsEngine, ParakeetAsrEngine, SherpaRuntime, SileroVadEngine};
+use crate::voice::ffi::{
+    KokoroTtsEngine, SherpaRuntime, SileroVadEngine, UniversalOfflineAsrEngine,
+};
 use crate::voice::jarvis::{distill_jarvis_profiles_from_dir, download_hf_jarvis_clips};
 use crate::voice::pocket::{
     HoloStudioDsp, PocketTtsEngine, BUILTIN_EMBEDDING_FILES, BUILTIN_WAV_VOICE_FILES,
@@ -24,8 +32,15 @@ use crate::voice::pocket::{
     POCKET_TOKENIZER_URL, POCKET_WEIGHTS_URL,
 };
 use crate::voice::text::{
-    clean_text_for_speech, fix_pulse_asr_terms, is_whisper_noise_hallucination, kokoro_speaker_id,
+    clean_text_for_speech, is_whisper_noise_hallucination, kokoro_speaker_id,
     match_wake_phrase, StreamingSentenceChunker, PULSE_WHISPER_PROMPT,
+};
+use crate::voice::turn::{
+    detect_smart_turn_onnx, has_abrupt_or_trailing_voice_energy,
+    is_utterance_linguistically_incomplete, SmartTurnController, TurnDetectionMode,
+};
+use crate::voice::vocab::{
+    looks_low_confidence_for_escalation, repair_transcript_with_vocab, PulseVocabularySnapshot,
 };
 use base64::Engine as _;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
@@ -47,16 +62,152 @@ use std::os::windows::process::CommandExt;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 pub const WHISPER_VOICE_PORT: u16 = 41941;
-const SHERPA_RUNTIME_URL: &str = "https://github.com/k2-fsa/sherpa-onnx/releases/download/v1.13.8/sherpa-onnx-v1.13.8-win-x64-shared-MD-Release.tar.bz2";
 const SILERO_VAD_URL: &str = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx";
 const KWS_MODEL_URL: &str = "https://github.com/k2-fsa/sherpa-onnx/releases/download/kws-models/sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01-mobile.tar.bz2";
+const MOONSHINE_MODEL_URL: &str = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-moonshine-base-en-quantized-2026-02-27.tar.bz2";
 const PARAKEET_MODEL_URL: &str = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8.tar.bz2";
+const PARAKEET_V3_MODEL_URL: &str = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8.tar.bz2";
+const SENSEVOICE_MODEL_URL: &str = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2025-09-09.tar.bz2";
+const WHISPER_TURBO_MODEL_URL: &str = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin";
+const WHISPER_SMALL_MULTI_URL: &str = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small-q5_1.bin";
 const KOKORO_MODEL_URL: &str = "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/kokoro-multi-lang-v1_0.tar.bz2";
 const WHISPER_BIN_URL: &str = "https://github.com/ggml-org/whisper.cpp/releases/download/v1.7.6/whisper-bin-x64.zip";
 const KWS_DIR_NAME: &str = "sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01-mobile";
+const MOONSHINE_DIR_NAME: &str = "sherpa-onnx-moonshine-base-en-quantized-2026-02-27";
 const PARAKEET_DIR_NAME: &str = "sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8";
+const PARAKEET_V3_DIR_NAME: &str = "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8";
+const SENSEVOICE_DIR_NAME: &str = "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2025-09-09";
 const KOKORO_FP32_DIR_NAME: &str = "kokoro-multi-lang-v1_0";
 const KOKORO_INT8_DIR_NAME: &str = "kokoro-int8-multi-lang-v1_0";
+
+/// Cross-platform `sherpa-onnx` v1.13.8 shared CPU runtime archive URL, folder prefix, and library extension.
+pub fn sherpa_runtime_asset() -> (&'static str, &'static str, &'static str) {
+    #[cfg(all(target_os = "windows", target_arch = "aarch64"))]
+    {
+        (
+            "https://github.com/k2-fsa/sherpa-onnx/releases/download/v1.13.8/sherpa-onnx-v1.13.8-win-arm64-shared-MD-Release.tar.bz2",
+            "sherpa-onnx-v1.13.8-win-arm64-shared-MD-Release",
+            "dll",
+        )
+    }
+    #[cfg(all(target_os = "windows", not(target_arch = "aarch64")))]
+    {
+        (
+            "https://github.com/k2-fsa/sherpa-onnx/releases/download/v1.13.8/sherpa-onnx-v1.13.8-win-x64-shared-MD-Release.tar.bz2",
+            "sherpa-onnx-v1.13.8-win-x64-shared-MD-Release",
+            "dll",
+        )
+    }
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    {
+        (
+            "https://github.com/k2-fsa/sherpa-onnx/releases/download/v1.13.8/sherpa-onnx-v1.13.8-osx-arm64-shared.tar.bz2",
+            "sherpa-onnx-v1.13.8-osx-arm64-shared",
+            "dylib",
+        )
+    }
+    #[cfg(all(target_os = "macos", not(target_arch = "aarch64")))]
+    {
+        (
+            "https://github.com/k2-fsa/sherpa-onnx/releases/download/v1.13.8/sherpa-onnx-v1.13.8-osx-x64-shared.tar.bz2",
+            "sherpa-onnx-v1.13.8-osx-x64-shared",
+            "dylib",
+        )
+    }
+    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+    {
+        (
+            "https://github.com/k2-fsa/sherpa-onnx/releases/download/v1.13.8/sherpa-onnx-v1.13.8-linux-aarch64-shared-cpu.tar.bz2",
+            "sherpa-onnx-v1.13.8-linux-aarch64-shared-cpu",
+            "so",
+        )
+    }
+    #[cfg(all(not(target_os = "windows"), not(target_os = "macos"), not(all(target_os = "linux", target_arch = "aarch64"))))]
+    {
+        (
+            "https://github.com/k2-fsa/sherpa-onnx/releases/download/v1.13.8/sherpa-onnx-v1.13.8-linux-x64-shared.tar.bz2",
+            "sherpa-onnx-v1.13.8-linux-x64-shared",
+            "so",
+        )
+    }
+}
+
+/// Hardware- and language-adaptive STT tier recommendation (ZERO hardcoded machine assumptions).
+pub fn recommend_stt_tier(cpu_threads: usize, ram_gb: u64, language: &str) -> (&'static str, String) {
+    let lang = language.trim().to_ascii_lowercase();
+    let is_east_asian = matches!(lang.as_str(), "zh" | "ja" | "ko" | "yue");
+    let is_european = matches!(
+        lang.as_str(),
+        "es" | "fr" | "de" | "it" | "pt" | "nl" | "pl" | "sv" | "da" | "fi" | "cs" | "ro"
+            | "el" | "hu" | "bg" | "hr" | "sk" | "sl" | "et" | "lv" | "lt" | "mt" | "ru" | "uk"
+    );
+    let is_other_multilingual = !lang.is_empty()
+        && lang != "auto"
+        && lang != "en"
+        && !is_east_asian
+        && !is_european;
+
+    if is_east_asian {
+        return (
+            "sensevoice",
+            format!(
+                "Recommended for '{lang}': SenseVoice-Small INT8 (158 MB, fast CPU multilingual with auto-punctuation & 0 MB VRAM)."
+            ),
+        );
+    }
+    if is_other_multilingual {
+        return (
+            "whisper",
+            format!(
+                "Recommended for '{lang}': Whisper Multilingual (99+ languages & mixed-language speech, CPU-only)."
+            ),
+        );
+    }
+    if is_european {
+        if ram_gb >= 10 && cpu_threads >= 4 {
+            return (
+                "parakeet_v3",
+                format!(
+                    "Recommended for '{lang}' on {ram_gb} GB RAM / {cpu_threads} threads: Parakeet-TDT-0.6B-v3 INT8 (25 European languages, 0 MB VRAM)."
+                ),
+            );
+        }
+        return (
+            "whisper",
+            format!(
+                "Recommended for '{lang}' on compact hardware ({ram_gb} GB RAM): Whisper Small Q5_1 multilingual (190 MB)."
+            ),
+        );
+    }
+    if ram_gb < 10 || cpu_threads <= 4 {
+        return (
+            "moonshine",
+            format!(
+                "Recommended for compact hardware ({ram_gb} GB RAM / {cpu_threads} threads): Moonshine v2 Quantized (106 MB, ultra-fast CPU with no 30s padding)."
+            ),
+        );
+    }
+    (
+        "parakeet",
+        format!(
+            "Recommended for {ram_gb} GB RAM / {cpu_threads} CPU threads: NVIDIA Parakeet-TDT-0.6B-v2 INT8 (460 MB, high-accuracy CPU-only, 0 MB GPU VRAM)."
+        ),
+    )
+}
+
+fn detect_system_ram_gb_and_threads() -> (u64, usize) {
+    let threads = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4);
+    let ram_gb = match sysinfo::System::new() {
+        Ok(mut sys) => {
+            sys.refresh_memory();
+            (sys.total_memory() as f64 / (1024.0 * 1024.0 * 1024.0)).round() as u64
+        }
+        Err(_) => 16,
+    };
+    (ram_gb.max(4), threads)
+}
 
 #[derive(Debug, Clone, Copy)]
 pub enum ChimeKind {
@@ -197,7 +348,45 @@ impl VoiceManager {
     }
 
     pub fn models_dir(&self) -> PathBuf {
+        if let Ok(env_dir) = std::env::var("PULSE_VOICE_MODELS_DIR") {
+            let trimmed = env_dir.trim();
+            if !trimmed.is_empty() {
+                let p = PathBuf::from(trimmed);
+                if p.is_dir() {
+                    return p;
+                }
+            }
+        }
         self.voice_dir.join("models")
+    }
+
+    /// Resolve effective local voice models root honoring `models_dir_override` (offline installs),
+    /// `PULSE_VOICE_MODELS_DIR`, or Pulse's default AppData/models folder.
+    pub fn effective_models_dir(&self, cfg: &VoiceConfig) -> PathBuf {
+        if let Some(ref custom) = cfg.models_dir_override {
+            let trimmed = custom.trim();
+            if !trimmed.is_empty() {
+                return PathBuf::from(trimmed);
+            }
+        }
+        self.models_dir()
+    }
+
+    fn candidate_model_roots(&self, cfg: Option<&VoiceConfig>) -> Vec<PathBuf> {
+        let mut roots = Vec::with_capacity(2);
+        if let Some(c) = cfg {
+            let eff = self.effective_models_dir(c);
+            roots.push(eff);
+        }
+        let def = self.models_dir();
+        if !roots.contains(&def) {
+            roots.push(def);
+        }
+        let fallback = self.voice_dir.join("models");
+        if !roots.contains(&fallback) {
+            roots.push(fallback);
+        }
+        roots
     }
 
     pub fn pocket_dir(&self) -> PathBuf {
@@ -225,11 +414,77 @@ impl VoiceManager {
     }
 
     pub fn parakeet_dir(&self) -> PathBuf {
+        self.parakeet_dir_for(None)
+    }
+
+    pub fn parakeet_dir_for(&self, cfg: Option<&VoiceConfig>) -> PathBuf {
+        for root in self.candidate_model_roots(cfg) {
+            let p = root.join(PARAKEET_DIR_NAME);
+            if p.join("tokens.txt").exists() {
+                return p;
+            }
+        }
         self.models_dir().join(PARAKEET_DIR_NAME)
+    }
+
+    pub fn parakeet_v3_dir_for(&self, cfg: Option<&VoiceConfig>) -> PathBuf {
+        for root in self.candidate_model_roots(cfg) {
+            let p = root.join(PARAKEET_V3_DIR_NAME);
+            if p.join("tokens.txt").exists() {
+                return p;
+            }
+        }
+        self.models_dir().join(PARAKEET_V3_DIR_NAME)
+    }
+
+    pub fn moonshine_dir_for(&self, cfg: Option<&VoiceConfig>) -> PathBuf {
+        let candidates = [
+            MOONSHINE_DIR_NAME,
+            "sherpa-onnx-moonshine-tiny-en-quantized-2026-02-27",
+            "sherpa-onnx-moonshine-base-en-int8",
+            "sherpa-onnx-moonshine-tiny-en-int8",
+        ];
+        for root in self.candidate_model_roots(cfg) {
+            for dir_name in candidates {
+                let p = root.join(dir_name);
+                if p.join("tokens.txt").exists() {
+                    return p;
+                }
+            }
+        }
+        self.models_dir().join(MOONSHINE_DIR_NAME)
+    }
+
+    pub fn sensevoice_dir_for(&self, cfg: Option<&VoiceConfig>) -> PathBuf {
+        let candidates = [
+            SENSEVOICE_DIR_NAME,
+            "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17",
+            "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17",
+            "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2025-09-09",
+        ];
+        for root in self.candidate_model_roots(cfg) {
+            for dir_name in candidates {
+                let p = root.join(dir_name);
+                if p.join("tokens.txt").exists() {
+                    return p;
+                }
+            }
+        }
+        self.models_dir().join(SENSEVOICE_DIR_NAME)
     }
 
     pub fn silero_vad_path(&self) -> PathBuf {
         self.models_dir().join("silero_vad.onnx")
+    }
+
+    pub fn silero_vad_path_for(&self, cfg: Option<&VoiceConfig>) -> PathBuf {
+        for root in self.candidate_model_roots(cfg) {
+            let p = root.join("silero_vad.onnx");
+            if p.exists() {
+                return p;
+            }
+        }
+        self.silero_vad_path()
     }
 
     pub fn whisper_server_path(&self) -> PathBuf {
@@ -241,28 +496,107 @@ impl VoiceManager {
     }
 
     pub fn whisper_model_path(&self) -> PathBuf {
-        for name in [
-            "ggml-small.en-q5_1.bin",
-            "ggml-small.en.bin",
-            "ggml-small.bin",
-            "ggml-base.en.bin",
-            "ggml-base.bin",
-            "ggml-tiny.en.bin",
-            "ggml-tiny.bin",
-        ] {
-            let p = self.whisper_dir.join(name);
-            if p.exists() && std::fs::metadata(&p).map(|m| m.len() > 10_000_000).unwrap_or(false) {
-                return p;
+        self.whisper_model_path_for(None)
+    }
+
+    pub fn whisper_model_path_for(&self, cfg: Option<&VoiceConfig>) -> PathBuf {
+        let prefer_multilingual = cfg
+            .map(|c| !c.language.eq_ignore_ascii_case("en"))
+            .unwrap_or(true);
+        let ordered: &[&str] = if prefer_multilingual {
+            &[
+                "ggml-large-v3-turbo-q5_0.bin",
+                "ggml-large-v3-turbo-q8_0.bin",
+                "ggml-large-v3-turbo.bin",
+                "ggml-small-q5_1.bin",
+                "ggml-small.bin",
+                "ggml-small.en-q5_1.bin",
+                "ggml-small.en.bin",
+                "ggml-base.bin",
+                "ggml-base.en.bin",
+                "ggml-tiny.bin",
+                "ggml-tiny.en.bin",
+            ]
+        } else {
+            &[
+                "ggml-large-v3-turbo-q5_0.bin",
+                "ggml-small.en-q5_1.bin",
+                "ggml-small-q5_1.bin",
+                "ggml-small.en.bin",
+                "ggml-small.bin",
+                "ggml-base.en.bin",
+                "ggml-base.bin",
+                "ggml-tiny.en.bin",
+                "ggml-tiny.bin",
+            ]
+        };
+
+        let mut search_dirs = Vec::new();
+        if let Some(c) = cfg {
+            let eff = self.effective_models_dir(c);
+            search_dirs.push(eff.join("whisper"));
+            search_dirs.push(eff);
+        }
+        search_dirs.push(self.whisper_dir.clone());
+
+        for dir in search_dirs {
+            for name in ordered {
+                let p = dir.join(name);
+                if p.exists()
+                    && std::fs::metadata(&p)
+                        .map(|m| m.len() > 10_000_000)
+                        .unwrap_or(false)
+                {
+                    return p;
+                }
             }
         }
-        self.whisper_dir.join("ggml-base.bin")
+        self.whisper_dir.join("ggml-large-v3-turbo-q5_0.bin")
     }
 
     pub fn is_parakeet_installed(&self) -> bool {
-        let p = self.parakeet_dir();
-        p.join("encoder.int8.onnx").exists()
-            && p.join("decoder.int8.onnx").exists()
-            && p.join("joiner.int8.onnx").exists()
+        self.is_parakeet_installed_for(None)
+    }
+
+    pub fn is_parakeet_installed_for(&self, cfg: Option<&VoiceConfig>) -> bool {
+        let p = self.parakeet_dir_for(cfg);
+        (p.join("encoder.int8.onnx").exists() || p.join("encoder.onnx").exists())
+            && (p.join("decoder.int8.onnx").exists() || p.join("decoder.onnx").exists())
+            && (p.join("joiner.int8.onnx").exists() || p.join("joiner.onnx").exists())
+            && p.join("tokens.txt").exists()
+    }
+
+    pub fn is_parakeet_v3_installed_for(&self, cfg: Option<&VoiceConfig>) -> bool {
+        let p = self.parakeet_v3_dir_for(cfg);
+        (p.join("encoder.int8.onnx").exists() || p.join("encoder.onnx").exists())
+            && (p.join("decoder.int8.onnx").exists() || p.join("decoder.onnx").exists())
+            && (p.join("joiner.int8.onnx").exists() || p.join("joiner.onnx").exists())
+            && p.join("tokens.txt").exists()
+    }
+
+    pub fn is_moonshine_installed_for(&self, cfg: Option<&VoiceConfig>) -> bool {
+        let p = self.moonshine_dir_for(cfg);
+        if !p.join("tokens.txt").exists() {
+            return false;
+        }
+        let v2_ok = (p.join("encoder_model.ort").exists()
+            || p.join("encoder_model.int8.onnx").exists()
+            || p.join("encoder_model.onnx").exists())
+            && (p.join("decoder_model_merged.ort").exists()
+                || p.join("decoder_model_merged.int8.onnx").exists()
+                || p.join("decoder_model_merged.onnx").exists());
+        let v1_ok = p.join("preprocess.onnx").exists()
+            && (p.join("encode.int8.onnx").exists() || p.join("encode.onnx").exists())
+            && (p.join("uncached_decode.int8.onnx").exists()
+                || p.join("uncached_decode.onnx").exists())
+            && (p.join("cached_decode.int8.onnx").exists()
+                || p.join("cached_decode.onnx").exists());
+        v2_ok || v1_ok
+    }
+
+    pub fn is_sensevoice_installed_for(&self, cfg: Option<&VoiceConfig>) -> bool {
+        let p = self.sensevoice_dir_for(cfg);
+        (p.join("model.int8.onnx").exists() || p.join("model.onnx").exists())
             && p.join("tokens.txt").exists()
     }
 
@@ -304,19 +638,28 @@ impl VoiceManager {
             && kdir.join("voices.bin").exists()
     }
 
-    pub fn is_pack_installed(&self) -> bool {
-        #[cfg(windows)]
-        let dll = self.bin_dir().join("sherpa-onnx-c-api.dll");
-        #[cfg(not(windows))]
-        let dll = self.bin_dir().join("libsherpa-onnx-c-api.so");
+    pub fn sherpa_runtime_lib_path(&self) -> PathBuf {
+        #[cfg(target_os = "windows")]
+        let name = "sherpa-onnx-c-api.dll";
+        #[cfg(target_os = "macos")]
+        let name = "libsherpa-onnx-c-api.dylib";
+        #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+        let name = "libsherpa-onnx-c-api.so";
+        self.bin_dir().join(name)
+    }
 
-        dll.exists()
+    pub fn is_pack_installed(&self) -> bool {
+        self.sherpa_runtime_lib_path().exists()
             && self.silero_vad_path().exists()
             && (self.is_pocket_installed() || self.is_kokoro_installed())
     }
 
     pub fn is_whisper_ready(&self) -> bool {
-        let model = self.whisper_model_path();
+        self.is_whisper_ready_for(None)
+    }
+
+    pub fn is_whisper_ready_for(&self, cfg: Option<&VoiceConfig>) -> bool {
+        let model = self.whisper_model_path_for(cfg);
         self.whisper_server_path().exists()
             && model.exists()
             && std::fs::metadata(&model)
@@ -325,7 +668,122 @@ impl VoiceManager {
     }
 
     pub fn is_stt_ready(&self) -> bool {
-        self.is_parakeet_installed() || self.is_whisper_ready()
+        self.is_stt_ready_for(None)
+    }
+
+    pub fn is_stt_ready_for(&self, cfg: Option<&VoiceConfig>) -> bool {
+        self.is_parakeet_installed_for(cfg)
+            || self.is_parakeet_v3_installed_for(cfg)
+            || self.is_moonshine_installed_for(cfg)
+            || self.is_sensevoice_installed_for(cfg)
+            || self.is_whisper_ready_for(cfg)
+    }
+
+    pub fn is_tier_installed(&self, tier: &str, cfg: Option<&VoiceConfig>) -> bool {
+        match tier {
+            "moonshine" => self.is_moonshine_installed_for(cfg),
+            "parakeet" => self.is_parakeet_installed_for(cfg),
+            "parakeet_v3" => self.is_parakeet_v3_installed_for(cfg),
+            "sensevoice" => self.is_sensevoice_installed_for(cfg),
+            "whisper" => self.is_whisper_ready_for(cfg),
+            _ => self.is_stt_ready_for(cfg),
+        }
+    }
+
+    /// Resolve which concrete STT tier will execute right now given `cfg`, installed models,
+    /// and hardware-adaptive defaults.
+    pub fn resolve_active_stt_tier(&self, cfg: &VoiceConfig) -> String {
+        let requested = cfg.stt_engine.trim().to_ascii_lowercase();
+        let (ram_gb, threads) = detect_system_ram_gb_and_threads();
+        let (recommended, _) = recommend_stt_tier(threads, ram_gb, &cfg.language);
+
+        if requested != "auto" && self.is_tier_installed(&requested, Some(cfg)) {
+            return requested;
+        }
+        if self.is_tier_installed(recommended, Some(cfg)) {
+            return recommended.to_string();
+        }
+        // Fallback priority across installed engines
+        let order: &[&str] = match cfg.language.trim().to_ascii_lowercase().as_str() {
+            "zh" | "ja" | "ko" | "yue" => &["sensevoice", "whisper", "parakeet_v3", "parakeet", "moonshine"],
+            "en" | "auto" | "" => &["parakeet", "parakeet_v3", "moonshine", "sensevoice", "whisper"],
+            _ => &["parakeet_v3", "whisper", "sensevoice", "parakeet", "moonshine"],
+        };
+        for &tier in order {
+            if self.is_tier_installed(tier, Some(cfg)) {
+                return tier.to_string();
+            }
+        }
+        if requested != "auto" {
+            requested
+        } else {
+            recommended.to_string()
+        }
+    }
+
+    pub fn build_stt_tier_catalog(&self, cfg: &VoiceConfig, recommended: &str) -> Vec<VoiceSttTierInfo> {
+        vec![
+            VoiceSttTierInfo {
+                id: "moonshine".to_string(),
+                name: "Moonshine v2 Quantized".to_string(),
+                tier_label: "Lightweight / Fast CPU".to_string(),
+                license: "MIT".to_string(),
+                languages: "English".to_string(),
+                size_mb: 106,
+                min_ram_gb: 4,
+                installed: self.is_moonshine_installed_for(Some(cfg)),
+                recommended: recommended == "moonshine",
+                description: "Compact 106 MB variable-length CPU model (no 30s padding). Ideal for 8 GB RAM laptops & low-core CPUs.".to_string(),
+            },
+            VoiceSttTierInfo {
+                id: "parakeet".to_string(),
+                name: "NVIDIA Parakeet-TDT 0.6B v2".to_string(),
+                tier_label: "High-Accuracy English".to_string(),
+                license: "CC-BY-4.0".to_string(),
+                languages: "English".to_string(),
+                size_mb: 460,
+                min_ram_gb: 8,
+                installed: self.is_parakeet_installed_for(Some(cfg)),
+                recommended: recommended == "parakeet",
+                description: "Ultra-accurate English FastConformer-TDT INT8 (~6% WER, native punctuation, near-zero silence hallucinations, 0 MB VRAM).".to_string(),
+            },
+            VoiceSttTierInfo {
+                id: "parakeet_v3".to_string(),
+                name: "NVIDIA Parakeet-TDT 0.6B v3".to_string(),
+                tier_label: "25 European Languages".to_string(),
+                license: "CC-BY-4.0".to_string(),
+                languages: "25 European languages (EN/ES/FR/DE/IT/PT/NL/PL...)".to_string(),
+                size_mb: 466,
+                min_ram_gb: 8,
+                installed: self.is_parakeet_v3_installed_for(Some(cfg)),
+                recommended: recommended == "parakeet_v3",
+                description: "Multilingual European FastConformer-TDT INT8 with automatic punctuation & high noise resilience (0 MB VRAM).".to_string(),
+            },
+            VoiceSttTierInfo {
+                id: "sensevoice".to_string(),
+                name: "SenseVoice-Small INT8".to_string(),
+                tier_label: "Fast Asian + English".to_string(),
+                license: "Apache-2.0".to_string(),
+                languages: "Auto-detect EN / ZH / JA / KO / YUE".to_string(),
+                size_mb: 158,
+                min_ram_gb: 6,
+                installed: self.is_sensevoice_installed_for(Some(cfg)),
+                recommended: recommended == "sensevoice",
+                description: "Fast 158 MB non-autoregressive multilingual CPU model with inverse text normalization for East Asian & mixed English speech.".to_string(),
+            },
+            VoiceSttTierInfo {
+                id: "whisper".to_string(),
+                name: "Whisper Large-v3-Turbo Q5_0".to_string(),
+                tier_label: "99+ Languages & Code-Switching".to_string(),
+                license: "MIT".to_string(),
+                languages: "99+ languages (incl. Tagalog, Hindi, Arabic, mixed)".to_string(),
+                size_mb: 574,
+                min_ram_gb: 8,
+                installed: self.is_whisper_ready_for(Some(cfg)),
+                recommended: recommended == "whisper",
+                description: "Broadest global language & accent coverage with dynamic Pulse workspace prompt conditioning (CPU-only).".to_string(),
+            },
+        ]
     }
 
     pub fn get_config(&self, db: &Database) -> VoiceConfig {
@@ -342,11 +800,34 @@ impl VoiceManager {
         } else {
             "pocket".to_string()
         };
-        let stt_engine = if cfg.stt_engine.trim().eq_ignore_ascii_case("whisper") {
-            "whisper".to_string()
-        } else {
-            "parakeet".to_string()
+        let stt_engine = match cfg.stt_engine.trim().to_ascii_lowercase().as_str() {
+            "moonshine" => "moonshine".to_string(),
+            "parakeet" => "parakeet".to_string(),
+            "parakeet_v3" => "parakeet_v3".to_string(),
+            "sensevoice" => "sensevoice".to_string(),
+            "whisper" => "whisper".to_string(),
+            _ => "auto".to_string(),
         };
+        let language = {
+            let trimmed = cfg.language.trim().to_ascii_lowercase();
+            if trimmed.is_empty() {
+                "auto".to_string()
+            } else {
+                trimmed.chars().take(16).collect()
+            }
+        };
+        let noise_suppression = DenoiseMode::from_str_lossy(&cfg.noise_suppression)
+            .as_str()
+            .to_string();
+        let turn_detection_mode = TurnDetectionMode::from_str_lossy(&cfg.turn_detection_mode)
+            .as_str()
+            .to_string();
+        let models_dir_override = cfg
+            .models_dir_override
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
         let audio_output_profile = match cfg.audio_output_profile.trim().to_ascii_lowercase().as_str() {
             "headphones" | "headset" => "headphones".to_string(),
             "speakers" | "speaker" => "speakers".to_string(),
@@ -361,6 +842,10 @@ impl VoiceManager {
         let clean = VoiceConfig {
             tts_engine,
             stt_engine,
+            language,
+            noise_suppression,
+            turn_detection_mode,
+            models_dir_override,
             audio_output_profile,
             barge_in_sensitivity,
             speed: cfg.speed.clamp(0.75, 1.40),
@@ -619,14 +1104,28 @@ impl VoiceManager {
 
     pub fn status(&self, db: &Database) -> VoiceStatus {
         let cfg = self.get_config(db);
+        let (ram_gb, threads) = detect_system_ram_gb_and_threads();
+        let (recommended, recommended_reason) = recommend_stt_tier(threads, ram_gb, &cfg.language);
+        let active_stt_engine = self.resolve_active_stt_tier(&cfg);
+        let eff_models_dir = self.effective_models_dir(&cfg);
+        let stt_tiers = self.build_stt_tier_catalog(&cfg, recommended);
         let rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
         VoiceStatus {
             pack_installed: self.is_pack_installed(),
             pocket_installed: self.is_pocket_installed(),
             jarvis_installed: self.is_jarvis_installed(),
             kokoro_installed: self.is_kokoro_installed(),
-            parakeet_installed: self.is_parakeet_installed(),
-            whisper_installed: self.is_stt_ready(),
+            parakeet_installed: self.is_parakeet_installed_for(Some(&cfg)),
+            parakeet_v3_installed: self.is_parakeet_v3_installed_for(Some(&cfg)),
+            moonshine_installed: self.is_moonshine_installed_for(Some(&cfg)),
+            sensevoice_installed: self.is_sensevoice_installed_for(Some(&cfg)),
+            whisper_installed: self.is_stt_ready_for(Some(&cfg)),
+            smart_turn_onnx_detected: detect_smart_turn_onnx(&eff_models_dir),
+            active_stt_engine,
+            recommended_stt_engine: recommended.to_string(),
+            recommended_reason,
+            resolved_models_dir: eff_models_dir.to_string_lossy().to_string(),
+            stt_tiers,
             downloading: rt.downloading,
             download_stage: rt.download_stage.clone(),
             download_percent: rt.download_percent,
@@ -736,47 +1235,336 @@ impl VoiceManager {
         result.map(|_| self.status(db))
     }
 
+    /// Download & install a single on-demand STT model tier (`moonshine` | `parakeet` | `parakeet_v3` | `sensevoice` | `whisper`)
+    /// with transparent disk sizes and size integrity checks (zero unused model bloat!).
+    pub async fn install_stt_tier(
+        &self,
+        app: &AppHandle,
+        db: &Database,
+        tier: &str,
+    ) -> Result<VoiceStatus, String> {
+        let normalized = tier.trim().to_ascii_lowercase();
+        if !matches!(
+            normalized.as_str(),
+            "moonshine" | "parakeet" | "parakeet_v3" | "sensevoice" | "whisper"
+        ) {
+            return Err(format!("Unknown STT tier: '{tier}'"));
+        }
+        {
+            let mut rt = self.runtime.lock().map_err(|e| e.to_string())?;
+            if rt.downloading {
+                return Err("A voice model download is already in progress.".to_string());
+            }
+            rt.downloading = true;
+            rt.download_stage = Some(format!("Preparing STT tier '{normalized}'..."));
+            rt.download_percent = 0.0;
+            rt.last_error = None;
+        }
+        self.emit_state(app, db);
+
+        let res = self.install_stt_tier_inner(app, db, &normalized).await;
+        {
+            let mut rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
+            rt.downloading = false;
+            match &res {
+                Ok(_) => {
+                    rt.download_stage = None;
+                    rt.download_percent = 100.0;
+                    rt.last_error = None;
+                }
+                Err(e) => {
+                    rt.download_stage = None;
+                    rt.last_error = Some(e.clone());
+                }
+            }
+        }
+        self.emit_state(app, db);
+        res.map(|_| self.status(db))
+    }
+
+    async fn ensure_sherpa_runtime_installed(
+        &self,
+        client: &reqwest::Client,
+        tmp_dir: &Path,
+        app: &AppHandle,
+        db: &Database,
+        pct_start: f32,
+        pct_end: f32,
+    ) -> Result<(), String> {
+        if self.sherpa_runtime_lib_path().exists() {
+            return Ok(());
+        }
+        let (rt_url, folder_name, lib_ext) = sherpa_runtime_asset();
+        let tar_p = tmp_dir.join("sherpa-runtime.tar.bz2");
+        self.download_file_with_progress(
+            client,
+            rt_url,
+            &tar_p,
+            app,
+            db,
+            "Downloading Cross-Platform CPU Voice Runtime (~19 MB)...",
+            pct_start,
+            pct_end,
+        )
+        .await?;
+        extract_tar_bz2(&tar_p, tmp_dir)?;
+        let unpacked = tmp_dir.join(folder_name);
+        for sub in ["bin", "lib"] {
+            let d = unpacked.join(sub);
+            if let Ok(entries) = std::fs::read_dir(&d) {
+                for entry in entries.flatten() {
+                    let p = entry.path();
+                    let name_str = p
+                        .file_name()
+                        .map(|n| n.to_string_lossy().to_string())
+                        .unwrap_or_default();
+                    let is_shared_lib = p.extension().and_then(|e| e.to_str()) == Some(lib_ext)
+                        || name_str.contains(&format!(".{lib_ext}."));
+                    if is_shared_lib {
+                        if let Some(name) = p.file_name() {
+                            let _ = std::fs::copy(&p, self.bin_dir().join(name));
+                        }
+                    }
+                }
+            }
+        }
+        let _ = std::fs::remove_file(&tar_p);
+        let _ = std::fs::remove_dir_all(&unpacked);
+        if !self.sherpa_runtime_lib_path().exists() {
+            return Err(format!(
+                "Voice runtime extraction did not produce {}",
+                self.sherpa_runtime_lib_path().display()
+            ));
+        }
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn download_stt_tier_assets(
+        &self,
+        client: &reqwest::Client,
+        tmp_dir: &Path,
+        app: &AppHandle,
+        db: &Database,
+        tier: &str,
+        pct_start: f32,
+        pct_end: f32,
+    ) -> Result<(), String> {
+        let cfg = self.get_config(db);
+        let dest_models = self.effective_models_dir(&cfg);
+        std::fs::create_dir_all(&dest_models).map_err(|e| e.to_string())?;
+
+        match tier {
+            "moonshine" => {
+                if !self.is_moonshine_installed_for(Some(&cfg)) {
+                    let tar_p = tmp_dir.join("moonshine-v2-en.tar.bz2");
+                    self.download_file_with_progress(
+                        client,
+                        MOONSHINE_MODEL_URL,
+                        &tar_p,
+                        app,
+                        db,
+                        "Downloading Moonshine v2 Quantized CPU STT (106 MB · MIT)...",
+                        pct_start,
+                        pct_end,
+                    )
+                    .await?;
+                    extract_tar_bz2(&tar_p, &dest_models)?;
+                    let _ = std::fs::remove_file(&tar_p);
+                }
+            }
+            "parakeet_v3" => {
+                if !self.is_parakeet_v3_installed_for(Some(&cfg)) {
+                    let tar_p = tmp_dir.join("parakeet-tdt-0.6b-v3-int8.tar.bz2");
+                    self.download_file_with_progress(
+                        client,
+                        PARAKEET_V3_MODEL_URL,
+                        &tar_p,
+                        app,
+                        db,
+                        "Downloading NVIDIA Parakeet-TDT 0.6B v3 (466 MB · 25 European Languages)...",
+                        pct_start,
+                        pct_end,
+                    )
+                    .await?;
+                    extract_tar_bz2(&tar_p, &dest_models)?;
+                    let _ = std::fs::remove_file(&tar_p);
+                }
+            }
+            "sensevoice" => {
+                if !self.is_sensevoice_installed_for(Some(&cfg)) {
+                    let tar_p = tmp_dir.join("sensevoice-small-int8.tar.bz2");
+                    self.download_file_with_progress(
+                        client,
+                        SENSEVOICE_MODEL_URL,
+                        &tar_p,
+                        app,
+                        db,
+                        "Downloading SenseVoice-Small INT8 Multilingual (158 MB · Apache-2.0)...",
+                        pct_start,
+                        pct_end,
+                    )
+                    .await?;
+                    extract_tar_bz2(&tar_p, &dest_models)?;
+                    let _ = std::fs::remove_file(&tar_p);
+                }
+            }
+            "whisper" => {
+                std::fs::create_dir_all(&self.whisper_dir).map_err(|e| e.to_string())?;
+                let mid = pct_start + (pct_end - pct_start) * 0.15;
+                if !self.whisper_server_path().exists() {
+                    #[cfg(windows)]
+                    {
+                        let zip_p = tmp_dir.join("whisper-bin-x64.zip");
+                        self.download_file_with_progress(
+                            client,
+                            WHISPER_BIN_URL,
+                            &zip_p,
+                            app,
+                            db,
+                            "Downloading Whisper CPU speech server (3.6 MB)...",
+                            pct_start,
+                            mid,
+                        )
+                        .await?;
+                        extract_zip_into(&zip_p, &self.whisper_dir)?;
+                        let rel_dir = self.whisper_dir.join("Release");
+                        if rel_dir.is_dir() {
+                            if let Ok(entries) = std::fs::read_dir(&rel_dir) {
+                                for entry in entries.flatten() {
+                                    let src = entry.path();
+                                    if src.is_file() {
+                                        if let Some(name) = src.file_name() {
+                                            let _ = std::fs::copy(&src, self.whisper_dir.join(name));
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        let _ = std::fs::remove_file(&zip_p);
+                    }
+                    #[cfg(not(windows))]
+                    {
+                        // On macOS/Linux check PATH for `whisper-server` or guide offline placement cleanly
+                        let has_path_bin = Command::new("which")
+                            .arg("whisper-server")
+                            .output()
+                            .map(|o| o.status.success())
+                            .unwrap_or(false);
+                        if !has_path_bin {
+                            return Err(
+                                "Install `whisper-server` (e.g. `brew install whisper-cpp` or build whisper.cpp) or select an in-process ONNX tier (Parakeet / Moonshine / SenseVoice) which downloads automatically on macOS & Linux."
+                                    .to_string(),
+                            );
+                        }
+                    }
+                }
+                let (ram_gb, _) = detect_system_ram_gb_and_threads();
+                let (model_url, model_file, label) = if ram_gb < 10 {
+                    (
+                        WHISPER_SMALL_MULTI_URL,
+                        "ggml-small-q5_1.bin",
+                        "Downloading Whisper Small Q5_1 Multilingual (190 MB · 99+ Languages)...",
+                    )
+                } else {
+                    (
+                        WHISPER_TURBO_MODEL_URL,
+                        "ggml-large-v3-turbo-q5_0.bin",
+                        "Downloading Whisper Large-v3-Turbo Q5_0 (574 MB · 99+ Languages)...",
+                    )
+                };
+                let model_dest = self.whisper_dir.join(model_file);
+                if !model_dest.exists()
+                    || std::fs::metadata(&model_dest)
+                        .map(|m| m.len() < 10_000_000)
+                        .unwrap_or(true)
+                {
+                    self.download_file_with_progress(
+                        client,
+                        model_url,
+                        &model_dest,
+                        app,
+                        db,
+                        label,
+                        mid,
+                        pct_end,
+                    )
+                    .await?;
+                }
+            }
+            _ => {
+                // Default: Parakeet-TDT-0.6B-v2 INT8
+                if !self.is_parakeet_installed_for(Some(&cfg)) {
+                    let tar_p = tmp_dir.join("parakeet-tdt-0.6b-v2-int8.tar.bz2");
+                    self.download_file_with_progress(
+                        client,
+                        PARAKEET_MODEL_URL,
+                        &tar_p,
+                        app,
+                        db,
+                        "Downloading NVIDIA Parakeet-TDT 0.6B v2 (460 MB · Ultra-Accurate English)...",
+                        pct_start,
+                        pct_end,
+                    )
+                    .await?;
+                    extract_tar_bz2(&tar_p, &dest_models)?;
+                    let _ = std::fs::remove_file(&tar_p);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    async fn install_stt_tier_inner(
+        &self,
+        app: &AppHandle,
+        db: &Database,
+        tier: &str,
+    ) -> Result<(), String> {
+        let tmp_dir = self.voice_dir.join("tmp");
+        std::fs::create_dir_all(&tmp_dir).map_err(|e| e.to_string())?;
+        let client = reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(20))
+            .timeout(Duration::from_secs(900))
+            .build()
+            .map_err(|e| e.to_string())?;
+
+        let start_pct = if tier != "whisper" && !self.sherpa_runtime_lib_path().exists() {
+            self.ensure_sherpa_runtime_installed(&client, &tmp_dir, app, db, 0.0, 20.0)
+                .await?;
+            20.0
+        } else {
+            0.0
+        };
+        if !self.silero_vad_path().exists() {
+            self.download_file_with_progress(
+                &client,
+                SILERO_VAD_URL,
+                &self.silero_vad_path(),
+                app,
+                db,
+                "Downloading Silero VAD speech detector...",
+                start_pct,
+                start_pct + 5.0,
+            )
+            .await?;
+        }
+        self.download_stt_tier_assets(&client, &tmp_dir, app, db, tier, start_pct + 5.0, 100.0)
+            .await
+    }
+
     async fn install_voice_pack_inner(&self, app: &AppHandle, db: &Database) -> Result<(), String> {
         let tmp_dir = self.voice_dir.join("tmp");
         std::fs::create_dir_all(&tmp_dir).map_err(|e| e.to_string())?;
         let client = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(20))
-            .timeout(Duration::from_secs(600))
+            .timeout(Duration::from_secs(900))
             .build()
             .map_err(|e| e.to_string())?;
 
-        // Step 1: sherpa-onnx v1.13.8 CPU runtime DLLs (19.5 MB)
-        if !self.bin_dir().join("sherpa-onnx-c-api.dll").exists() {
-            let tar_p = tmp_dir.join("sherpa-runtime.tar.bz2");
-            self.download_file_with_progress(
-                &client,
-                SHERPA_RUNTIME_URL,
-                &tar_p,
-                app,
-                db,
-                "Downloading CPU Voice Runtime (19 MB)...",
-                0.0,
-                16.0,
-            )
+        // Step 1: Cross-platform sherpa-onnx v1.13.8 CPU runtime library (Windows/macOS/Linux)
+        self.ensure_sherpa_runtime_installed(&client, &tmp_dir, app, db, 0.0, 16.0)
             .await?;
-            extract_tar_bz2(&tar_p, &tmp_dir)?;
-            let unpacked = tmp_dir.join("sherpa-onnx-v1.13.8-win-x64-shared-MD-Release");
-            for sub in ["bin", "lib"] {
-                let d = unpacked.join(sub);
-                if let Ok(entries) = std::fs::read_dir(&d) {
-                    for entry in entries.flatten() {
-                        let p = entry.path();
-                        if p.extension().and_then(|e| e.to_str()) == Some("dll") {
-                            if let Some(name) = p.file_name() {
-                                let _ = std::fs::copy(&p, self.bin_dir().join(name));
-                            }
-                        }
-                    }
-                }
-            }
-            let _ = std::fs::remove_file(&tar_p);
-            let _ = std::fs::remove_dir_all(&unpacked);
-        }
 
         // Step 2: Silero VAD (0.6 MB)
         if !self.silero_vad_path().exists() {
@@ -913,26 +1701,14 @@ impl VoiceManager {
                 .await;
         }
 
-        // Step 6: NVIDIA Parakeet-TDT-0.6B-v2 INT8 (In-Process CPU ASR, #1 English WER 6.05%, 0 MB GPU VRAM!)
-        if !self.is_parakeet_installed() {
-            let tar_p = tmp_dir.join("parakeet-tdt-0.6b-v2-int8.tar.bz2");
-            self.download_file_with_progress(
-                &client,
-                PARAKEET_MODEL_URL,
-                &tar_p,
-                app,
-                db,
-                "Downloading NVIDIA Parakeet-TDT 0.6B Speech Recognition (460 MB · Ultra-Accurate)...",
-                66.0,
-                92.0,
-            )
+        // Step 6: Hardware- & language-adaptive primary STT tier (0 MB GPU VRAM, zero forced bloat!)
+        let cfg_now = self.get_config(db);
+        let target_tier = self.resolve_active_stt_tier(&cfg_now);
+        self.download_stt_tier_assets(&client, &tmp_dir, app, db, &target_tier, 66.0, 94.0)
             .await?;
-            extract_tar_bz2(&tar_p, &self.models_dir())?;
-            let _ = std::fs::remove_file(&tar_p);
-        }
 
         // Optional Kokoro fallback download ONLY if explicitly selected & missing
-        if self.get_config(db).tts_engine == "kokoro" && !self.is_kokoro_installed() {
+        if cfg_now.tts_engine == "kokoro" && !self.is_kokoro_installed() {
             let tar_p = tmp_dir.join("kokoro-fp32.tar.bz2");
             self.download_file_with_progress(
                 &client,
@@ -941,59 +1717,12 @@ impl VoiceManager {
                 app,
                 db,
                 "Downloading Kokoro-82M British Neural Voice (ONNX fallback)...",
-                92.0,
-                95.0,
+                94.0,
+                100.0,
             )
             .await?;
             extract_tar_bz2(&tar_p, &self.models_dir())?;
             let _ = std::fs::remove_file(&tar_p);
-        }
-
-        // Optional Whisper CPU fallback binary only if user explicitly selected Whisper
-        if self.get_config(db).stt_engine == "whisper" && !self.whisper_server_path().exists() {
-            std::fs::create_dir_all(&self.whisper_dir).map_err(|e| e.to_string())?;
-            let zip_p = tmp_dir.join("whisper-bin-x64.zip");
-            self.download_file_with_progress(
-                &client,
-                WHISPER_BIN_URL,
-                &zip_p,
-                app,
-                db,
-                "Downloading Whisper CPU speech server (3.6 MB)...",
-                95.0,
-                97.0,
-            )
-            .await?;
-            extract_zip_into(&zip_p, &self.whisper_dir)?;
-            let rel_dir = self.whisper_dir.join("Release");
-            if rel_dir.is_dir() {
-                if let Ok(entries) = std::fs::read_dir(&rel_dir) {
-                    for entry in entries.flatten() {
-                        let src = entry.path();
-                        if src.is_file() {
-                            if let Some(name) = src.file_name() {
-                                let _ = std::fs::copy(&src, self.whisper_dir.join(name));
-                            }
-                        }
-                    }
-                }
-            }
-            let _ = std::fs::remove_file(&zip_p);
-        }
-
-        if self.get_config(db).stt_engine == "whisper" && !self.whisper_model_path().exists() {
-            std::fs::create_dir_all(&self.whisper_dir).map_err(|e| e.to_string())?;
-            self.download_file_with_progress(
-                &client,
-                "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.en-q5_1.bin",
-                &self.whisper_dir.join("ggml-small.en-q5_1.bin"),
-                app,
-                db,
-                "Downloading Whisper Small English Q5_1 model (190 MB)...",
-                97.0,
-                100.0,
-            )
-            .await?;
         }
 
         Ok(())
@@ -1150,7 +1879,80 @@ impl VoiceManager {
         out
     }
 
-    /// Record a short diagnostic clip (default 3.5s) through the EXACT live Studio Mic DSP + VAD + Parakeet/Whisper
+    /// Build an in-process `UniversalOfflineAsrEngine` for the specified tier (`parakeet`,
+    /// `parakeet_v3`, `moonshine`, `sensevoice`). Returns `Ok(None)` when `"whisper"` is active.
+    pub fn create_asr_engine_for_tier(
+        &self,
+        sherpa: Arc<SherpaRuntime>,
+        tier: &str,
+        cfg: &VoiceConfig,
+        num_threads: i32,
+    ) -> Result<Option<UniversalOfflineAsrEngine>, String> {
+        match tier {
+            "moonshine" => {
+                let dir = self.moonshine_dir_for(Some(cfg));
+                UniversalOfflineAsrEngine::new_moonshine(sherpa, &dir, num_threads).map(Some)
+            }
+            "parakeet_v3" => {
+                let dir = self.parakeet_v3_dir_for(Some(cfg));
+                UniversalOfflineAsrEngine::new_parakeet(sherpa, &dir, num_threads, "parakeet_v3")
+                    .map(Some)
+            }
+            "sensevoice" => {
+                let dir = self.sensevoice_dir_for(Some(cfg));
+                UniversalOfflineAsrEngine::new_sensevoice(sherpa, &dir, num_threads, &cfg.language)
+                    .map(Some)
+            }
+            "parakeet" => {
+                let dir = self.parakeet_dir_for(Some(cfg));
+                UniversalOfflineAsrEngine::new_parakeet(sherpa, &dir, num_threads, "parakeet")
+                    .map(Some)
+            }
+            "whisper" => Ok(None),
+            _ => Ok(None),
+        }
+    }
+
+    /// Build active ASR engine for offline WAV benchmarking (`eval.rs`).
+    pub fn build_eval_asr_engine(
+        &self,
+        cfg: &VoiceConfig,
+    ) -> Result<(String, Option<UniversalOfflineAsrEngine>), String> {
+        let tier = self.resolve_active_stt_tier(cfg);
+        if tier == "whisper" {
+            return Ok((tier, None));
+        }
+        let sherpa = self.load_sherpa_runtime()?;
+        let p_threads = std::thread::available_parallelism()
+            .map(|n| (n.get() / 2).clamp(2, 4) as i32)
+            .unwrap_or(4);
+        let engine = self.create_asr_engine_for_tier(sherpa, &tier, cfg, p_threads)?;
+        Ok((tier, engine))
+    }
+
+    /// Expose Whisper HTTP transcription with dynamic workspace `initial_prompt` & `language`
+    /// for both live listening and the local WAV evaluation harness.
+    pub fn transcribe_pcm_via_whisper_with_opts(
+        &self,
+        samples: &[f32],
+        language: &str,
+        prompt: &str,
+    ) -> Result<String, String> {
+        transcribe_pcm_via_whisper_server_opts(samples, language, prompt)
+    }
+
+    /// Pick an optional secondary installed STT tier for Two-Pass Confidence Escalation
+    /// (prefers stronger multilingual engine different from `primary_tier`).
+    fn select_escalation_tier(&self, primary_tier: &str, cfg: &VoiceConfig) -> Option<String> {
+        for cand in ["whisper", "sensevoice", "parakeet_v3", "parakeet"] {
+            if cand != primary_tier && self.is_tier_installed(cand, Some(cfg)) {
+                return Some(cand.to_string());
+            }
+        }
+        None
+    }
+
+    /// Record a short diagnostic clip (default 3.5s) through the EXACT live Studio Mic DSP + Denoise + VAD + Active STT + Vocab Repair
     /// pipeline and report signal health (Peak dBFS, Noise Floor, SNR) + exact recognized transcript!
     pub fn test_microphone_asr(
         &self,
@@ -1261,12 +2063,20 @@ impl VoiceManager {
         let noise_floor_dbfs = 20.0 * floor_rms.log10();
         let snr_db = (20.0 * (speech_rms / floor_rms).log10()).clamp(0.0, 80.0);
 
+        let denoise_mode = DenoiseMode::from_str_lossy(&cfg.noise_suppression);
+        let cleaned_capture = if denoise_mode != DenoiseMode::Off {
+            let mut den = SpectralDenoiser::new();
+            den.process_clip_offline(&captured, denoise_mode)
+        } else {
+            captured.clone()
+        };
+
         let mut vad_segments = 0usize;
         let mut segments: Vec<Vec<f32>> = Vec::new();
         if let Ok(sherpa) = self.load_sherpa_runtime() {
-            if let Ok(vad) = SileroVadEngine::new(sherpa, &self.silero_vad_path()) {
+            if let Ok(vad) = SileroVadEngine::new(sherpa, &self.silero_vad_path_for(Some(&cfg))) {
                 let mut preamp = AdaptiveMicPreamp::new();
-                let mut leveled = captured.clone();
+                let mut leveled = cleaned_capture.clone();
                 preamp.process_in_place(&mut leveled);
                 for win in leveled.chunks_exact(512) {
                     vad.accept_512(win);
@@ -1279,43 +2089,59 @@ impl VoiceManager {
 
         let audio_for_asr = if !segments.is_empty() {
             prepare_speech_for_asr(&segments).unwrap_or_else(|| {
-                prepare_speech_for_asr(std::slice::from_ref(&captured)).unwrap_or(captured.clone())
+                prepare_speech_for_asr(std::slice::from_ref(&cleaned_capture))
+                    .unwrap_or(cleaned_capture.clone())
             })
         } else {
-            prepare_speech_for_asr(std::slice::from_ref(&captured)).unwrap_or(captured.clone())
+            prepare_speech_for_asr(std::slice::from_ref(&cleaned_capture))
+                .unwrap_or(cleaned_capture.clone())
         };
 
-        let want_parakeet = cfg.stt_engine != "whisper" && self.is_parakeet_installed();
-        let stt_label = if want_parakeet {
-            "parakeet".to_string()
+        let vocab = if cfg.dynamic_vocab_biasing {
+            PulseVocabularySnapshot::from_database(db)
         } else {
-            "whisper".to_string()
+            PulseVocabularySnapshot::builtin_only()
         };
+        let active_tier = self.resolve_active_stt_tier(&cfg);
+        let stt_label = active_tier.clone();
 
         let t0 = Instant::now();
         let raw_transcript = if peak < 0.0015 {
             String::new()
-        } else if want_parakeet {
+        } else if active_tier != "whisper" && self.is_tier_installed(&active_tier, Some(&cfg)) {
             let rt = self.load_sherpa_runtime()?;
             let p_threads = std::thread::available_parallelism()
                 .map(|n| (n.get() / 2).clamp(2, 4) as i32)
                 .unwrap_or(4);
-            let pk = ParakeetAsrEngine::new(rt, &self.parakeet_dir(), p_threads)?;
-            pk.transcribe_16k(&audio_for_asr)?
+            if let Some(engine) =
+                self.create_asr_engine_for_tier(rt, &active_tier, &cfg, p_threads)?
+            {
+                engine.transcribe_16k(&audio_for_asr)?
+            } else {
+                transcribe_pcm_via_whisper_server_opts(
+                    &audio_for_asr,
+                    &cfg.language,
+                    &vocab.build_whisper_prompt(),
+                )?
+            }
         } else {
-            transcribe_pcm_via_whisper_server(&audio_for_asr)?
+            transcribe_pcm_via_whisper_server_opts(
+                &audio_for_asr,
+                &cfg.language,
+                &vocab.build_whisper_prompt(),
+            )?
         };
         let asr_ms = t0.elapsed().as_millis() as u64;
-        let transcript = fix_pulse_asr_terms(&raw_transcript);
+        let (transcript, _) = repair_transcript_with_vocab(&raw_transcript, &vocab);
 
         let diagnosis = if peak < 0.0015 {
-            format!("Microphone '{device_name}' captured near-silence ({peak_dbfs:.1} dBFS). Check Windows mute or choose another input device.")
+            format!("Microphone '{device_name}' captured near-silence ({peak_dbfs:.1} dBFS). Check OS microphone mute or permissions, or choose another input device.")
         } else if snr_db < 8.0 {
-            format!("Low voice-to-noise ratio ({snr_db:.1} dB SNR, floor {noise_floor_dbfs:.1} dBFS). Speak closer or select a cleaner mic.")
+            format!("Low voice-to-noise ratio ({snr_db:.1} dB SNR, floor {noise_floor_dbfs:.1} dBFS). Try 'Strong' noise suppression or speak closer.")
         } else if transcript.is_empty() {
-            format!("Audio received ({peak_dbfs:.1} dBFS, {snr_db:.1} dB SNR) but no clear English words were detected — try speaking a full phrase.")
+            format!("Audio received ({peak_dbfs:.1} dBFS, {snr_db:.1} dB SNR) on '{stt_label}' but no speech words were recognized — check selected language or speak a full phrase.")
         } else {
-            format!("Crystal clear ({peak_dbfs:.1} dBFS, {snr_db:.1} dB SNR, {native_rate} Hz {native_ch}ch -> 16 kHz Sinc, {asr_ms} ms).")
+            format!("Crystal clear via {stt_label} ({peak_dbfs:.1} dBFS, {snr_db:.1} dB SNR, {native_rate} Hz {native_ch}ch -> 16 kHz Sinc + Denoise, {asr_ms} ms).")
         };
 
         Ok(VoiceMicTestResult {
@@ -1393,13 +2219,13 @@ impl VoiceManager {
         Ok(())
     }
 
-    /// Ensure the warm CPU-only `whisper-server.exe` is running on `127.0.0.1:41941` (`0 MB VRAM`).
-    async fn ensure_whisper_server(&self) -> Result<(), String> {
+    /// Ensure the warm CPU-only `whisper-server` is running on `127.0.0.1:41941` (`0 MB VRAM`).
+    async fn ensure_whisper_server(&self, cfg: &VoiceConfig) -> Result<(), String> {
         let bin = self.whisper_server_path();
-        let model = self.whisper_model_path();
+        let model = self.whisper_model_path_for(Some(cfg));
         if !bin.exists() || !model.exists() {
             return Err(
-                "Whisper CPU speech engine not found in AppData/whisper. Open Studio Video Intelligence or install the Voice Pack first."
+                "Whisper CPU speech engine not installed yet. Install the Whisper tier in Settings -> Voice first."
                     .to_string(),
             );
         }
@@ -1423,6 +2249,18 @@ impl VoiceManager {
         let log_file = std::fs::File::create(&log_path).map_err(|e| e.to_string())?;
         let log_err = log_file.try_clone().map_err(|e| e.to_string())?;
 
+        let model_fname = model
+            .file_name()
+            .map(|n| n.to_string_lossy().to_ascii_lowercase())
+            .unwrap_or_default();
+        let whisper_lang = if model_fname.contains(".en") {
+            "en".to_string()
+        } else if cfg.language.trim().is_empty() {
+            "auto".to_string()
+        } else {
+            cfg.language.trim().to_ascii_lowercase()
+        };
+
         let mut cmd = Command::new(&bin);
         cmd.current_dir(&self.whisper_dir)
             .args([
@@ -1435,7 +2273,7 @@ impl VoiceManager {
                 "-t",
                 &threads.to_string(),
                 "-l",
-                "en",
+                &whisper_lang,
                 "-bs",
                 "2",
                 "--suppress-nst",
@@ -1847,17 +2685,22 @@ impl VoiceManager {
         Ok(())
     }
 
-    /// Start native `cpal` 16 kHz microphone loop + Silero VAD + `"Hey Darwin"` Keyword Spotter!
+    /// Start native `cpal` 16 kHz microphone loop + Spectral Denoiser + Pre-Roll + Smart Turn + Universal Tiered STT!
     fn start_mic_pipeline(&self, app: AppHandle, db: Database) -> Result<(), String> {
         // Stop any existing mic loop cleanly first
         self.stop_mic_pipeline();
 
         let sherpa = self.load_sherpa_runtime()?;
-        let vad_path = self.silero_vad_path();
-        let parakeet_dir = self.parakeet_dir();
-        let parakeet_ready = self.is_parakeet_installed();
         let cfg = self.get_config(&db);
-        let want_parakeet = cfg.stt_engine != "whisper" && parakeet_ready;
+        let vad_path = self.silero_vad_path_for(Some(&cfg));
+        let active_tier = self.resolve_active_stt_tier(&cfg);
+        let escalation_tier = if cfg.two_pass_escalation {
+            self.select_escalation_tier(&active_tier, &cfg)
+        } else {
+            None
+        };
+        let init_turn_mode = TurnDetectionMode::from_str_lossy(&cfg.turn_detection_mode);
+        let cfg_for_worker = cfg.clone();
 
         let preferred_input_device = cfg.input_device.clone();
 
@@ -1872,7 +2715,14 @@ impl VoiceManager {
                 let p_threads = std::thread::available_parallelism()
                     .map(|n| (n.get() / 2).clamp(2, 4) as i32)
                     .unwrap_or(4);
-                let vad = match SileroVadEngine::new(sherpa.clone(), &vad_path) {
+                let vad = match SileroVadEngine::new_with_params(
+                    sherpa.clone(),
+                    &vad_path,
+                    0.42,
+                    init_turn_mode.vad_min_silence_secs(),
+                    0.16,
+                    20.0,
+                ) {
                     Ok(v) => v,
                     Err(e) => {
                         let _ = init_tx.send(Err(e));
@@ -1884,17 +2734,39 @@ impl VoiceManager {
                 let barge_vad =
                     SileroVadEngine::new_with_params(sherpa.clone(), &vad_path, 0.42, 0.04, 0.04, 8.0)
                         .ok();
-                let parakeet = if want_parakeet {
-                    match ParakeetAsrEngine::new(sherpa.clone(), &parakeet_dir, p_threads) {
-                        Ok(p) => Some(p),
+                let primary_asr: Option<UniversalOfflineAsrEngine> = if active_tier != "whisper" {
+                    match self_mgr.create_asr_engine_for_tier(
+                        sherpa.clone(),
+                        &active_tier,
+                        &cfg_for_worker,
+                        p_threads,
+                    ) {
+                        Ok(engine) => engine,
                         Err(e) => {
-                            eprintln!("Parakeet-TDT init warning (falling back to Whisper): {e}");
+                            eprintln!(
+                                "Primary STT tier '{active_tier}' init warning (falling back to Whisper if ready): {e}"
+                            );
                             None
                         }
                     }
                 } else {
                     None
                 };
+                let escalation_asr: Option<UniversalOfflineAsrEngine> = escalation_tier
+                    .as_deref()
+                    .filter(|t| *t != "whisper")
+                    .and_then(|t| {
+                        self_mgr
+                            .create_asr_engine_for_tier(
+                                sherpa.clone(),
+                                t,
+                                &cfg_for_worker,
+                                p_threads.min(2),
+                            )
+                            .ok()
+                            .flatten()
+                    });
+                let escalation_uses_whisper = escalation_tier.as_deref() == Some("whisper");
 
                 let (pcm_tx, pcm_rx) = mpsc::sync_channel::<Vec<f32>>(96);
                 let mic_stream_errored = Arc::new(AtomicBool::new(false));
@@ -2013,6 +2885,15 @@ impl VoiceManager {
                 let mut vad_buf: Vec<f32> = Vec::with_capacity(2048);
                 let mut barge_vad_buf: Vec<f32> = Vec::with_capacity(2048);
                 let mut mic_hpf = MicHighPass::new(16000.0, 80.0);
+                let mut spectral_denoiser = SpectralDenoiser::new();
+                let mut smart_turn = SmartTurnController::new();
+                let mut pending_interim_text: Option<String> = None;
+                let mut cached_vocab = if cfg_for_worker.dynamic_vocab_biasing {
+                    PulseVocabularySnapshot::from_database(&db)
+                } else {
+                    PulseVocabularySnapshot::builtin_only()
+                };
+                let mut last_vocab_refresh = Instant::now();
                 let mut mic_preamp = AdaptiveMicPreamp::new();
                 let mut aec = DuplexEchoCanceller::new();
                 let mut pre_roll = PreRollRingBuffer::new(17_600); // 1,100 ms @ 16 kHz zero-lost-word buffer
@@ -2222,9 +3103,13 @@ impl VoiceManager {
                                 vad.reset();
                                 vad_buf.clear();
                                 vad_speech_started_at = None;
+                                smart_turn.reset();
+                                pending_interim_text = None;
                             }
                         } else {
                             vad_speech_started_at = None;
+                            smart_turn.reset();
+                            pending_interim_text = None;
                         }
                         prev_state = state.clone();
                     }
@@ -2564,13 +3449,76 @@ impl VoiceManager {
                         }
                     }
 
-                    // Studio Mic Front-End v3: when WebRTC AEC3 + WASAPI Loopback are active, feed the
-                    // echo-cancelled & noise-suppressed signal so YouTube/Spotify/system audio is stripped
-                    // out BEFORE Silero VAD + Parakeet-TDT-0.6B-v2 recognize your voice!
-                    if has_aec3 && has_loopback && !aec3_cleaned.is_empty() {
+                    // Studio Mic Front-End v4 (Cross-Platform 0 MB VRAM):
+                    // 1) When WebRTC AEC3 + WASAPI Loopback are active, feed echo-cancelled audio.
+                    // 2) Apply lightweight pure-Rust CPU SpectralDenoiser automatically when AEC3
+                    //    noise suppression is not already active (macOS, Linux, non-loopback Windows)
+                    //    or when user selects "strong" mode for noisy fans/keyboards.
+                    let cfg_loop = self_mgr.get_config(&db);
+                    let aec3_cleaned_used = has_aec3 && has_loopback && !aec3_cleaned.is_empty();
+                    if aec3_cleaned_used {
                         chunk = aec3_cleaned;
                     }
+                    let denoise_mode = DenoiseMode::from_str_lossy(&cfg_loop.noise_suppression);
+                    if SpectralDenoiser::should_engage(denoise_mode, aec3_cleaned_used) {
+                        chunk = spectral_denoiser.process_chunk(&chunk, denoise_mode);
+                    }
                     mic_preamp.process_in_place(&mut chunk);
+
+                    // Refresh dynamic Pulse workspace vocabulary every 12 seconds (zero per-frame DB load)
+                    if last_vocab_refresh.elapsed() >= Duration::from_secs(12) {
+                        last_vocab_refresh = Instant::now();
+                        cached_vocab = if cfg_loop.dynamic_vocab_biasing {
+                            PulseVocabularySnapshot::from_database(&db)
+                        } else {
+                            PulseVocabularySnapshot::builtin_only()
+                        };
+                    }
+
+                    let run_stt_pass = |audio: &[f32],
+                                        cfg_ref: &VoiceConfig,
+                                        vocab_ref: &PulseVocabularySnapshot|
+                     -> Result<String, String> {
+                        let whisper_prompt = vocab_ref.build_whisper_prompt();
+                        let primary_res = if let Some(ref eng) = primary_asr {
+                            eng.transcribe_16k(audio)
+                        } else {
+                            transcribe_pcm_via_whisper_server_opts(
+                                audio,
+                                &cfg_ref.language,
+                                &whisper_prompt,
+                            )
+                        };
+                        let audio_secs = audio.len() as f32 / 16000.0;
+                        match primary_res {
+                            Ok(ref text)
+                                if cfg_ref.two_pass_escalation
+                                    && looks_low_confidence_for_escalation(text, audio_secs) =>
+                            {
+                                let escalated = if let Some(ref esc) = escalation_asr {
+                                    esc.transcribe_16k(audio).ok()
+                                } else if escalation_uses_whisper {
+                                    transcribe_pcm_via_whisper_server_opts(
+                                        audio,
+                                        &cfg_ref.language,
+                                        &whisper_prompt,
+                                    )
+                                    .ok()
+                                } else {
+                                    None
+                                };
+                                if let Some(better) = escalated {
+                                    if !better.trim().is_empty()
+                                        && !is_whisper_noise_hallucination(&better)
+                                    {
+                                        return Ok(better);
+                                    }
+                                }
+                                Ok(text.clone())
+                            }
+                            other => other,
+                        }
+                    };
 
                     let rms = compute_rms(&chunk);
                     if last_amp_emit.elapsed() >= Duration::from_millis(50)
@@ -2588,7 +3536,7 @@ impl VoiceManager {
                         );
                     }
 
-                    // Mode A: Standby — crash-proof Silero VAD + Parakeet wake-phrase listener!
+                    // Mode A: Standby — crash-proof Silero VAD + Pre-Roll + Universal STT wake-phrase listener!
                     // Supports standalone "Hey Darwin" wake AND one-shot "Hey Darwin, open Telegram".
                     if state == "standby" {
                         vad_buf.extend_from_slice(&chunk);
@@ -2596,8 +3544,10 @@ impl VoiceManager {
                             let win: Vec<f32> = vad_buf.drain(..512).collect();
                             vad.accept_512(&win);
                         }
+                        let speech_now = vad.is_speech_detected();
+                        smart_turn.observe_audio(&chunk, speech_now);
 
-                        if vad.is_speech_detected() {
+                        if speech_now {
                             let started = *vad_speech_started_at.get_or_insert_with(Instant::now);
                             if started.elapsed() >= Duration::from_millis(10_500) {
                                 vad.flush();
@@ -2608,32 +3558,36 @@ impl VoiceManager {
                         }
 
                         let segments = vad.pop_segments();
-                        if !segments.is_empty() {
+                        if let Some(turn_segments) =
+                            smart_turn.ingest_segments(segments, TurnDetectionMode::Fast, None)
+                        {
                             vad_speech_started_at = None;
-                            let raw_speech_len: usize = segments.iter().map(|s| s.len()).sum();
+                            let raw_speech_len: usize = turn_segments.iter().map(|s| s.len()).sum();
                             if (3_200..=112_000).contains(&raw_speech_len) {
-                                if let Some(prepared) = prepare_speech_for_asr(&segments) {
-                                    let stt_res = if let Some(ref pk) = parakeet {
-                                        pk.transcribe_16k(&prepared)
-                                    } else {
-                                        transcribe_pcm_via_whisper_server(&prepared)
-                                    };
+                                if let Some(prepared) = prepare_speech_for_asr(&turn_segments) {
+                                    let stt_res = run_stt_pass(&prepared, &cfg_loop, &cached_vocab);
                                     while pcm_rx.try_recv().is_ok() {}
                                     if let Ok(raw_text) = stt_res {
-                                        let cleaned = fix_pulse_asr_terms(&raw_text);
+                                        let (cleaned, _) =
+                                            repair_transcript_with_vocab(&raw_text, &cached_vocab);
                                         if !is_whisper_noise_hallucination(&cleaned) {
-                                            let cfg_now = self_mgr.get_config(&db);
                                             if let Some(trailing_cmd) =
-                                                match_wake_phrase(&cleaned, &cfg_now.wake_phrase)
+                                                match_wake_phrase(&cleaned, &cfg_loop.wake_phrase)
                                             {
-                                                self_mgr.play_chime(ChimeKind::Wake, cfg_now.volume);
+                                                self_mgr.play_chime(ChimeKind::Wake, cfg_loop.volume);
                                                 vad.reset();
                                                 vad_buf.clear();
+                                                smart_turn.reset();
                                                 let _ = app.emit(
                                                     "pulse://voice-wake",
-                                                    json!({ "keyword": cfg_now.wake_phrase }),
+                                                    json!({ "keyword": cfg_loop.wake_phrase }),
                                                 );
                                                 if let Some(cmd) = trailing_cmd {
+                                                    let (repaired_cmd, _) =
+                                                        repair_transcript_with_vocab(
+                                                            &cmd,
+                                                            &cached_vocab,
+                                                        );
                                                     if let Ok(mut rt) = self_mgr.runtime.lock() {
                                                         rt.mode = "live".to_string();
                                                         rt.state = "thinking".to_string();
@@ -2641,7 +3595,7 @@ impl VoiceManager {
                                                         rt.follow_up_until = Some(
                                                             Instant::now()
                                                                 + Duration::from_secs(
-                                                                    cfg_now.follow_up_window_secs
+                                                                    cfg_loop.follow_up_window_secs
                                                                         as u64,
                                                                 ),
                                                         );
@@ -2649,7 +3603,7 @@ impl VoiceManager {
                                                     let _ = app.emit(
                                                         "pulse://voice-transcript",
                                                         json!({
-                                                            "text": cmd,
+                                                            "text": repaired_cmd,
                                                             "mode": "live",
                                                             "auto_send": true
                                                         }),
@@ -2660,7 +3614,7 @@ impl VoiceManager {
                                                     rt.follow_up_until = Some(
                                                         Instant::now()
                                                             + Duration::from_secs(
-                                                                cfg_now.follow_up_window_secs
+                                                                cfg_loop.follow_up_window_secs
                                                                     as u64,
                                                             ),
                                                     );
@@ -2675,15 +3629,18 @@ impl VoiceManager {
                         continue;
                     }
 
-                    // Mode B: Active Listening (Live Voice Link OR Quick Dictation) — Silero VAD + Voiced-Frame AGC + Parakeet!
+                    // Mode B: Active Listening (Live Voice Link OR Quick Dictation) —
+                    // Spectral Denoise + 400 ms Pre-Roll + Silero VAD + Smart Semantic Turn + Universal STT + Vocab Repair!
                     if state == "listening" {
                         vad_buf.extend_from_slice(&chunk);
                         while vad_buf.len() >= 512 {
                             let win: Vec<f32> = vad_buf.drain(..512).collect();
                             vad.accept_512(&win);
                         }
+                        let speech_now = vad.is_speech_detected();
+                        smart_turn.observe_audio(&chunk, speech_now);
 
-                        if vad.is_speech_detected() {
+                        if speech_now {
                             let started = *vad_speech_started_at.get_or_insert_with(Instant::now);
                             if let Ok(mut rt) = self_mgr.runtime.lock() {
                                 if rt.auto_return_standby {
@@ -2701,30 +3658,107 @@ impl VoiceManager {
                             vad_speech_started_at = None;
                         }
 
-                        let segments = vad.pop_segments();
-                        if !segments.is_empty() {
+                        let turn_mode =
+                            TurnDetectionMode::from_str_lossy(&cfg_loop.turn_detection_mode);
+                        let new_segments = vad.pop_segments();
+                        let mut finalized_turn: Option<(Vec<Vec<f32>>, Option<String>)> = None;
+
+                        if !new_segments.is_empty() {
                             vad_speech_started_at = None;
+                            // In Smart mode with fast in-process ONNX STT, peek at the spoken clause once:
+                            // - If the command is already complete -> dispatch IMMEDIATELY with zero extra wait or second decode!
+                            // - If the user paused mid-thought ("create a storyboard about...") -> hold open up to 950 ms
+                            //   to seamlessly stitch their continuation (or emit cached text if they stop talking)!
+                            let mut interim_decoded: Option<String> = None;
+                            if turn_mode == TurnDetectionMode::Smart
+                                && primary_asr.is_some()
+                                && !smart_turn.has_pending()
+                            {
+                                let seg_len: usize = new_segments.iter().map(|s| s.len()).sum();
+                                if (4_000..=112_000).contains(&seg_len) {
+                                    if let Some(prep) = prepare_speech_for_asr(&new_segments) {
+                                        if let Ok(raw_peek) =
+                                            run_stt_pass(&prep, &cfg_loop, &cached_vocab)
+                                        {
+                                            if !raw_peek.trim().is_empty() {
+                                                let last_seg = new_segments
+                                                    .last()
+                                                    .map(|v| v.as_slice())
+                                                    .unwrap_or(&[]);
+                                                let open_text =
+                                                    is_utterance_linguistically_incomplete(&raw_peek);
+                                                let open_audio =
+                                                    has_abrupt_or_trailing_voice_energy(last_seg);
+                                                if open_text || open_audio {
+                                                    pending_interim_text = Some(raw_peek.clone());
+                                                }
+                                                interim_decoded = Some(raw_peek);
+                                            }
+                                        }
+                                    }
+                                }
+                            } else if smart_turn.has_pending() {
+                                // User continued speaking after a thinking pause -> clear stale interim text
+                                // so the full stitched utterance is transcribed cleanly as one complete thought!
+                                pending_interim_text = None;
+                            }
+
+                            if let Some(done_segs) = smart_turn.ingest_segments(
+                                new_segments,
+                                turn_mode,
+                                interim_decoded.as_deref(),
+                            ) {
+                                let cached = if done_segs.len() == 1 {
+                                    interim_decoded.take()
+                                } else {
+                                    None
+                                };
+                                pending_interim_text = None;
+                                finalized_turn = Some((done_segs, cached));
+                            }
+                        } else if let Some(done_segs) = smart_turn.poll_ready(speech_now) {
+                            // Hold expired cleanly without further speech -> reuse cached interim decode if single-clause!
+                            let cached = if done_segs.len() == 1 {
+                                pending_interim_text.take()
+                            } else {
+                                pending_interim_text = None;
+                                None
+                            };
+                            finalized_turn = Some((done_segs, cached));
+                        }
+
+                        if let Some((segments, pre_decoded)) = finalized_turn {
                             let raw_speech_len: usize = segments.iter().map(|s| s.len()).sum();
                             if raw_speech_len >= 4000 {
-                                if let Some(prepared) = prepare_speech_for_asr(&segments) {
+                                let prepared_opt = if pre_decoded.is_some() {
+                                    Some(Vec::new())
+                                } else {
+                                    prepare_speech_for_asr(&segments)
+                                };
+                                if let Some(prepared) = prepared_opt {
                                     let cfg_now = self_mgr.get_config(&db);
                                     self_mgr.play_chime(ChimeKind::Ack, cfg_now.volume * 0.7);
                                     self_mgr.set_state_and_emit(&app, &db, "transcribing");
 
-                                    let stt_res = if let Some(ref pk) = parakeet {
-                                        pk.transcribe_16k(&prepared)
+                                    let stt_res = if let Some(already) = pre_decoded {
+                                        Ok(already)
                                     } else {
-                                        transcribe_pcm_via_whisper_server(&prepared)
+                                        run_stt_pass(&prepared, &cfg_now, &cached_vocab)
                                     };
 
-                                    // Drain any stale mic chunks queued while Parakeet/Whisper decoded
+                                    // Drain any stale mic chunks queued while STT decoded
                                     while pcm_rx.try_recv().is_ok() {}
                                     vad.reset();
                                     vad_buf.clear();
+                                    smart_turn.reset();
+                                    pending_interim_text = None;
 
                                     match stt_res {
                                         Ok(raw_text) => {
-                                            let cleaned = fix_pulse_asr_terms(&raw_text);
+                                            let (cleaned, _) = repair_transcript_with_vocab(
+                                                &raw_text,
+                                                &cached_vocab,
+                                            );
                                             if !is_whisper_noise_hallucination(&cleaned) {
                                                 let is_dictation = mode == "dictation";
                                                 let _ = app.emit(
@@ -2761,6 +3795,8 @@ impl VoiceManager {
                                     mic_preamp.nudge_noise_floor_up();
                                     vad.reset();
                                     vad_buf.clear();
+                                    smart_turn.reset();
+                                    pending_interim_text = None;
                                 }
                             }
                         }
@@ -2841,9 +3877,15 @@ impl VoiceManager {
         }
 
         let cfg = self.get_config(db);
-        // Only boot external whisper-server.exe if Parakeet-TDT-0.6B-v2 is unavailable or Whisper is explicitly selected!
-        if cfg.stt_engine == "whisper" || !self.is_parakeet_installed() {
-            self.ensure_whisper_server().await?;
+        let active_tier = self.resolve_active_stt_tier(&cfg);
+        let need_whisper_escalation = cfg.two_pass_escalation
+            && self
+                .select_escalation_tier(&active_tier, &cfg)
+                .as_deref()
+                == Some("whisper");
+        // Only boot external whisper-server when Whisper is active or needed for two-pass escalation!
+        if active_tier == "whisper" || need_whisper_escalation {
+            self.ensure_whisper_server(&cfg).await?;
         } else {
             self.stop_whisper_server();
         }
@@ -3267,6 +4309,7 @@ fn extract_tar_bz2(archive: &Path, dest_dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(windows)]
 fn extract_zip_into(archive: &Path, dest_dir: &Path) -> Result<(), String> {
     let mut cmd = Command::new("tar");
     cmd.args([
@@ -3292,7 +4335,7 @@ fn extract_zip_into(archive: &Path, dest_dir: &Path) -> Result<(), String> {
 
 /// Stateful 2nd-order Butterworth 80 Hz high-pass filter for the 16 kHz mic input stream
 /// (eliminates DC offset, desk vibration, and laptop fan rumble before VAD & speech recognition).
-struct MicHighPass {
+pub(crate) struct MicHighPass {
     b0: f32,
     b1: f32,
     b2: f32,
@@ -3303,7 +4346,7 @@ struct MicHighPass {
 }
 
 impl MicHighPass {
-    fn new(sr: f32, cutoff_hz: f32) -> Self {
+    pub(crate) fn new(sr: f32, cutoff_hz: f32) -> Self {
         let w0 = 2.0 * std::f32::consts::PI * cutoff_hz / sr;
         let cos_w0 = w0.cos();
         let alpha = w0.sin() / (2.0 * std::f32::consts::FRAC_1_SQRT_2);
@@ -3319,7 +4362,7 @@ impl MicHighPass {
         }
     }
 
-    fn process_in_place(&mut self, samples: &mut [f32]) {
+    pub(crate) fn process_in_place(&mut self, samples: &mut [f32]) {
         for s in samples.iter_mut() {
             let x = *s;
             let y = self.b0 * x + self.z1;
@@ -3836,9 +4879,24 @@ pub fn encode_wav_16khz_mono(samples: &[f32]) -> Vec<u8> {
     out
 }
 
-/// POST in-memory 16 kHz WAV directly to warm CPU `whisper-server.exe` (`127.0.0.1:41941/inference`).
-fn transcribe_pcm_via_whisper_server(samples: &[f32]) -> Result<String, String> {
+/// POST in-memory 16 kHz WAV directly to warm CPU `whisper-server` (`127.0.0.1:41941/inference`)
+/// with dynamic Pulse workspace `initial_prompt` conditioning and selected language.
+fn transcribe_pcm_via_whisper_server_opts(
+    samples: &[f32],
+    language: &str,
+    prompt: &str,
+) -> Result<String, String> {
     let wav = encode_wav_16khz_mono(samples);
+    let lang_owned = if language.trim().is_empty() {
+        "auto".to_string()
+    } else {
+        language.trim().to_ascii_lowercase()
+    };
+    let prompt_owned = if prompt.trim().is_empty() {
+        PULSE_WHISPER_PROMPT.to_string()
+    } else {
+        prompt.to_string()
+    };
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -3856,7 +4914,8 @@ fn transcribe_pcm_via_whisper_server(samples: &[f32]) -> Result<String, String> 
             .part("file", part)
             .text("response_format", "json")
             .text("temperature", "0.0")
-            .text("prompt", PULSE_WHISPER_PROMPT);
+            .text("language", lang_owned)
+            .text("prompt", prompt_owned);
         let url = format!("http://127.0.0.1:{WHISPER_VOICE_PORT}/inference");
         let resp = client
             .post(&url)
@@ -3880,6 +4939,35 @@ fn transcribe_pcm_via_whisper_server(samples: &[f32]) -> Result<String, String> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hardware_and_language_adaptive_stt_tier_recommendations() {
+        // Low-RAM / low-core laptop -> lightweight 106 MB Moonshine v2
+        let (tier_low, _) = recommend_stt_tier(4, 8, "en");
+        assert_eq!(tier_low, "moonshine");
+
+        // Capable machine English/auto -> Parakeet v2
+        let (tier_en, _) = recommend_stt_tier(12, 16, "auto");
+        assert_eq!(tier_en, "parakeet");
+
+        // European language on capable machine -> Parakeet v3 (25 European languages)
+        let (tier_es, _) = recommend_stt_tier(8, 16, "es");
+        assert_eq!(tier_es, "parakeet_v3");
+
+        // East Asian languages -> SenseVoice-Small INT8 (fast 158 MB)
+        let (tier_ja, _) = recommend_stt_tier(8, 16, "ja");
+        assert_eq!(tier_ja, "sensevoice");
+
+        // Tagalog / Hindi / global multilingual -> Whisper 99+ languages
+        let (tier_tl, _) = recommend_stt_tier(8, 16, "tl");
+        assert_eq!(tier_tl, "whisper");
+
+        // Cross-platform sherpa runtime asset must always return a valid HTTPS GitHub URL
+        let (url, dir, ext) = sherpa_runtime_asset();
+        assert!(url.starts_with("https://github.com/k2-fsa/sherpa-onnx/releases/download/v1.13.8/"));
+        assert!(!dir.is_empty());
+        assert!(matches!(ext, "dll" | "dylib" | "so"));
+    }
 
     #[test]
     fn encodes_valid_16khz_mono_wav_header() {
@@ -4060,7 +5148,7 @@ mod tests {
 
         // End-to-End Acoustic Round-Trip simulating REAL 48 kHz 10ms chunked WASAPI mic -> StreamingSincResampler -> Parakeet-TDT-0.6B-v2 (128-mel)!
         if mgr.is_parakeet_installed() && !pocket_24k.is_empty() {
-            let parakeet = ParakeetAsrEngine::new(rt, &mgr.parakeet_dir(), 4)
+            let parakeet = crate::voice::ffi::ParakeetAsrEngine::new(rt, &mgr.parakeet_dir(), 4)
                 .expect("ParakeetAsrEngine::new failed");
             let mut stereo_48k = Vec::with_capacity(pocket_24k.len() * 4);
             for w in pocket_24k.windows(2) {

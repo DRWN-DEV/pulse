@@ -73,6 +73,43 @@ pub fn run_headless_mcp_stdio() {
     }
 }
 
+/// Headless reproducible local WAV benchmark CLI (`pulse --voice-eval <wav_dir>`).
+/// Prints a structured JSON `VoiceEvalReport` (WER, Exact Match %, Latency, RTF, RAM) to stdout.
+pub fn run_headless_voice_eval(dir_path: &str) {
+    let db_path = default_db_path_headless();
+    let data_dir = db_path
+        .parent()
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."));
+    let db = match Database::open(&db_path) {
+        Ok(d) => d,
+        Err(e) => {
+            eprintln!("Pulse voice eval DB open error: {e}");
+            std::process::exit(1);
+        }
+    };
+    let voice = match VoiceManager::init(&data_dir, None) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("Pulse voice eval init error: {e}");
+            std::process::exit(1);
+        }
+    };
+    match crate::voice::eval::evaluate_wav_directory(&voice, &db, std::path::Path::new(dir_path)) {
+        Ok(report) => match serde_json::to_string_pretty(&report) {
+            Ok(json) => println!("{json}"),
+            Err(e) => {
+                eprintln!("Voice eval serialization error: {e}");
+                std::process::exit(1);
+            }
+        },
+        Err(e) => {
+            eprintln!("Voice eval failed: {e}");
+            std::process::exit(1);
+        }
+    }
+}
+
 fn install_crash_logger() {
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
@@ -518,6 +555,8 @@ pub fn run() {
             commands::voice_list_input_devices,
             commands::voice_test_mic,
             commands::voice_install_jarvis_dataset,
+            commands::voice_install_stt_tier,
+            commands::voice_evaluate_wav_dir,
             // Pulse-NOCA Full App & WebView2 Control Engine
             commands::noca_get_status,
             commands::noca_update_config,

@@ -1687,7 +1687,9 @@ export interface DarwinAskResponse {
 // ============================================================
 
 export type VoiceTtsEngine = "pocket" | "kokoro";
-export type VoiceSttEngine = "parakeet" | "whisper";
+export type VoiceSttEngine = "auto" | "moonshine" | "parakeet" | "parakeet_v3" | "sensevoice" | "whisper";
+export type VoiceNoiseSuppressionMode = "auto" | "strong" | "light" | "off";
+export type VoiceTurnDetectionMode = "smart" | "fast" | "patient";
 export type VoiceMode = "off" | "wake_standby" | "live" | "dictation";
 export type VoiceEngineState =
   | "idle"
@@ -1709,6 +1711,12 @@ export interface CustomVoiceProfile {
 export interface VoiceConfig {
   tts_engine: VoiceTtsEngine | string;
   stt_engine: VoiceSttEngine | string;
+  language?: string;
+  noise_suppression?: VoiceNoiseSuppressionMode | string;
+  turn_detection_mode?: VoiceTurnDetectionMode | string;
+  dynamic_vocab_biasing?: boolean;
+  two_pass_escalation?: boolean;
+  models_dir_override?: string | null;
   voice_id: string;
   persona: VoicePersona | string;
   speed: number;
@@ -1749,13 +1757,65 @@ export interface VoiceMicTestResult {
   diagnosis: string;
 }
 
+export interface VoiceSttTierInfo {
+  id: string;
+  name: string;
+  tier_label: string;
+  license: string;
+  languages: string;
+  size_mb: number;
+  min_ram_gb: number;
+  installed: boolean;
+  recommended: boolean;
+  description: string;
+}
+
+export interface VoiceEvalClipResult {
+  filename: string;
+  audio_secs: number;
+  asr_ms: number;
+  rtf: number;
+  raw_transcript: string;
+  transcript: string;
+  vocab_repaired: boolean;
+  expected: string | null;
+  wer: number | null;
+  exact_match: boolean | null;
+}
+
+export interface VoiceEvalReport {
+  directory: string;
+  stt_engine: string;
+  language: string;
+  noise_suppression: string;
+  clip_count: number;
+  scored_clip_count: number;
+  overall_wer: number | null;
+  exact_match_pct: number | null;
+  median_asr_ms: number;
+  p95_asr_ms: number;
+  avg_rtf: number;
+  process_ram_mb: number;
+  ram_delta_mb: number;
+  clips: VoiceEvalClipResult[];
+}
+
 export interface VoiceStatus {
   pack_installed: boolean;
   pocket_installed: boolean;
   jarvis_installed: boolean;
   kokoro_installed: boolean;
   parakeet_installed: boolean;
+  parakeet_v3_installed?: boolean;
+  moonshine_installed?: boolean;
+  sensevoice_installed?: boolean;
   whisper_installed: boolean;
+  smart_turn_onnx_detected?: boolean;
+  active_stt_engine?: string;
+  recommended_stt_engine?: string;
+  recommended_reason?: string;
+  resolved_models_dir?: string;
+  stt_tiers?: VoiceSttTierInfo[];
   downloading: boolean;
   download_stage: string | null;
   download_percent: number;

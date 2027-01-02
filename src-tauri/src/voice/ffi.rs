@@ -625,15 +625,17 @@ unsafe impl Sync for SherpaRuntime {}
 
 impl SherpaRuntime {
     pub fn load(bin_dir: &Path) -> Result<Arc<Self>, String> {
-        #[cfg(windows)]
+        #[cfg(target_os = "windows")]
         let dll_name = "sherpa-onnx-c-api.dll";
-        #[cfg(not(windows))]
+        #[cfg(target_os = "macos")]
+        let dll_name = "libsherpa-onnx-c-api.dylib";
+        #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
         let dll_name = "libsherpa-onnx-c-api.so";
 
         let dll_path = bin_dir.join(dll_name);
         if !dll_path.exists() {
             return Err(format!(
-                "Voice runtime DLL not found at {}. Install the DARWIN Voice Pack first.",
+                "Voice runtime library not found at {}. Install the DARWIN Voice Pack first.",
                 dll_path.display()
             ));
         }
@@ -1210,4 +1212,310 @@ impl Drop for ParakeetAsrEngine {
             unsafe { (self.rt.destroy_offline_asr)(self.recognizer) };
         }
     }
+}
+
+/// Universal Cross-Platform In-Process CPU Offline ASR Engine (`0 MB` GPU VRAM).
+///
+/// Supports ALL tiered local `sherpa-onnx` speech engines cleanly behind a single interface:
+/// - **Parakeet-TDT-0.6B-v2** (High-accuracy English, 128-mel NeMo Transducer)
+/// - **Parakeet-TDT-0.6B-v3** (25 European languages, 128-mel NeMo Transducer)
+/// - **Moonshine v1 / v2** (Ultra-lightweight ~105 MB fast CPU tier without 30s padding)
+/// - **SenseVoice-Small INT8** (Fast ~158 MB multilingual EN/ZH/JA/KO/YUE with ITN & auto-lang)
+pub struct UniversalOfflineAsrEngine {
+    rt: Arc<SherpaRuntime>,
+    recognizer: *const c_void,
+    engine_label: String,
+}
+
+unsafe impl Send for UniversalOfflineAsrEngine {}
+
+impl UniversalOfflineAsrEngine {
+    pub fn engine_label(&self) -> &str {
+        &self.engine_label
+    }
+
+    /// Initialize NVIDIA Parakeet-TDT-0.6B v2 (English) or v3 (25 European languages).
+    pub fn new_parakeet(
+        rt: Arc<SherpaRuntime>,
+        model_dir: &Path,
+        num_threads: i32,
+        label: &str,
+    ) -> Result<Self, String> {
+        let enc = pick_first_existing(model_dir, &["encoder.int8.onnx", "encoder.onnx"]);
+        let dec = pick_first_existing(model_dir, &["decoder.int8.onnx", "decoder.onnx"]);
+        let join = pick_first_existing(model_dir, &["joiner.int8.onnx", "joiner.onnx"]);
+        let tokens = model_dir.join("tokens.txt");
+        let (Some(enc), Some(dec), Some(join)) = (enc, dec, join) else {
+            return Err(format!(
+                "Parakeet-TDT model files incomplete in {}",
+                model_dir.display()
+            ));
+        };
+        if !tokens.exists() {
+            return Err(format!("Parakeet tokens.txt missing in {}", model_dir.display()));
+        }
+
+        let c_enc = cstr_path(&enc)?;
+        let c_dec = cstr_path(&dec)?;
+        let c_join = cstr_path(&join)?;
+        let c_tokens = cstr_path(&tokens)?;
+        let c_provider = cstr_str("cpu")?;
+        let c_model_type = cstr_str("nemo_transducer")?;
+        let c_decoding = cstr_str("greedy_search")?;
+        let c_empty = cstr_str("")?;
+
+        let mut cfg: SherpaOnnxOfflineRecognizerConfig = unsafe { std::mem::zeroed() };
+        cfg.feat_config.sample_rate = 16000;
+        cfg.feat_config.feature_dim = 128;
+        cfg.model_config.transducer.encoder = c_enc.as_ptr();
+        cfg.model_config.transducer.decoder = c_dec.as_ptr();
+        cfg.model_config.transducer.joiner = c_join.as_ptr();
+        cfg.model_config.tokens = c_tokens.as_ptr();
+        cfg.model_config.num_threads = num_threads.clamp(1, 6);
+        cfg.model_config.debug = 0;
+        cfg.model_config.provider = c_provider.as_ptr();
+        cfg.model_config.model_type = c_model_type.as_ptr();
+        cfg.model_config.modeling_unit = c_empty.as_ptr();
+        cfg.model_config.bpe_vocab = c_empty.as_ptr();
+        cfg.model_config.telespeech_ctc = c_empty.as_ptr();
+        cfg.decoding_method = c_decoding.as_ptr();
+        cfg.max_active_paths = 4;
+        cfg.hotwords_file = c_empty.as_ptr();
+        cfg.hotwords_score = 1.5;
+        cfg.rule_fsts = c_empty.as_ptr();
+        cfg.rule_fars = c_empty.as_ptr();
+        cfg.blank_penalty = 0.0;
+
+        let recognizer = unsafe { (rt.create_offline_asr)(&cfg) };
+        if recognizer.is_null() {
+            return Err(format!("Failed initializing {label} CPU recognizer"));
+        }
+        Ok(Self {
+            rt,
+            recognizer,
+            engine_label: label.to_string(),
+        })
+    }
+
+    /// Initialize lightweight Moonshine v1 or v2 ONNX/ORT CPU recognizer (fast x86/ARM, no 30s pad).
+    pub fn new_moonshine(
+        rt: Arc<SherpaRuntime>,
+        model_dir: &Path,
+        num_threads: i32,
+    ) -> Result<Self, String> {
+        let tokens = model_dir.join("tokens.txt");
+        if !tokens.exists() {
+            return Err(format!("Moonshine tokens.txt missing in {}", model_dir.display()));
+        }
+
+        // Auto-detect Moonshine v2 merged-decoder layout vs v1 4-file layout!
+        let v2_enc = pick_first_existing(
+            model_dir,
+            &[
+                "encoder_model.ort",
+                "encoder_model.int8.onnx",
+                "encoder_model.onnx",
+            ],
+        );
+        let v2_merged = pick_first_existing(
+            model_dir,
+            &[
+                "decoder_model_merged.ort",
+                "decoder_model_merged.int8.onnx",
+                "decoder_model_merged.onnx",
+            ],
+        );
+
+        let c_tokens = cstr_path(&tokens)?;
+        let c_provider = cstr_str("cpu")?;
+        let c_decoding = cstr_str("greedy_search")?;
+        let c_empty = cstr_str("")?;
+
+        let mut cfg: SherpaOnnxOfflineRecognizerConfig = unsafe { std::mem::zeroed() };
+        cfg.feat_config.sample_rate = 16000;
+        cfg.feat_config.feature_dim = 80;
+        cfg.model_config.tokens = c_tokens.as_ptr();
+        cfg.model_config.num_threads = num_threads.clamp(1, 6);
+        cfg.model_config.debug = 0;
+        cfg.model_config.provider = c_provider.as_ptr();
+        cfg.model_config.model_type = c_empty.as_ptr();
+        cfg.model_config.modeling_unit = c_empty.as_ptr();
+        cfg.model_config.bpe_vocab = c_empty.as_ptr();
+        cfg.model_config.telespeech_ctc = c_empty.as_ptr();
+        cfg.decoding_method = c_decoding.as_ptr();
+        cfg.max_active_paths = 4;
+        cfg.hotwords_file = c_empty.as_ptr();
+        cfg.hotwords_score = 1.5;
+        cfg.rule_fsts = c_empty.as_ptr();
+        cfg.rule_fars = c_empty.as_ptr();
+
+        // Keep owned CStrings alive across FFI init call!
+        let _keep: Vec<CString>;
+        if let (Some(enc), Some(merged)) = (v2_enc, v2_merged) {
+            let c_enc = cstr_path(&enc)?;
+            let c_merged = cstr_path(&merged)?;
+            cfg.model_config.moonshine.preprocessor = c_empty.as_ptr();
+            cfg.model_config.moonshine.encoder = c_enc.as_ptr();
+            cfg.model_config.moonshine.uncached_decoder = c_empty.as_ptr();
+            cfg.model_config.moonshine.cached_decoder = c_empty.as_ptr();
+            cfg.model_config.moonshine.merged_decoder = c_merged.as_ptr();
+            _keep = vec![c_enc, c_merged];
+        } else {
+            let pre = pick_first_existing(model_dir, &["preprocess.onnx"]);
+            let enc = pick_first_existing(model_dir, &["encode.int8.onnx", "encode.onnx"]);
+            let uncached = pick_first_existing(
+                model_dir,
+                &["uncached_decode.int8.onnx", "uncached_decode.onnx"],
+            );
+            let cached = pick_first_existing(
+                model_dir,
+                &["cached_decode.int8.onnx", "cached_decode.onnx"],
+            );
+            let (Some(pre), Some(enc), Some(uncached), Some(cached)) =
+                (pre, enc, uncached, cached)
+            else {
+                return Err(format!(
+                    "Moonshine model files incomplete in {}",
+                    model_dir.display()
+                ));
+            };
+            let c_pre = cstr_path(&pre)?;
+            let c_enc = cstr_path(&enc)?;
+            let c_unc = cstr_path(&uncached)?;
+            let c_cac = cstr_path(&cached)?;
+            cfg.model_config.moonshine.preprocessor = c_pre.as_ptr();
+            cfg.model_config.moonshine.encoder = c_enc.as_ptr();
+            cfg.model_config.moonshine.uncached_decoder = c_unc.as_ptr();
+            cfg.model_config.moonshine.cached_decoder = c_cac.as_ptr();
+            cfg.model_config.moonshine.merged_decoder = c_empty.as_ptr();
+            _keep = vec![c_pre, c_enc, c_unc, c_cac];
+        }
+
+        let recognizer = unsafe { (rt.create_offline_asr)(&cfg) };
+        drop(_keep);
+        if recognizer.is_null() {
+            return Err("Failed initializing Moonshine CPU recognizer".to_string());
+        }
+        Ok(Self {
+            rt,
+            recognizer,
+            engine_label: "moonshine".to_string(),
+        })
+    }
+
+    /// Initialize SenseVoice-Small INT8 fast multilingual CPU recognizer (EN/ZH/JA/KO/YUE, ITN).
+    pub fn new_sensevoice(
+        rt: Arc<SherpaRuntime>,
+        model_dir: &Path,
+        num_threads: i32,
+        language: &str,
+    ) -> Result<Self, String> {
+        let model = pick_first_existing(model_dir, &["model.int8.onnx", "model.onnx"])
+            .ok_or_else(|| {
+                format!("SenseVoice model.int8.onnx missing in {}", model_dir.display())
+            })?;
+        let tokens = model_dir.join("tokens.txt");
+        if !tokens.exists() {
+            return Err(format!("SenseVoice tokens.txt missing in {}", model_dir.display()));
+        }
+
+        let sv_lang = match language.trim().to_ascii_lowercase().as_str() {
+            "en" | "zh" | "ja" | "ko" | "yue" => language.trim().to_ascii_lowercase(),
+            _ => "auto".to_string(),
+        };
+
+        let c_model = cstr_path(&model)?;
+        let c_tokens = cstr_path(&tokens)?;
+        let c_lang = cstr_str(&sv_lang)?;
+        let c_provider = cstr_str("cpu")?;
+        let c_decoding = cstr_str("greedy_search")?;
+        let c_empty = cstr_str("")?;
+
+        let mut cfg: SherpaOnnxOfflineRecognizerConfig = unsafe { std::mem::zeroed() };
+        cfg.feat_config.sample_rate = 16000;
+        cfg.feat_config.feature_dim = 80;
+        cfg.model_config.sense_voice.model = c_model.as_ptr();
+        cfg.model_config.sense_voice.language = c_lang.as_ptr();
+        cfg.model_config.sense_voice.use_itn = 1;
+        cfg.model_config.tokens = c_tokens.as_ptr();
+        cfg.model_config.num_threads = num_threads.clamp(1, 6);
+        cfg.model_config.debug = 0;
+        cfg.model_config.provider = c_provider.as_ptr();
+        cfg.model_config.model_type = c_empty.as_ptr();
+        cfg.model_config.modeling_unit = c_empty.as_ptr();
+        cfg.model_config.bpe_vocab = c_empty.as_ptr();
+        cfg.model_config.telespeech_ctc = c_empty.as_ptr();
+        cfg.decoding_method = c_decoding.as_ptr();
+        cfg.max_active_paths = 4;
+        cfg.hotwords_file = c_empty.as_ptr();
+        cfg.hotwords_score = 1.5;
+        cfg.rule_fsts = c_empty.as_ptr();
+        cfg.rule_fars = c_empty.as_ptr();
+
+        let recognizer = unsafe { (rt.create_offline_asr)(&cfg) };
+        if recognizer.is_null() {
+            return Err("Failed initializing SenseVoice-Small CPU recognizer".to_string());
+        }
+        Ok(Self {
+            rt,
+            recognizer,
+            engine_label: "sensevoice".to_string(),
+        })
+    }
+
+    pub fn transcribe_16k(&self, samples: &[f32]) -> Result<String, String> {
+        if samples.is_empty() {
+            return Ok(String::new());
+        }
+        unsafe {
+            let stream = (self.rt.create_offline_stream)(self.recognizer);
+            if stream.is_null() {
+                return Err(format!("Failed creating {} offline stream", self.engine_label));
+            }
+            (self.rt.accept_waveform_offline)(
+                stream,
+                16000,
+                samples.as_ptr(),
+                samples.len() as i32,
+            );
+            (self.rt.decode_offline_stream)(self.recognizer, stream);
+            let res = (self.rt.get_offline_result)(stream);
+            let text = if !res.is_null() {
+                let r = &*res;
+                let s = if !r.text.is_null() {
+                    CStr::from_ptr(r.text)
+                        .to_str()
+                        .unwrap_or("")
+                        .trim()
+                        .to_string()
+                } else {
+                    String::new()
+                };
+                (self.rt.destroy_offline_result)(res);
+                s
+            } else {
+                String::new()
+            };
+            (self.rt.destroy_offline_stream)(stream);
+            Ok(text)
+        }
+    }
+}
+
+impl Drop for UniversalOfflineAsrEngine {
+    fn drop(&mut self) {
+        if !self.recognizer.is_null() {
+            unsafe { (self.rt.destroy_offline_asr)(self.recognizer) };
+        }
+    }
+}
+
+fn pick_first_existing(dir: &Path, candidates: &[&str]) -> Option<std::path::PathBuf> {
+    for name in candidates {
+        let p = dir.join(name);
+        if p.exists() {
+            return Some(p);
+        }
+    }
+    None
 }

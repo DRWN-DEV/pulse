@@ -22,6 +22,10 @@ src-tauri/resources/bin/*.dll
 *.sqlite
 *.gguf
 *.bin
+*.onnx
+*.ort
+*.safetensors
+*.tar.bz2
 .env
 .env.*
 *.pem
@@ -30,6 +34,17 @@ src-tauri/resources/bin/*.dll
 latest.json
 *.pfx
 *.p12
+
+# Local voice recordings, personal audio clips, offline models & WAV evaluation suites (NEVER commit!)
+*.wav
+*.mp3
+*.flac
+*.m4a
+*.ogg
+*.opus
+voice_eval_clips/
+local_models/
+voice_models/
 
 # OS / Editor files
 .DS_Store

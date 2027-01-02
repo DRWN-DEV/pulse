@@ -87,6 +87,7 @@ import type {
   VideoAnalysisResult,
   VideoEngineStatus,
   VoiceConfig,
+  VoiceEvalReport,
   VoiceInputDeviceInfo,
   VoiceMicTestResult,
   VoiceStatus,
@@ -888,6 +889,10 @@ export const api = {
       durationSecs: durationSecs ?? 3.5,
     }),
   voiceInstallJarvisDataset: () => invoke<VoiceStatus>("voice_install_jarvis_dataset"),
+  voiceInstallSttTier: (tier: string) =>
+    invoke<VoiceStatus>("voice_install_stt_tier", { tier }),
+  voiceEvaluateWavDir: (dirPath: string) =>
+    invoke<VoiceEvalReport>("voice_evaluate_wav_dir", { dirPath }),
 
   // Pulse-NOCA Full App & WebView2 Control Engine (0 MB GPU VRAM)
   nocaGetStatus: () => invoke<NocaStatus>("noca_get_status"),

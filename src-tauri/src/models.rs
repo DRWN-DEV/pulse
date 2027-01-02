@@ -1909,7 +1909,16 @@ fn default_tts_engine() -> String {
     "pocket".to_string()
 }
 fn default_stt_engine() -> String {
-    "parakeet".to_string()
+    "auto".to_string()
+}
+fn default_voice_language() -> String {
+    "auto".to_string()
+}
+fn default_noise_suppression() -> String {
+    "auto".to_string()
+}
+fn default_turn_detection_mode() -> String {
+    "smart".to_string()
 }
 fn default_voice_id() -> String {
     "jarvis_authentic".to_string()
@@ -1956,9 +1965,27 @@ pub struct VoiceConfig {
     /// "pocket" (Kyutai Pocket TTS in pure Rust, default) | "kokoro" (Kokoro-82M ONNX CPU)
     #[serde(default = "default_tts_engine")]
     pub tts_engine: String,
-    /// "parakeet" (NVIDIA Parakeet-TDT-0.6B-v2 in-process CPU, default) | "whisper" (Whisper CPU fallback)
+    /// "auto" (hardware-adaptive) | "moonshine" | "parakeet" | "parakeet_v3" | "sensevoice" | "whisper"
     #[serde(default = "default_stt_engine")]
     pub stt_engine: String,
+    /// Preferred speech recognition language ("auto" | "en" | "es" | "fr" | "de" | "ja" | "ko" | "zh" | "tl" | ...)
+    #[serde(default = "default_voice_language")]
+    pub language: String,
+    /// Pure-Rust CPU spectral noise suppression: "auto" | "strong" | "light" | "off"
+    #[serde(default = "default_noise_suppression")]
+    pub noise_suppression: String,
+    /// Adaptive end-of-turn pause tolerance: "smart" | "fast" | "patient"
+    #[serde(default = "default_turn_detection_mode")]
+    pub turn_detection_mode: String,
+    /// Dynamically bias recognition & phonetic repair using active Pulse workspace entities (local-only)
+    #[serde(default = "default_voice_true")]
+    pub dynamic_vocab_biasing: bool,
+    /// Optional Two-Pass Confidence Escalation: re-run low-confidence clips on a secondary installed STT engine
+    #[serde(default)]
+    pub two_pass_escalation: bool,
+    /// Optional user-managed local voice models directory for fully offline / air-gapped installs
+    #[serde(default)]
+    pub models_dir_override: Option<String>,
     #[serde(default = "default_voice_id")]
     pub voice_id: String,
     #[serde(default = "default_voice_persona")]
@@ -2000,6 +2027,12 @@ impl Default for VoiceConfig {
         Self {
             tts_engine: default_tts_engine(),
             stt_engine: default_stt_engine(),
+            language: default_voice_language(),
+            noise_suppression: default_noise_suppression(),
+            turn_detection_mode: default_turn_detection_mode(),
+            dynamic_vocab_biasing: true,
+            two_pass_escalation: false,
+            models_dir_override: None,
             voice_id: default_voice_id(),
             persona: default_voice_persona(),
             speed: default_voice_speed(),
@@ -2045,13 +2078,77 @@ pub struct VoiceMicTestResult {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VoiceSttTierInfo {
+    pub id: String,
+    pub name: String,
+    pub tier_label: String,
+    pub license: String,
+    pub languages: String,
+    pub size_mb: u32,
+    pub min_ram_gb: u32,
+    pub installed: bool,
+    pub recommended: bool,
+    pub description: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VoiceEvalClipResult {
+    pub filename: String,
+    pub audio_secs: f32,
+    pub asr_ms: u64,
+    pub rtf: f32,
+    pub raw_transcript: String,
+    pub transcript: String,
+    pub vocab_repaired: bool,
+    pub expected: Option<String>,
+    pub wer: Option<f32>,
+    pub exact_match: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VoiceEvalReport {
+    pub directory: String,
+    pub stt_engine: String,
+    pub language: String,
+    pub noise_suppression: String,
+    pub clip_count: usize,
+    pub scored_clip_count: usize,
+    pub overall_wer: Option<f32>,
+    pub exact_match_pct: Option<f32>,
+    pub median_asr_ms: u64,
+    pub p95_asr_ms: u64,
+    pub avg_rtf: f32,
+    pub process_ram_mb: f32,
+    pub ram_delta_mb: f32,
+    pub clips: Vec<VoiceEvalClipResult>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VoiceStatus {
     pub pack_installed: bool,
     pub pocket_installed: bool,
     pub jarvis_installed: bool,
     pub kokoro_installed: bool,
     pub parakeet_installed: bool,
+    #[serde(default)]
+    pub parakeet_v3_installed: bool,
+    #[serde(default)]
+    pub moonshine_installed: bool,
+    #[serde(default)]
+    pub sensevoice_installed: bool,
     pub whisper_installed: bool,
+    #[serde(default)]
+    pub smart_turn_onnx_detected: bool,
+    #[serde(default)]
+    pub active_stt_engine: String,
+    #[serde(default)]
+    pub recommended_stt_engine: String,
+    #[serde(default)]
+    pub recommended_reason: String,
+    #[serde(default)]
+    pub resolved_models_dir: String,
+    #[serde(default)]
+    pub stt_tiers: Vec<VoiceSttTierInfo>,
     pub downloading: bool,
     pub download_stage: Option<String>,
     pub download_percent: f32,
