@@ -924,7 +924,7 @@ export const LeftRail: React.FC = () => {
                         className="px-3 pb-1 text-[10px] font-semibold uppercase tracking-wider"
                         style={{ color: "var(--text-muted)" }}
                       >
-                        AI Video Editing Space
+                        Pulse Pro NLE
                       </div>
                       <button
                         type="button"
@@ -937,10 +937,45 @@ export const LeftRail: React.FC = () => {
                         }}
                       >
                         <Film className="w-4 h-4 shrink-0" />
-                        <span className="flex-1 text-left">Timeline &amp; Style Skills</span>
+                        <span className="flex-1 text-left">Premiere AI Suite</span>
                         <span className="text-[10px] font-mono">{editorProjects.length}</span>
                       </button>
                     </div>
+
+                    {/* Sequences */}
+                    <div
+                      className="mx-1 rounded-xl border p-2.5 text-[11px] space-y-1.5"
+                      style={{
+                        backgroundColor: "var(--bg-surface)",
+                        borderColor: "rgba(34, 211, 238, 0.22)",
+                      }}
+                    >
+                      <div className="flex items-center justify-between text-[10px] font-mono uppercase text-cyan-300">
+                        <span>Sequences</span>
+                        <span>{editorProjects.length}</span>
+                      </div>
+                      <div className="space-y-1">
+                        {editorProjects.slice(0, 5).map((p) => (
+                          <button
+                            key={p.id}
+                            type="button"
+                            onClick={() => setSection("editor")}
+                            className="w-full text-left px-2 py-1.5 rounded-lg text-[10.5px] border flex items-center justify-between gap-1 hover:border-cyan-400/45 cursor-pointer"
+                            style={{
+                              backgroundColor: "var(--bg-canvas)",
+                              borderColor: "var(--border-subtle)",
+                            }}
+                          >
+                            <span className="truncate font-medium">{p.name}</span>
+                            <span className="text-[9px] font-mono text-slate-400 shrink-0">
+                              {p.timeline.aspect_ratio}
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    {/* Style Skills */}
                     <div
                       className="mx-1 rounded-xl border p-2.5 text-[11px] space-y-1.5"
                       style={{
@@ -948,30 +983,50 @@ export const LeftRail: React.FC = () => {
                         borderColor: "rgba(244, 63, 94, 0.25)",
                       }}
                     >
-                      <div className="flex items-center justify-between text-[10.5px] font-semibold text-rose-300">
+                      <div className="flex items-center justify-between text-[10px] font-mono uppercase text-rose-300">
                         <span>Style Skill Presets</span>
-                        <span className="font-mono">{editorStyleSkills.length}</span>
+                        <span>{editorStyleSkills.length}</span>
                       </div>
                       {editorStyleSkills.length === 0 ? (
                         <div className="text-[10.5px]" style={{ color: "var(--text-muted)" }}>
-                          Drop a reference video in Editor → Style Skills to clone its pacing, visuals &amp; motion DNA.
+                          Drop any reference video in Style Skills to clone its pacing, color &amp; motion DNA.
                         </div>
                       ) : (
                         <div className="space-y-1">
                           {editorStyleSkills.slice(0, 5).map((s) => (
                             <div
                               key={s.id}
-                              className="px-2 py-1 rounded-lg text-[10.5px] truncate border"
+                              className="px-2 py-1 rounded-lg text-[10.5px] flex items-center justify-between gap-1 border"
                               style={{
                                 backgroundColor: "var(--bg-canvas)",
                                 borderColor: "var(--border-subtle)",
                               }}
                             >
-                              {s.name}
+                              <span className="truncate">{s.name}</span>
+                              <span className="text-[9px] font-mono text-rose-300/80 shrink-0">
+                                {s.pacing_profile.cuts_per_min.toFixed(0)}c/m
+                              </span>
                             </div>
                           ))}
                         </div>
                       )}
+                    </div>
+
+                    {/* Pro NLE Hotkeys Cheat Card */}
+                    <div
+                      className="mx-1 rounded-xl border p-2.5 text-[10px] font-mono space-y-1"
+                      style={{
+                        backgroundColor: "var(--bg-surface)",
+                        borderColor: "var(--border-subtle)",
+                        color: "var(--text-muted)",
+                      }}
+                    >
+                      <div className="text-cyan-300 uppercase text-[9.5px] pb-0.5">Pro NLE Keys</div>
+                      <div className="flex justify-between"><span>Play / Shuttle</span><span className="text-slate-200">Space · J K L</span></div>
+                      <div className="flex justify-between"><span>Select / Razor</span><span className="text-slate-200">V · C</span></div>
+                      <div className="flex justify-between"><span>Split / Ripple Del</span><span className="text-slate-200">^K · ⇧Del</span></div>
+                      <div className="flex justify-between"><span>Snap / In-Out</span><span className="text-slate-200">S · I / O</span></div>
+                      <div className="flex justify-between"><span>Full Stage Fold</span><span className="text-cyan-300">Ctrl+\</span></div>
                     </div>
                   </div>
                 )}

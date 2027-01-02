@@ -2333,6 +2333,125 @@ fn default_font_weight() -> i32 {
 fn default_easing() -> String {
     "spring".to_string()
 }
+fn default_blend_mode() -> String {
+    "normal".to_string()
+}
+fn default_hundred_f64() -> f64 {
+    100.0
+}
+fn default_rgb_zero() -> [f64; 3] {
+    [0.0, 0.0, 0.0]
+}
+fn default_rgb_one() -> [f64; 3] {
+    [1.0, 1.0, 1.0]
+}
+fn default_track_height() -> i32 {
+    44
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EditorColorGrade {
+    #[serde(default = "default_color_grade")]
+    pub preset: String,
+    #[serde(default)]
+    pub exposure: f64,      // -2.0 .. 2.0
+    #[serde(default)]
+    pub contrast: f64,      // -100 .. 100
+    #[serde(default)]
+    pub highlights: f64,    // -100 .. 100
+    #[serde(default)]
+    pub shadows: f64,       // -100 .. 100
+    #[serde(default)]
+    pub whites: f64,        // -100 .. 100
+    #[serde(default)]
+    pub blacks: f64,        // -100 .. 100
+    #[serde(default)]
+    pub temperature: f64,   // -100 .. 100
+    #[serde(default)]
+    pub tint: f64,          // -100 .. 100
+    #[serde(default = "default_hundred_f64")]
+    pub saturation: f64,    // 0 .. 200 (100 = neutral)
+    #[serde(default)]
+    pub vibrance: f64,      // -100 .. 100
+    #[serde(default)]
+    pub sharpness: f64,     // 0 .. 100
+    #[serde(default)]
+    pub vignette: f64,      // 0 .. 100
+    #[serde(default)]
+    pub grain: f64,         // 0 .. 100
+    #[serde(default = "default_rgb_zero")]
+    pub lift_rgb: [f64; 3], // shadows wheel (-0.5 .. 0.5)
+    #[serde(default = "default_rgb_one")]
+    pub gamma_rgb: [f64; 3], // midtones wheel (0.4 .. 2.2)
+    #[serde(default = "default_rgb_one")]
+    pub gain_rgb: [f64; 3], // highlights wheel (0.4 .. 2.2)
+}
+
+impl Default for EditorColorGrade {
+    fn default() -> Self {
+        Self {
+            preset: default_color_grade(),
+            exposure: 0.0,
+            contrast: 0.0,
+            highlights: 0.0,
+            shadows: 0.0,
+            whites: 0.0,
+            blacks: 0.0,
+            temperature: 0.0,
+            tint: 0.0,
+            saturation: 100.0,
+            vibrance: 0.0,
+            sharpness: 0.0,
+            vignette: 0.0,
+            grain: 0.0,
+            lift_rgb: [0.0, 0.0, 0.0],
+            gamma_rgb: [1.0, 1.0, 1.0],
+            gain_rgb: [1.0, 1.0, 1.0],
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EditorKeyframe {
+    pub id: String,
+    pub time_sec: f64,
+    /// "scale" | "pos_x" | "pos_y" | "rotation" | "opacity" | "volume" | "blur"
+    pub property: String,
+    pub value: f64,
+    #[serde(default = "default_easing")]
+    pub easing: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EditorTrackMeta {
+    pub id: String,
+    pub name: String,
+    /// "video" | "motion" | "text" | "audio"
+    pub kind: String,
+    #[serde(default)]
+    pub muted: bool,
+    #[serde(default)]
+    pub solo: bool,
+    #[serde(default)]
+    pub locked: bool,
+    #[serde(default = "default_true_bool")]
+    pub visible: bool,
+    #[serde(default = "default_one_f64")]
+    pub volume: f64,
+    #[serde(default = "default_track_height")]
+    pub height_px: i32,
+}
+
+pub fn default_editor_tracks() -> Vec<EditorTrackMeta> {
+    vec![
+        EditorTrackMeta { id: "V2".into(), name: "V2 · B-Roll / PiP".into(), kind: "video".into(), muted: false, solo: false, locked: false, visible: true, volume: 1.0, height_px: 44 },
+        EditorTrackMeta { id: "V1".into(), name: "V1 · Main Video".into(), kind: "video".into(), muted: false, solo: false, locked: false, visible: true, volume: 1.0, height_px: 54 },
+        EditorTrackMeta { id: "FX1".into(), name: "FX1 · Motion GFX".into(), kind: "motion".into(), muted: false, solo: false, locked: false, visible: true, volume: 1.0, height_px: 34 },
+        EditorTrackMeta { id: "T1".into(), name: "T1 · Captions".into(), kind: "text".into(), muted: false, solo: false, locked: false, visible: true, volume: 1.0, height_px: 34 },
+        EditorTrackMeta { id: "A1".into(), name: "A1 · Dialogue / VO".into(), kind: "audio".into(), muted: false, solo: false, locked: false, visible: true, volume: 1.0, height_px: 38 },
+        EditorTrackMeta { id: "A2".into(), name: "A2 · Music & SFX".into(), kind: "audio".into(), muted: false, solo: false, locked: false, visible: true, volume: 0.85, height_px: 38 },
+    ]
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EditorClip {
@@ -2345,6 +2464,10 @@ pub struct EditorClip {
     pub preview_url: Option<String>,
     #[serde(default)]
     pub thumb_url: Option<String>,
+    #[serde(default)]
+    pub proxy_url: Option<String>,
+    #[serde(default)]
+    pub proxy_path: Option<String>,
     #[serde(default)]
     pub track: i32,
     pub start_sec: f64,
@@ -2368,12 +2491,48 @@ pub struct EditorClip {
     pub pan_x: f64,
     #[serde(default)]
     pub pan_y: f64,
+    #[serde(default)]
+    pub rotation: f64,
+    #[serde(default)]
+    pub flip_h: bool,
+    #[serde(default)]
+    pub flip_v: bool,
+    #[serde(default)]
+    pub crop_top: f64,
+    #[serde(default)]
+    pub crop_bottom: f64,
+    #[serde(default)]
+    pub crop_left: f64,
+    #[serde(default)]
+    pub crop_right: f64,
+    #[serde(default)]
+    pub blur: f64,
+    #[serde(default = "default_blend_mode")]
+    pub blend_mode: String,
+    #[serde(default)]
+    pub fade_in_sec: f64,
+    #[serde(default)]
+    pub fade_out_sec: f64,
+    #[serde(default)]
+    pub muted: bool,
+    #[serde(default)]
+    pub locked: bool,
+    #[serde(default)]
+    pub disabled: bool,
     #[serde(default = "default_transition")]
     pub transition_in: String,
     #[serde(default = "default_transition")]
     pub transition_out: String,
     #[serde(default = "default_color_grade")]
     pub color_grade: String,
+    #[serde(default)]
+    pub color_tuning: Option<EditorColorGrade>,
+    #[serde(default)]
+    pub keyframes: Vec<EditorKeyframe>,
+    #[serde(default)]
+    pub waveform_peaks: Vec<f32>,
+    #[serde(default)]
+    pub transcript_segments: Vec<TranscriptSegment>,
     #[serde(default)]
     pub notes: String,
 }
@@ -2491,9 +2650,23 @@ pub struct EditorTimelineData {
     #[serde(default = "default_color_grade")]
     pub global_color_grade: String,
     #[serde(default)]
+    pub color_grade: EditorColorGrade,
+    #[serde(default)]
     pub applied_skill_id: Option<String>,
     #[serde(default)]
     pub applied_skill_name: Option<String>,
+    #[serde(default = "default_editor_tracks")]
+    pub tracks: Vec<EditorTrackMeta>,
+    #[serde(default)]
+    pub in_point_sec: Option<f64>,
+    #[serde(default)]
+    pub out_point_sec: Option<f64>,
+    #[serde(default = "default_true_bool")]
+    pub snap_enabled: bool,
+    #[serde(default)]
+    pub ripple_enabled: bool,
+    #[serde(default)]
+    pub beat_timestamps: Vec<f64>,
     #[serde(default)]
     pub clips: Vec<EditorClip>,
     #[serde(default)]
@@ -2515,8 +2688,15 @@ impl Default for EditorTimelineData {
             height: default_editor_height(),
             duration_secs: 15.0,
             global_color_grade: default_color_grade(),
+            color_grade: EditorColorGrade::default(),
             applied_skill_id: None,
             applied_skill_name: None,
+            tracks: default_editor_tracks(),
+            in_point_sec: None,
+            out_point_sec: None,
+            snap_enabled: true,
+            ripple_enabled: false,
+            beat_timestamps: Vec::new(),
             clips: Vec::new(),
             motion_graphics: Vec::new(),
             text_elements: Vec::new(),
@@ -2662,6 +2842,8 @@ pub struct EditorRenderResult {
     pub duration_secs: f64,
     pub file_size_bytes: u64,
     pub ffmpeg_command_summary: String,
+    #[serde(default)]
+    pub encoder_used: String,
     pub rendered_at: String,
 }
 
@@ -2669,6 +2851,50 @@ pub struct EditorRenderResult {
 pub struct EditorAiPromptResult {
     pub project: VideoEditProject,
     pub summary: String,
+    #[serde(default)]
+    pub assistant_reply: String,
+    #[serde(default)]
+    pub applied_notes: Vec<String>,
     pub operations_applied: usize,
     pub engine_used: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EditorHardwareInfo {
+    pub ffmpeg_available: bool,
+    pub ffprobe_available: bool,
+    pub hw_encoder: String,
+    pub hw_encoder_label: String,
+    pub available_encoders: Vec<String>,
+    pub active_ai_engine: String,
+    pub active_ai_model: String,
+    pub local_llm_ready: bool,
+    pub cloud_provider_ready: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct EditorRenderOptions {
+    #[serde(default)]
+    pub output_path: Option<String>,
+    /// "youtube_1080p" | "youtube_4k" | "tiktok_9_16_60" | "fast_draft_720p" | "master_high"
+    #[serde(default)]
+    pub preset: Option<String>,
+    #[serde(default)]
+    pub fps: Option<i32>,
+    #[serde(default)]
+    pub use_hw_accel: Option<bool>,
+    #[serde(default)]
+    pub normalize_lufs: Option<bool>,
+    #[serde(default)]
+    pub in_sec: Option<f64>,
+    #[serde(default)]
+    pub out_sec: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EditorMagicResult {
+    pub project: VideoEditProject,
+    pub action: String,
+    pub summary: String,
+    pub items_affected: usize,
 }

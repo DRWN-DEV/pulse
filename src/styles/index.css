@@ -3,19 +3,19 @@
 :root,
 [data-theme="dark"] {
   color-scheme: dark;
-  --bg-shell: #02080e;
-  --bg-canvas: #040d15;
-  --bg-rail: #030a11;
-  --bg-surface: rgba(7, 21, 33, 0.78);
-  --bg-elevated: rgba(9, 28, 43, 0.92);
-  --bg-hover: rgba(34, 211, 238, 0.065);
-  --bg-active: rgba(34, 211, 238, 0.125);
-  --bg-glass: rgba(5, 18, 29, 0.86);
-  --border-subtle: rgba(34, 211, 238, 0.14);
-  --border-strong: rgba(34, 211, 238, 0.34);
-  --text-primary: #effbff;
-  --text-secondary: #9bc5d4;
-  --text-muted: #5d8797;
+  --bg-shell: #04070d;
+  --bg-canvas: #070b12;
+  --bg-rail: #050910;
+  --bg-surface: rgba(11, 18, 29, 0.86);
+  --bg-elevated: rgba(15, 24, 38, 0.94);
+  --bg-hover: rgba(34, 211, 238, 0.075);
+  --bg-active: rgba(34, 211, 238, 0.14);
+  --bg-glass: rgba(7, 13, 22, 0.9);
+  --border-subtle: rgba(148, 197, 224, 0.13);
+  --border-strong: rgba(34, 211, 238, 0.36);
+  --text-primary: #f1fbff;
+  --text-secondary: #a2c8d8;
+  --text-muted: #64899a;
   --holo-cyan: #22d3ee;
   --holo-mint: #2dd4bf;
   --holo-emerald: #10b981;
@@ -783,4 +783,16 @@ html[data-pulse-stage-vt="snappy"]::view-transition-new(pulse-stage) {
 
 [data-motion="reduced"] .animate-shine {
   animation: none !important;
+}
+
+/* Spatial creative studio 20px dot grid (DaVinci/Linear aesthetic) */
+.studio-grid {
+  background-image: radial-gradient(rgba(34, 211, 238, 0.14) 1px, transparent 1px);
+  background-size: 20px 20px;
+}
+
+/* Tactile pro hardware range inputs */
+input[type="range"] {
+  height: 4px;
+  border-radius: 9999px;
 }

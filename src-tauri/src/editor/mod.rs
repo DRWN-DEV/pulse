@@ -14,8 +14,10 @@
 
 use crate::db::Database;
 use crate::llm::LocalLlmManager;
+use crate::mcp::McpManager;
 use crate::models::{
-    EditorAiPromptResult, EditorAudioTrackItem, EditorClip, EditorMotionGraphic,
+    EditorAiPromptResult, EditorAudioTrackItem, EditorClip, EditorColorGrade, EditorHardwareInfo,
+    EditorKeyframe, EditorMagicResult, EditorMotionGraphic, EditorRenderOptions,
     EditorRenderResult, EditorTextElement, EditorTimelineData, EditorTimelineMarker,
     StyleAudioMixSpec, StyleBeatTemplate, StylePacingProfile, StyleStorytellingBlueprint,
     StyleTypographyMotionSpec, StyleVisualDna, VideoAnalysisResult, VideoEditProject,
@@ -29,6 +31,7 @@ use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::OnceLock;
 use std::time::Duration;
 use tauri::{AppHandle, Emitter};
 use uuid::Uuid;
@@ -496,6 +499,7 @@ pub fn build_clip_from_source(
     };
 
     let duration = probe_media_duration_secs(&source_path).unwrap_or(10.0).max(0.5);
+    let waveform_peaks = extract_waveform_peaks_ffmpeg(&source_path, 140);
 
     Ok(Some(EditorClip {
         id: format!("clip-{}", &Uuid::new_v4().to_string()[..8]),
@@ -504,6 +508,8 @@ pub fn build_clip_from_source(
         asset_hash,
         preview_url,
         thumb_url,
+        proxy_url: None,
+        proxy_path: None,
         track: track.clamp(0, 2),
         start_sec: start_sec.max(0.0),
         duration_sec: duration,
@@ -517,9 +523,27 @@ pub fn build_clip_from_source(
         zoom_end_scale: 1.0,
         pan_x: 0.0,
         pan_y: 0.0,
+        rotation: 0.0,
+        flip_h: false,
+        flip_v: false,
+        crop_top: 0.0,
+        crop_bottom: 0.0,
+        crop_left: 0.0,
+        crop_right: 0.0,
+        blur: 0.0,
+        blend_mode: "normal".to_string(),
+        fade_in_sec: 0.0,
+        fade_out_sec: 0.0,
+        muted: false,
+        locked: false,
+        disabled: false,
         transition_in: "cut".to_string(),
         transition_out: "cut".to_string(),
         color_grade: "neutral".to_string(),
+        color_tuning: None,
+        keyframes: Vec::new(),
+        waveform_peaks,
+        transcript_segments: Vec::new(),
         notes: String::new(),
     }))
 }
@@ -658,11 +682,65 @@ pub fn apply_timeline_operations(
                     if let Some(v) = op.get("volume").and_then(|v| v.as_f64()) {
                         c.volume = v.clamp(0.0, 2.0);
                     }
+                    if let Some(v) = op.get("track").and_then(|v| v.as_i64()) {
+                        c.track = (v as i32).clamp(0, 2);
+                    }
+                    if let Some(v) = op.get("opacity").and_then(|v| v.as_f64()) {
+                        c.opacity = v.clamp(0.0, 1.0);
+                    }
                     if let Some(v) = op.get("zoom_scale").and_then(|v| v.as_f64()) {
-                        c.zoom_scale = v.clamp(0.5, 2.5);
+                        c.zoom_scale = v.clamp(0.25, 3.0);
                     }
                     if let Some(v) = op.get("zoom_end_scale").and_then(|v| v.as_f64()) {
-                        c.zoom_end_scale = v.clamp(0.5, 2.5);
+                        c.zoom_end_scale = v.clamp(0.25, 3.0);
+                    }
+                    if let Some(v) = op.get("pan_x").and_then(|v| v.as_f64()) {
+                        c.pan_x = v.clamp(-100.0, 100.0);
+                    }
+                    if let Some(v) = op.get("pan_y").and_then(|v| v.as_f64()) {
+                        c.pan_y = v.clamp(-100.0, 100.0);
+                    }
+                    if let Some(v) = op.get("rotation").and_then(|v| v.as_f64()) {
+                        c.rotation = v.clamp(-360.0, 360.0);
+                    }
+                    if let Some(v) = op.get("flip_h").and_then(|v| v.as_bool()) {
+                        c.flip_h = v;
+                    }
+                    if let Some(v) = op.get("flip_v").and_then(|v| v.as_bool()) {
+                        c.flip_v = v;
+                    }
+                    if let Some(v) = op.get("crop_top").and_then(|v| v.as_f64()) {
+                        c.crop_top = v.clamp(0.0, 45.0);
+                    }
+                    if let Some(v) = op.get("crop_bottom").and_then(|v| v.as_f64()) {
+                        c.crop_bottom = v.clamp(0.0, 45.0);
+                    }
+                    if let Some(v) = op.get("crop_left").and_then(|v| v.as_f64()) {
+                        c.crop_left = v.clamp(0.0, 45.0);
+                    }
+                    if let Some(v) = op.get("crop_right").and_then(|v| v.as_f64()) {
+                        c.crop_right = v.clamp(0.0, 45.0);
+                    }
+                    if let Some(v) = op.get("blur").and_then(|v| v.as_f64()) {
+                        c.blur = v.clamp(0.0, 40.0);
+                    }
+                    if let Some(v) = op.get("blend_mode").and_then(|v| v.as_str()) {
+                        c.blend_mode = v.to_string();
+                    }
+                    if let Some(v) = op.get("fade_in_sec").and_then(|v| v.as_f64()) {
+                        c.fade_in_sec = v.clamp(0.0, 5.0);
+                    }
+                    if let Some(v) = op.get("fade_out_sec").and_then(|v| v.as_f64()) {
+                        c.fade_out_sec = v.clamp(0.0, 5.0);
+                    }
+                    if let Some(v) = op.get("muted").and_then(|v| v.as_bool()) {
+                        c.muted = v;
+                    }
+                    if let Some(v) = op.get("locked").and_then(|v| v.as_bool()) {
+                        c.locked = v;
+                    }
+                    if let Some(v) = op.get("disabled").and_then(|v| v.as_bool()) {
+                        c.disabled = v;
                     }
                     if let Some(v) = op.get("transition_in").and_then(|v| v.as_str()) {
                         c.transition_in = v.to_string();
@@ -678,6 +756,42 @@ pub fn apply_timeline_operations(
                     }
                     notes.push(format!("Updated clip '{}'", c.label));
                     applied += 1;
+                }
+            }
+            "duplicate_clip" => {
+                let target_id = op
+                    .get("id")
+                    .or_else(|| op.get("clip_id"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let src_clip = if target_id.is_empty() {
+                    project.timeline.clips.last().cloned()
+                } else {
+                    project.timeline.clips.iter().find(|c| c.id == target_id).cloned()
+                };
+                if let Some(mut dup) = src_clip {
+                    dup.id = format!("clip-{}", &Uuid::new_v4().to_string()[..8]);
+                    dup.label = format!("{} (Copy)", dup.label);
+                    dup.start_sec = ((dup.start_sec + dup.duration_sec) * 100.0).round() / 100.0;
+                    notes.push(format!("Duplicated clip '{}'", dup.label));
+                    project.timeline.clips.push(dup);
+                    applied += 1;
+                }
+            }
+            "ripple_delete_clip" => {
+                if let Some(id) = op.get("id").or_else(|| op.get("clip_id")).and_then(|v| v.as_str()) {
+                    if let Some(pos) = project.timeline.clips.iter().position(|c| c.id == id) {
+                        let removed = project.timeline.clips.remove(pos);
+                        let gap = removed.duration_sec;
+                        let cutoff = removed.start_sec;
+                        for c in &mut project.timeline.clips {
+                            if c.track == removed.track && c.start_sec >= cutoff {
+                                c.start_sec = ((c.start_sec - gap).max(0.0) * 100.0).round() / 100.0;
+                            }
+                        }
+                        notes.push(format!("Ripple-deleted '{}' (-{:.2}s)", removed.label, gap));
+                        applied += 1;
+                    }
                 }
             }
             "split_clip" => {
@@ -1034,13 +1148,192 @@ pub fn apply_timeline_operations(
                 }
             }
             "set_color_grade" => {
-                if let Some(cg) = op.get("color_grade").and_then(|v| v.as_str()) {
+                if let Some(cg) = op
+                    .get("color_grade")
+                    .or_else(|| op.get("preset"))
+                    .and_then(|v| v.as_str())
+                {
                     project.timeline.global_color_grade = cg.to_string();
+                    project.timeline.color_grade.preset = cg.to_string();
                     for c in &mut project.timeline.clips {
                         c.color_grade = cg.to_string();
                     }
                     notes.push(format!("Applied color grade '{cg}'"));
                     applied += 1;
+                }
+            }
+            "set_lumetri" => {
+                let target_clip_id = op.get("clip_id").and_then(|v| v.as_str());
+                let grade_ref: &mut EditorColorGrade = if let Some(cid) = target_clip_id {
+                    if let Some(c) = project.timeline.clips.iter_mut().find(|x| x.id == cid) {
+                        c.color_tuning.get_or_insert_with(EditorColorGrade::default)
+                    } else {
+                        &mut project.timeline.color_grade
+                    }
+                } else {
+                    &mut project.timeline.color_grade
+                };
+                if let Some(v) = op.get("preset").and_then(|v| v.as_str()) {
+                    grade_ref.preset = v.to_string();
+                    if target_clip_id.is_none() {
+                        project.timeline.global_color_grade = v.to_string();
+                    }
+                }
+                if let Some(v) = op.get("exposure").and_then(|v| v.as_f64()) {
+                    grade_ref.exposure = v.clamp(-2.0, 2.0);
+                }
+                if let Some(v) = op.get("contrast").and_then(|v| v.as_f64()) {
+                    grade_ref.contrast = v.clamp(-100.0, 100.0);
+                }
+                if let Some(v) = op.get("highlights").and_then(|v| v.as_f64()) {
+                    grade_ref.highlights = v.clamp(-100.0, 100.0);
+                }
+                if let Some(v) = op.get("shadows").and_then(|v| v.as_f64()) {
+                    grade_ref.shadows = v.clamp(-100.0, 100.0);
+                }
+                if let Some(v) = op.get("whites").and_then(|v| v.as_f64()) {
+                    grade_ref.whites = v.clamp(-100.0, 100.0);
+                }
+                if let Some(v) = op.get("blacks").and_then(|v| v.as_f64()) {
+                    grade_ref.blacks = v.clamp(-100.0, 100.0);
+                }
+                if let Some(v) = op.get("temperature").and_then(|v| v.as_f64()) {
+                    grade_ref.temperature = v.clamp(-100.0, 100.0);
+                }
+                if let Some(v) = op.get("tint").and_then(|v| v.as_f64()) {
+                    grade_ref.tint = v.clamp(-100.0, 100.0);
+                }
+                if let Some(v) = op.get("saturation").and_then(|v| v.as_f64()) {
+                    grade_ref.saturation = v.clamp(0.0, 200.0);
+                }
+                if let Some(v) = op.get("vibrance").and_then(|v| v.as_f64()) {
+                    grade_ref.vibrance = v.clamp(-100.0, 100.0);
+                }
+                if let Some(v) = op.get("sharpness").and_then(|v| v.as_f64()) {
+                    grade_ref.sharpness = v.clamp(0.0, 100.0);
+                }
+                if let Some(v) = op.get("vignette").and_then(|v| v.as_f64()) {
+                    grade_ref.vignette = v.clamp(0.0, 100.0);
+                }
+                if let Some(v) = op.get("grain").and_then(|v| v.as_f64()) {
+                    grade_ref.grain = v.clamp(0.0, 100.0);
+                }
+                if let Some(arr) = op.get("lift_rgb").and_then(|v| v.as_array()) {
+                    if arr.len() == 3 {
+                        grade_ref.lift_rgb = [
+                            arr[0].as_f64().unwrap_or(0.0).clamp(-0.5, 0.5),
+                            arr[1].as_f64().unwrap_or(0.0).clamp(-0.5, 0.5),
+                            arr[2].as_f64().unwrap_or(0.0).clamp(-0.5, 0.5),
+                        ];
+                    }
+                }
+                if let Some(arr) = op.get("gamma_rgb").and_then(|v| v.as_array()) {
+                    if arr.len() == 3 {
+                        grade_ref.gamma_rgb = [
+                            arr[0].as_f64().unwrap_or(1.0).clamp(0.4, 2.2),
+                            arr[1].as_f64().unwrap_or(1.0).clamp(0.4, 2.2),
+                            arr[2].as_f64().unwrap_or(1.0).clamp(0.4, 2.2),
+                        ];
+                    }
+                }
+                if let Some(arr) = op.get("gain_rgb").and_then(|v| v.as_array()) {
+                    if arr.len() == 3 {
+                        grade_ref.gain_rgb = [
+                            arr[0].as_f64().unwrap_or(1.0).clamp(0.4, 2.2),
+                            arr[1].as_f64().unwrap_or(1.0).clamp(0.4, 2.2),
+                            arr[2].as_f64().unwrap_or(1.0).clamp(0.4, 2.2),
+                        ];
+                    }
+                }
+                notes.push("Updated Lumetri Color grade".to_string());
+                applied += 1;
+            }
+            "add_keyframe" => {
+                let target_id = op
+                    .get("clip_id")
+                    .or_else(|| op.get("id"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let clip_opt = if target_id.is_empty() || target_id == "first" {
+                    project.timeline.clips.first_mut()
+                } else {
+                    project.timeline.clips.iter_mut().find(|c| c.id == target_id)
+                };
+                if let Some(c) = clip_opt {
+                    let prop = op
+                        .get("property")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("scale")
+                        .to_string();
+                    let time_sec = op
+                        .get("time_sec")
+                        .and_then(|v| v.as_f64())
+                        .unwrap_or(0.0)
+                        .clamp(0.0, c.duration_sec.max(0.1));
+                    let value = op.get("value").and_then(|v| v.as_f64()).unwrap_or(1.0);
+                    let easing = op
+                        .get("easing")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("ease_in_out")
+                        .to_string();
+                    if let Some(existing) = c.keyframes.iter_mut().find(|k| {
+                        k.property == prop && (k.time_sec - time_sec).abs() < 0.04
+                    }) {
+                        existing.value = value;
+                        existing.easing = easing;
+                    } else {
+                        c.keyframes.push(EditorKeyframe {
+                            id: format!("kf-{}", &Uuid::new_v4().to_string()[..8]),
+                            time_sec: (time_sec * 100.0).round() / 100.0,
+                            property: prop.clone(),
+                            value,
+                            easing,
+                        });
+                    }
+                    c.keyframes.sort_by(|a, b| a.time_sec.total_cmp(&b.time_sec));
+                    notes.push(format!("Set {prop} keyframe @ {:.2}s = {:.2}", time_sec, value));
+                    applied += 1;
+                }
+            }
+            "delete_keyframe" => {
+                if let Some(kid) = op.get("keyframe_id").or_else(|| op.get("id")).and_then(|v| v.as_str()) {
+                    for c in &mut project.timeline.clips {
+                        let before = c.keyframes.len();
+                        c.keyframes.retain(|k| k.id != kid);
+                        if c.keyframes.len() < before {
+                            notes.push(format!("Deleted keyframe {kid}"));
+                            applied += 1;
+                        }
+                    }
+                }
+            }
+            "set_in_out" => {
+                project.timeline.in_point_sec = op.get("in_sec").and_then(|v| v.as_f64()).map(|v| v.max(0.0));
+                project.timeline.out_point_sec = op.get("out_sec").and_then(|v| v.as_f64()).map(|v| v.max(0.0));
+                notes.push("Updated work-area In/Out range".to_string());
+                applied += 1;
+            }
+            "set_track_state" => {
+                if let Some(tid) = op.get("track_id").and_then(|v| v.as_str()) {
+                    if let Some(tr) = project.timeline.tracks.iter_mut().find(|t| t.id == tid) {
+                        if let Some(v) = op.get("muted").and_then(|v| v.as_bool()) {
+                            tr.muted = v;
+                        }
+                        if let Some(v) = op.get("solo").and_then(|v| v.as_bool()) {
+                            tr.solo = v;
+                        }
+                        if let Some(v) = op.get("locked").and_then(|v| v.as_bool()) {
+                            tr.locked = v;
+                        }
+                        if let Some(v) = op.get("visible").and_then(|v| v.as_bool()) {
+                            tr.visible = v;
+                        }
+                        if let Some(v) = op.get("volume").and_then(|v| v.as_f64()) {
+                            tr.volume = v.clamp(0.0, 2.0);
+                        }
+                        notes.push(format!("Updated track {tid}"));
+                        applied += 1;
+                    }
                 }
             }
             "apply_style_skill" => {
@@ -1115,6 +1408,7 @@ pub fn find_style_skill_by_id_or_name(
 pub fn apply_style_skill_to_timeline(project: &mut VideoEditProject, skill: &VideoStyleSkill) {
     let tl = &mut project.timeline;
     tl.global_color_grade = skill.visual_dna.color_grade_preset.clone();
+    tl.color_grade.preset = skill.visual_dna.color_grade_preset.clone();
     tl.applied_skill_id = Some(skill.id.clone());
     tl.applied_skill_name = Some(skill.name.clone());
     project.applied_skill_id = Some(skill.id.clone());
@@ -2086,10 +2380,9 @@ async fn synthesize_style_skill_ai(
                 { "role": "system", "content": sys_prompt },
                 { "role": "user", "content": user_content }
             ],
-            "temperature": 0.35,
+            "temperature": 0.3,
             "max_tokens": 1600,
             "stream": false,
-            "response_format": { "type": "json_object" },
             "chat_template_kwargs": { "enable_thinking": false }
         });
         if let Ok(client) = reqwest::Client::builder().timeout(Duration::from_secs(75)).build() {
@@ -2097,7 +2390,8 @@ async fn synthesize_style_skill_ai(
                 if resp.status().is_success() {
                     if let Ok(val) = resp.json::<Value>().await {
                         if let Some(txt) = val.pointer("/choices/0/message/content").and_then(|v| v.as_str()) {
-                            if let Some(parsed) = extract_json_object(txt) {
+                            let cleaned = strip_think_blocks(txt);
+                            if let Some(parsed) = extract_json_object(&cleaned) {
                                 return (
                                     Some(parsed),
                                     if vision_enabled {
@@ -2126,13 +2420,786 @@ async fn synthesize_style_skill_ai(
 }
 
 // ============================================================
-// PROMPT-TO-EDIT AI ENGINE (LOCAL AI + CLOUD API + FAST-PATHS)
+// UNIVERSAL HARDWARE ACCELERATION & PRO FFMPEG MAGIC ENGINES
 // ============================================================
 
-/// Edit an active video timeline via natural language prompt using Local AI, Cloud AI,
-/// or deterministic instant fast-paths (also callable via Antigravity MCP!).
+static HW_ENCODER_CACHE: OnceLock<(String, String, Vec<String>)> = OnceLock::new();
+
+/// Detect the fastest verified H.264 encoder available on this machine (NVENC / VideoToolbox / QSV / AMF / CPU).
+/// Zero hardcoded GPU models — dynamically runs `ffmpeg -encoders` + a 1-frame hardware smoke test once and caches it!
+pub fn detect_best_hw_encoder() -> (String, String, Vec<String>) {
+    HW_ENCODER_CACHE
+        .get_or_init(|| {
+            let ffmpeg = resolve_media_binary("ffmpeg");
+            let mut cmd = Command::new(&ffmpeg);
+            cmd.args(["-hide_banner", "-encoders"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null());
+            #[cfg(windows)]
+            cmd.creation_flags(CREATE_NO_WINDOW);
+            let out_str = cmd
+                .output()
+                .ok()
+                .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
+                .unwrap_or_default();
+
+            let candidates: &[(&str, &str)] = &[
+                ("h264_nvenc", "GPU NVENC (Hardware)"),
+                ("h264_videotoolbox", "Apple VideoToolbox (Hardware)"),
+                ("h264_qsv", "Intel QuickSync (Hardware)"),
+                ("h264_amf", "AMD AMF (Hardware)"),
+                ("libx264", "CPU x264 (Software)"),
+            ];
+
+            let mut available = Vec::new();
+            let mut best: Option<(String, String)> = None;
+
+            for &(enc, label) in candidates {
+                if !out_str.contains(enc) {
+                    continue;
+                }
+                if enc == "libx264" {
+                    available.push(enc.to_string());
+                    if best.is_none() {
+                        best = Some((enc.to_string(), label.to_string()));
+                    }
+                    continue;
+                }
+                // Run a fast 1-frame hardware smoke test so broken/missing drivers never fail exports
+                let mut probe = Command::new(&ffmpeg);
+                probe
+                    .args([
+                        "-y",
+                        "-hide_banner",
+                        "-loglevel",
+                        "error",
+                        "-f",
+                        "lavfi",
+                        "-i",
+                        "color=c=black:s=256x256:d=0.05",
+                        "-frames:v",
+                        "1",
+                        "-pix_fmt",
+                        "yuv420p",
+                        "-c:v",
+                        enc,
+                        "-f",
+                        "null",
+                        "-",
+                    ])
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null());
+                #[cfg(windows)]
+                probe.creation_flags(CREATE_NO_WINDOW);
+                if probe.status().map(|s| s.success()).unwrap_or(false) {
+                    available.push(enc.to_string());
+                    if best.is_none() {
+                        best = Some((enc.to_string(), label.to_string()));
+                    }
+                }
+            }
+
+            if available.is_empty() {
+                available.push("libx264".to_string());
+            }
+            let (chosen, chosen_label) =
+                best.unwrap_or_else(|| ("libx264".to_string(), "CPU x264 (Software)".to_string()));
+            (chosen, chosen_label, available)
+        })
+        .clone()
+}
+
+/// Inspect live FFmpeg hardware encoder capabilities + active Local/Cloud AI engine status.
+pub fn probe_video_hardware_capabilities(
+    db: &Database,
+    llm: &LocalLlmManager,
+) -> EditorHardwareInfo {
+    let ffmpeg = resolve_media_binary("ffmpeg");
+    let ffprobe = resolve_media_binary("ffprobe");
+    let ffmpeg_available = {
+        let mut c = Command::new(&ffmpeg);
+        c.arg("-version")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        #[cfg(windows)]
+        c.creation_flags(CREATE_NO_WINDOW);
+        c.status().map(|s| s.success()).unwrap_or(false)
+    };
+    let ffprobe_available = {
+        let mut c = Command::new(&ffprobe);
+        c.arg("-version")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        #[cfg(windows)]
+        c.creation_flags(CREATE_NO_WINDOW);
+        c.status().map(|s| s.success()).unwrap_or(false)
+    };
+
+    let (hw_encoder, hw_encoder_label, available_encoders) = if ffmpeg_available {
+        detect_best_hw_encoder()
+    } else {
+        (
+            "libx264".to_string(),
+            "FFmpeg Not Found".to_string(),
+            Vec::new(),
+        )
+    };
+
+    let local_active = llm.active_endpoint_and_model();
+    let local_llm_ready = local_active.is_some();
+    let settings = db.get_app_settings(false).ok();
+    let cloud_provider_ready = detect_ready_cloud_provider(settings.as_ref());
+
+    let (active_ai_engine, active_ai_model) = if let Some((_, ref model)) = local_active {
+        ("local_gpu".to_string(), model.clone())
+    } else if let Some((ref prov, ref mdl)) = cloud_provider_ready {
+        (format!("cloud:{prov}"), mdl.clone())
+    } else {
+        ("standby".to_string(), "No active model".to_string())
+    };
+
+    EditorHardwareInfo {
+        ffmpeg_available,
+        ffprobe_available,
+        hw_encoder,
+        hw_encoder_label,
+        available_encoders,
+        active_ai_engine,
+        active_ai_model,
+        local_llm_ready,
+        cloud_provider_ready: cloud_provider_ready.map(|(p, _)| p),
+    }
+}
+
+fn detect_ready_cloud_provider(
+    settings: Option<&crate::models::AppSettings>,
+) -> Option<(String, String)> {
+    let configured_provider = settings
+        .map(|s| s.ai_provider.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    let configured_model = settings
+        .map(|s| s.ai_model.trim().to_string())
+        .unwrap_or_default();
+    if !configured_provider.is_empty()
+        && configured_provider != "local"
+        && configured_provider != "auto"
+        && (configured_provider == "ollama"
+            || configured_provider == "custom"
+            || crate::system::load_provider_api_key(&configured_provider).is_some())
+    {
+        let mdl = if configured_model.is_empty() {
+            default_cloud_model(&configured_provider).to_string()
+        } else {
+            configured_model
+        };
+        return Some((configured_provider, mdl));
+    }
+    for cand in ["gemini", "anthropic", "openai", "openrouter", "deepseek", "groq"] {
+        if crate::system::load_provider_api_key(cand).is_some() {
+            return Some((cand.to_string(), default_cloud_model(cand).to_string()));
+        }
+    }
+    None
+}
+
+fn default_cloud_model(provider: &str) -> &'static str {
+    match provider {
+        "gemini" => "gemini-3.5-flash-lite",
+        "anthropic" => "claude-sonnet-4-20250514",
+        "openai" => "gpt-4.1-mini",
+        "openrouter" => "google/gemini-2.5-flash",
+        "deepseek" => "deepseek-chat",
+        "groq" => "llama-3.3-70b-versatile",
+        "ollama" => "qwen2.5:7b",
+        _ => "gpt-4o-mini",
+    }
+}
+
+/// Extract `bins` normalized audio RMS amplitude bars (`0.0..1.0`) directly via FFmpeg 4000 Hz mono PCM.
+/// Runs in <150ms even on long 4K files with minimal RAM!
+pub fn extract_waveform_peaks_ffmpeg(path: &str, bins: usize) -> Vec<f32> {
+    if !Path::new(path).exists() || bins == 0 {
+        return Vec::new();
+    }
+    let ffmpeg = resolve_media_binary("ffmpeg");
+    let mut cmd = Command::new(&ffmpeg);
+    cmd.args([
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-i",
+        path,
+        "-vn",
+        "-ac",
+        "1",
+        "-ar",
+        "4000",
+        "-f",
+        "s16le",
+        "pipe:1",
+    ])
+    .stdin(Stdio::null())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::null());
+    #[cfg(windows)]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+
+    let Ok(out) = cmd.output() else {
+        return Vec::new();
+    };
+    if !out.status.success() || out.stdout.len() < 4 {
+        return Vec::new();
+    }
+    let bytes = &out.stdout;
+    let total_samples = bytes.len() / 2;
+    let chunk = (total_samples / bins).max(1);
+    let mut raw_peaks = Vec::with_capacity(bins);
+    let mut global_max = 0.001f32;
+
+    for b in 0..bins {
+        let start = b * chunk;
+        if start >= total_samples {
+            raw_peaks.push(0.0);
+            continue;
+        }
+        let end = ((b + 1) * chunk).min(total_samples);
+        let mut sum_sq = 0.0f64;
+        let mut count = 0usize;
+        for i in start..end {
+            let s = i16::from_le_bytes([bytes[i * 2], bytes[i * 2 + 1]]) as f64 / 32768.0;
+            sum_sq += s * s;
+            count += 1;
+        }
+        let rms = if count > 0 {
+            (sum_sq / count as f64).sqrt() as f32
+        } else {
+            0.0
+        };
+        if rms > global_max {
+            global_max = rms;
+        }
+        raw_peaks.push(rms);
+    }
+
+    raw_peaks
+        .into_iter()
+        .map(|v| ((v / global_max).powf(0.75) * 100.0).round() / 100.0)
+        .collect()
+}
+
+/// Generate a lightweight 720p intra-frame editing proxy stored in Vault for butter-smooth 4K scrubbing!
+pub fn generate_clip_proxy_ffmpeg(
+    db: &Database,
+    vault: &AssetVault,
+    project_id: &str,
+    clip_id: &str,
+) -> Result<EditorMagicResult, String> {
+    let mut proj = db
+        .get_video_edit_project(project_id)?
+        .ok_or_else(|| format!("Project '{project_id}' not found."))?;
+    let clip_idx = proj
+        .timeline
+        .clips
+        .iter()
+        .position(|c| c.id == clip_id)
+        .ok_or_else(|| format!("Clip '{clip_id}' not found."))?;
+    let src = proj.timeline.clips[clip_idx].source_path.clone();
+    if !Path::new(&src).exists() {
+        return Err(format!("Source video missing: {src}"));
+    }
+
+    let proxies_dir = vault
+        .root
+        .parent()
+        .unwrap_or(&vault.root)
+        .join("proxies");
+    std::fs::create_dir_all(&proxies_dir).map_err(|e| e.to_string())?;
+    let proxy_file = proxies_dir.join(format!("proxy_{}_{}.mp4", clip_id, &Uuid::new_v4().to_string()[..6]));
+
+    let (hw_enc, _, _) = detect_best_hw_encoder();
+    let ffmpeg = resolve_media_binary("ffmpeg");
+
+    let run_proxy = |enc: &str| -> Result<(), String> {
+        let mut args = vec![
+            "-y".to_string(),
+            "-i".to_string(),
+            src.clone(),
+            "-vf".to_string(),
+            "scale='min(1280,iw)':-2".to_string(),
+            "-c:v".to_string(),
+            enc.to_string(),
+            "-g".to_string(),
+            "15".to_string(),
+            "-bf".to_string(),
+            "0".to_string(),
+        ];
+        if enc == "h264_nvenc" {
+            args.extend(["-preset".into(), "p2".into(), "-cq".into(), "26".into()]);
+        } else if enc == "libx264" {
+            args.extend(["-preset".into(), "ultrafast".into(), "-crf".into(), "25".into()]);
+        }
+        args.extend([
+            "-pix_fmt".into(),
+            "yuv420p".into(),
+            "-c:a".into(),
+            "aac".into(),
+            "-b:a".into(),
+            "128k".into(),
+            "-movflags".into(),
+            "+faststart".into(),
+            proxy_file.to_string_lossy().to_string(),
+        ]);
+        let mut cmd = Command::new(&ffmpeg);
+        cmd.args(&args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped());
+        #[cfg(windows)]
+        cmd.creation_flags(CREATE_NO_WINDOW);
+        let out = cmd.output().map_err(|e| e.to_string())?;
+        if out.status.success() {
+            Ok(())
+        } else {
+            Err(String::from_utf8_lossy(&out.stderr).chars().take(240).collect())
+        }
+    };
+
+    if run_proxy(&hw_enc).is_err() && hw_enc != "libx264" {
+        run_proxy("libx264")?;
+    }
+
+    let asset = vault.ingest_local_file(db, &proxy_file.to_string_lossy())?;
+    let proxy_url = format!("http://127.0.0.1:41937/vault/blob/{}", asset.hash);
+    proj.timeline.clips[clip_idx].proxy_url = Some(proxy_url);
+    proj.timeline.clips[clip_idx].proxy_path = Some(asset.file_path);
+    if proj.timeline.clips[clip_idx].waveform_peaks.is_empty() {
+        proj.timeline.clips[clip_idx].waveform_peaks = extract_waveform_peaks_ffmpeg(&src, 140);
+    }
+    let saved = db.upsert_video_edit_project(proj)?;
+    Ok(EditorMagicResult {
+        project: saved,
+        action: "generate_proxy".to_string(),
+        summary: format!("Generated ultra-fast 720p editing proxy via {hw_enc} — full resolution preserved for final export!"),
+        items_affected: 1,
+    })
+}
+
+/// Automatically detect dead-air silences using FFmpeg `silencedetect` and ripple-compact active speech segments!
+pub fn auto_remove_silences_in_project(
+    db: &Database,
+    project_id: &str,
+    noise_db: f64,
+    min_silence_sec: f64,
+    pad_sec: f64,
+) -> Result<EditorMagicResult, String> {
+    let mut proj = db
+        .get_video_edit_project(project_id)?
+        .ok_or_else(|| format!("Project '{project_id}' not found."))?;
+    let target_clips: Vec<EditorClip> = proj
+        .timeline
+        .clips
+        .iter()
+        .filter(|c| c.track == 0 && !c.locked && !c.disabled)
+        .cloned()
+        .collect();
+    if target_clips.is_empty() {
+        return Err("Add a video clip on track V1 before removing silences.".to_string());
+    }
+
+    let ffmpeg = resolve_media_binary("ffmpeg");
+    let noise_clamped = noise_db.clamp(-60.0, -10.0);
+    let min_sil = min_silence_sec.clamp(0.18, 4.0);
+    let pad = pad_sec.clamp(0.02, 0.35);
+
+    let mut new_v1_clips: Vec<EditorClip> = Vec::new();
+    let mut cursor = 0.0f64;
+    let mut silences_cut = 0usize;
+    let mut time_saved = 0.0f64;
+
+    for clip in &target_clips {
+        if !Path::new(&clip.source_path).exists() {
+            let mut c = clip.clone();
+            c.start_sec = cursor;
+            cursor += c.duration_sec;
+            new_v1_clips.push(c);
+            continue;
+        }
+        let mut cmd = Command::new(&ffmpeg);
+        cmd.args([
+            "-hide_banner",
+            "-ss",
+            &format!("{:.3}", clip.in_sec),
+            "-t",
+            &format!("{:.3}", (clip.out_sec - clip.in_sec).max(0.2)),
+            "-i",
+            &clip.source_path,
+            "-af",
+            &format!("silencedetect=noise={noise_clamped:.1}dB:d={min_sil:.2}"),
+            "-f",
+            "null",
+            "-",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+        #[cfg(windows)]
+        cmd.creation_flags(CREATE_NO_WINDOW);
+
+        let stderr = cmd
+            .output()
+            .ok()
+            .map(|o| String::from_utf8_lossy(&o.stderr).to_string())
+            .unwrap_or_default();
+
+        let mut silent_spans: Vec<(f64, f64)> = Vec::new();
+        let mut cur_start: Option<f64> = None;
+        for line in stderr.lines() {
+            if let Some(pos) = line.find("silence_start:") {
+                if let Ok(v) = line[pos + 14..].split_whitespace().next().unwrap_or("").parse::<f64>() {
+                    cur_start = Some(v);
+                }
+            } else if let Some(pos) = line.find("silence_end:") {
+                let tail = line[pos + 12..].trim();
+                let num = tail.split(|c: char| c.is_whitespace() || c == '|').next().unwrap_or("");
+                if let Ok(end_v) = num.parse::<f64>() {
+                    if let Some(st) = cur_start.take() {
+                        if end_v > st + 0.1 {
+                            silent_spans.push((st, end_v));
+                        }
+                    }
+                }
+            }
+        }
+        let clip_span = (clip.out_sec - clip.in_sec).max(0.2);
+        if let Some(st) = cur_start {
+            if clip_span > st + 0.15 {
+                silent_spans.push((st, clip_span));
+            }
+        }
+
+        if silent_spans.is_empty() {
+            let mut c = clip.clone();
+            c.start_sec = (cursor * 100.0).round() / 100.0;
+            cursor += c.duration_sec;
+            new_v1_clips.push(c);
+            continue;
+        }
+
+        // Convert silent spans into kept speech islands with natural breathing padding
+        let mut kept: Vec<(f64, f64)> = Vec::new();
+        let mut pos = 0.0f64;
+        for (s_start, s_end) in silent_spans {
+            let keep_end = (s_start + pad).min(clip_span);
+            if keep_end > pos + 0.22 {
+                kept.push((pos, keep_end));
+            }
+            let next_start = (s_end - pad).max(pos);
+            if next_start > keep_end {
+                time_saved += next_start - keep_end;
+                silences_cut += 1;
+            }
+            pos = next_start;
+        }
+        if clip_span > pos + 0.22 {
+            kept.push((pos, clip_span));
+        }
+
+        if kept.is_empty() {
+            let mut c = clip.clone();
+            c.start_sec = (cursor * 100.0).round() / 100.0;
+            cursor += c.duration_sec;
+            new_v1_clips.push(c);
+            continue;
+        }
+
+        let speed = clip.speed.clamp(0.25, 4.0);
+        for (idx, (k_start, k_end)) in kept.into_iter().enumerate() {
+            let src_in = clip.in_sec + k_start;
+            let src_out = clip.in_sec + k_end;
+            let dur = ((src_out - src_in) / speed).max(0.15);
+            let mut seg = clip.clone();
+            seg.id = format!("clip-{}", &Uuid::new_v4().to_string()[..8]);
+            seg.label = format!("{} #{}", clip.label, idx + 1);
+            seg.start_sec = (cursor * 100.0).round() / 100.0;
+            seg.in_sec = (src_in * 100.0).round() / 100.0;
+            seg.out_sec = (src_out * 100.0).round() / 100.0;
+            seg.duration_sec = (dur * 100.0).round() / 100.0;
+            cursor += seg.duration_sec;
+            new_v1_clips.push(seg);
+        }
+    }
+
+    // Preserve non-V1 tracks and replace V1 with ripple-compacted speech clips
+    let mut others: Vec<EditorClip> = proj
+        .timeline
+        .clips
+        .into_iter()
+        .filter(|c| c.track != 0 || c.locked || c.disabled)
+        .collect();
+    others.extend(new_v1_clips);
+    others.sort_by(|a, b| a.track.cmp(&b.track).then_with(|| a.start_sec.total_cmp(&b.start_sec)));
+    proj.timeline.clips = others;
+    recalculate_timeline_duration(&mut proj.timeline);
+    let saved = db.upsert_video_edit_project(proj)?;
+
+    let summary = if silences_cut == 0 {
+        "Audio is already tight — no dead-air silences detected above threshold.".to_string()
+    } else {
+        format!(
+            "Auto-removed {silences_cut} dead-air silences, tightening your edit by {:.1}s!",
+            time_saved
+        )
+    };
+    Ok(EditorMagicResult {
+        project: saved,
+        action: "remove_silences".to_string(),
+        summary,
+        items_affected: silences_cut,
+    })
+}
+
+/// Detect rhythmic audio beats / transients from the clip's soundtrack and stamp Beat Markers across the timeline!
+pub fn detect_audio_beats_in_project(
+    db: &Database,
+    project_id: &str,
+    clip_id_opt: Option<&str>,
+) -> Result<EditorMagicResult, String> {
+    let mut proj = db
+        .get_video_edit_project(project_id)?
+        .ok_or_else(|| format!("Project '{project_id}' not found."))?;
+    let clip = if let Some(cid) = clip_id_opt {
+        proj.timeline.clips.iter().find(|c| c.id == cid)
+    } else {
+        proj.timeline.clips.first()
+    }
+    .cloned()
+    .ok_or_else(|| "Add a video clip before running Beat Detection.".to_string())?;
+
+    if !Path::new(&clip.source_path).exists() {
+        return Err(format!("Source file missing: {}", clip.source_path));
+    }
+
+    let ffmpeg = resolve_media_binary("ffmpeg");
+    let mut cmd = Command::new(&ffmpeg);
+    cmd.args([
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-ss",
+        &format!("{:.3}", clip.in_sec),
+        "-t",
+        &format!("{:.3}", (clip.out_sec - clip.in_sec).max(0.5)),
+        "-i",
+        &clip.source_path,
+        "-vn",
+        "-ac",
+        "1",
+        "-ar",
+        "8000",
+        "-f",
+        "s16le",
+        "pipe:1",
+    ])
+    .stdin(Stdio::null())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::null());
+    #[cfg(windows)]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+
+    let out = cmd.output().map_err(|e| format!("Beat probe failed: {e}"))?;
+    let bytes = &out.stdout;
+    let total_samples = bytes.len() / 2;
+    let win_samples = 800usize; // 100 ms energy windows at 8 kHz
+    let mut energies: Vec<f64> = Vec::new();
+    let mut pos = 0usize;
+    while pos + win_samples <= total_samples {
+        let mut sum_sq = 0.0f64;
+        for i in pos..(pos + win_samples) {
+            let s = i16::from_le_bytes([bytes[i * 2], bytes[i * 2 + 1]]) as f64 / 32768.0;
+            sum_sq += s * s;
+        }
+        energies.push((sum_sq / win_samples as f64).sqrt());
+        pos += win_samples;
+    }
+
+    let mut beats: Vec<f64> = Vec::new();
+    let speed = clip.speed.clamp(0.25, 4.0);
+    let mut last_beat = -1.0f64;
+    for i in 2..energies.len().saturating_sub(1) {
+        let lo = i.saturating_sub(8);
+        let hi = (i + 8).min(energies.len());
+        let local_avg = energies[lo..hi].iter().sum::<f64>() / (hi - lo).max(1) as f64;
+        let e = energies[i];
+        if e > 0.045
+            && e > local_avg * 1.42
+            && e >= energies[i - 1]
+            && e >= energies[i + 1]
+        {
+            let t = clip.start_sec + ((i as f64 * 0.1) / speed);
+            if t - last_beat >= 0.42 {
+                beats.push((t * 100.0).round() / 100.0);
+                last_beat = t;
+            }
+        }
+    }
+
+    // Cap to cleanly navigable top 48 beat markers
+    if beats.len() > 48 {
+        let step = (beats.len() as f64 / 48.0).ceil() as usize;
+        beats = beats.into_iter().step_by(step.max(1)).collect();
+    }
+
+    proj.timeline.beat_timestamps = beats.clone();
+    proj.timeline.markers.retain(|m| m.kind != "beat_sync");
+    for (idx, &bt) in beats.iter().enumerate() {
+        proj.timeline.markers.push(EditorTimelineMarker {
+            id: format!("mk-{}", &Uuid::new_v4().to_string()[..8]),
+            time_sec: bt,
+            label: format!("Beat #{}", idx + 1),
+            color: "#F43F5E".to_string(),
+            kind: "beat_sync".to_string(),
+        });
+    }
+    let saved = db.upsert_video_edit_project(proj)?;
+    Ok(EditorMagicResult {
+        project: saved,
+        action: "detect_beats".to_string(),
+        summary: format!("Detected {} audio transients & stamped Beat-Sync markers on timeline!", beats.len()),
+        items_affected: beats.len(),
+    })
+}
+
+/// Premiere Pro Text-Based Editing: delete a spoken phrase range `[cut_start, cut_end]`
+/// from the clip and ripple-shift all downstream video clips and captions cleanly!
+pub fn delete_transcript_range_ripple(
+    db: &Database,
+    project_id: &str,
+    clip_id: &str,
+    cut_start_sec: f64,
+    cut_end_sec: f64,
+) -> Result<EditorMagicResult, String> {
+    let mut proj = db
+        .get_video_edit_project(project_id)?
+        .ok_or_else(|| format!("Project '{project_id}' not found."))?;
+    let cut_s = cut_start_sec.max(0.0);
+    let cut_e = cut_end_sec.max(cut_s + 0.05);
+    let cut_dur = cut_e - cut_s;
+
+    let clip_idx = proj
+        .timeline
+        .clips
+        .iter()
+        .position(|c| c.id == clip_id)
+        .or_else(|| {
+            proj.timeline
+                .clips
+                .iter()
+                .position(|c| cut_s >= c.start_sec - 0.1 && cut_s <= c.start_sec + c.duration_sec + 0.1)
+        })
+        .ok_or_else(|| "Matching clip not found for transcript cut.".to_string())?;
+
+    let orig = proj.timeline.clips[clip_idx].clone();
+    let speed = orig.speed.clamp(0.25, 4.0);
+    let rel_start = (cut_s - orig.start_sec).clamp(0.0, orig.duration_sec);
+    let rel_end = (cut_e - orig.start_sec).clamp(rel_start, orig.duration_sec);
+    let removed_dur = (rel_end - rel_start).max(0.0);
+
+    if removed_dur < 0.05 {
+        return Err("Transcript segment lies outside clip bounds.".to_string());
+    }
+
+    let left_keep = rel_start;
+    let right_keep = orig.duration_sec - rel_end;
+    let mut replacement_clips: Vec<EditorClip> = Vec::new();
+
+    if left_keep >= 0.12 {
+        let mut left = orig.clone();
+        left.duration_sec = (left_keep * 100.0).round() / 100.0;
+        left.out_sec = ((orig.in_sec + left_keep * speed) * 100.0).round() / 100.0;
+        left.transcript_segments.retain(|seg| seg.end_secs <= cut_s + 0.05);
+        replacement_clips.push(left);
+    }
+    if right_keep >= 0.12 {
+        let mut right = orig.clone();
+        right.id = format!("clip-{}", &Uuid::new_v4().to_string()[..8]);
+        right.label = format!("{} (Trim)", orig.label);
+        right.start_sec = ((orig.start_sec + left_keep) * 100.0).round() / 100.0;
+        right.duration_sec = (right_keep * 100.0).round() / 100.0;
+        right.in_sec = ((orig.in_sec + rel_end * speed) * 100.0).round() / 100.0;
+        right.transcript_segments = orig
+            .transcript_segments
+            .iter()
+            .filter(|seg| seg.start_secs >= cut_e - 0.05)
+            .cloned()
+            .map(|mut seg| {
+                seg.start_secs = (seg.start_secs - removed_dur).max(0.0);
+                seg.end_secs = (seg.end_secs - removed_dur).max(seg.start_secs);
+                seg
+            })
+            .collect();
+        replacement_clips.push(right);
+    }
+
+    proj.timeline.clips.remove(clip_idx);
+    for (i, rc) in replacement_clips.into_iter().enumerate() {
+        proj.timeline.clips.insert(clip_idx + i, rc);
+    }
+
+    // Ripple-shift downstream clips on the same track
+    for c in &mut proj.timeline.clips {
+        if c.track == orig.track && c.start_sec >= orig.start_sec + orig.duration_sec - 0.02 {
+            c.start_sec = ((c.start_sec - removed_dur).max(0.0) * 100.0).round() / 100.0;
+        }
+    }
+    // Remove/shift captions overlapping the deleted spoken phrase
+    proj.timeline.text_elements.retain(|t| {
+        let t_mid = t.start_sec + t.duration_sec * 0.5;
+        !(t.role == "caption" && t_mid >= cut_s - 0.05 && t_mid <= cut_e + 0.05)
+    });
+    for t in &mut proj.timeline.text_elements {
+        if t.start_sec >= cut_e - 0.05 {
+            t.start_sec = ((t.start_sec - removed_dur).max(0.0) * 100.0).round() / 100.0;
+        }
+    }
+
+    recalculate_timeline_duration(&mut proj.timeline);
+    let saved = db.upsert_video_edit_project(proj)?;
+    Ok(EditorMagicResult {
+        project: saved,
+        action: "text_based_ripple_cut".to_string(),
+        summary: format!("Text-based cut removed {:.2}s ({:.2}s–{:.2}s) and rippled timeline cleanly.", cut_dur, cut_s, cut_e),
+        items_affected: 1,
+    })
+}
+
+// ============================================================
+// UNIFIED AI CO-DIRECTOR ENGINE (LOCAL GPU + 9 CLOUD PROVIDERS + FAST-PATHS)
+// ============================================================
+
+fn strip_think_blocks(raw: &str) -> String {
+    let mut s = raw.to_string();
+    while let Some(start) = s.find("<think>") {
+        if let Some(end_rel) = s[start..].find("</think>") {
+            s.replace_range(start..start + end_rel + 8, "");
+        } else {
+            s.truncate(start);
+            break;
+        }
+    }
+    s.trim().to_string()
+}
+
+/// Edit an active video timeline OR converse with DARWIN AI Co-Director via natural language prompt!
+/// Routes cleanly through Pulse's unified Local GPU + Cloud API intelligence engine (NEVER rejects
+/// conversational prompts when `operations` is empty, and NEVER fails on strict `response_format`!).
+#[allow(clippy::too_many_arguments)]
 pub async fn ai_edit_project_with_prompt(
     db: &Database,
+    mcp: Option<&McpManager>,
     llm: &LocalLlmManager,
     vault: Option<&AssetVault>,
     app: Option<&AppHandle>,
@@ -2149,53 +3216,117 @@ pub async fn ai_edit_project_with_prompt(
     }
 
     let skills = db.list_video_style_skills().unwrap_or_default();
-
-    // 1. Try LLM (Local AI first if running, else Cloud API) to generate surgical JSON timeline ops
     let skills_catalog: Vec<Value> = skills
         .iter()
         .take(12)
         .map(|s| json!({ "id": s.id, "name": s.name, "category": s.category, "grade": s.visual_dna.color_grade_preset }))
         .collect();
-    let sys_prompt = "You are DARWIN AI Video Editor. Given the current video timeline JSON, available Style Skills, and the user's editing instruction, output ONLY a JSON object: {\"summary\": \"short description of edits\", \"operations\": [ ... ]}. Allowed ops: add_text(text,role,start_sec,duration_sec,y_pct,font_size,color,highlight_color,animation,uppercase), update_text(id,...), delete_text(id), add_motion_graphic(kind[lower_third|callout_box|progress_bar|kinetic_badge|glow_frame|sound_wave|stat_counter|chapter_pill],title,subtitle,start_sec,duration_sec,accent_color), delete_motion_graphic(id), split_clip(at_sec), update_clip(id,speed,zoom_scale,zoom_end_scale,color_grade,transition_in,volume), add_sfx(sfx_preset[whoosh|impact|riser|pop|shimmer],start_sec), set_aspect_ratio(aspect_ratio[9:16|16:9|1:1|4:5]), set_color_grade(color_grade[neutral|cinematic_teal_orange|high_contrast_punch|cyber_neon|warm_film|crisp_clean|moody_noir]), apply_style_skill(skill_id), add_marker(time_sec,label), clear_overlays.";
+
+    let compact_timeline = json!({
+        "aspect_ratio": project.timeline.aspect_ratio,
+        "fps": project.timeline.fps,
+        "duration_secs": project.timeline.duration_secs,
+        "global_color_grade": project.timeline.global_color_grade,
+        "color_grade": project.timeline.color_grade,
+        "applied_skill_name": project.timeline.applied_skill_name,
+        "clips": project.timeline.clips.iter().map(|c| json!({
+            "id": c.id, "label": c.label, "track": c.track, "start_sec": c.start_sec,
+            "duration_sec": c.duration_sec, "speed": c.speed, "zoom_scale": c.zoom_scale,
+            "zoom_end_scale": c.zoom_end_scale, "color_grade": c.color_grade,
+            "keyframes": c.keyframes.len(), "has_transcript": !c.transcript_segments.is_empty()
+        })).collect::<Vec<_>>(),
+        "motion_graphics": project.timeline.motion_graphics.iter().map(|m| json!({
+            "id": m.id, "kind": m.kind, "title": m.title, "start_sec": m.start_sec, "duration_sec": m.duration_sec
+        })).collect::<Vec<_>>(),
+        "text_elements": project.timeline.text_elements.iter().take(20).map(|t| json!({
+            "id": t.id, "role": t.role, "text": t.text, "start_sec": t.start_sec, "duration_sec": t.duration_sec
+        })).collect::<Vec<_>>(),
+        "audio_items": project.timeline.audio_items.iter().map(|a| json!({
+            "id": a.id, "kind": a.kind, "label": a.label, "start_sec": a.start_sec
+        })).collect::<Vec<_>>(),
+        "markers": project.timeline.markers.len(),
+    });
+
+    let sys_prompt = "You are DARWIN, a world-class Premiere Pro & DaVinci Resolve AI Co-Director built inside Pulse Command OS. \
+Always respond with a single JSON object (no markdown fences): \
+{\"reply\": \"concise, creative, helpful response directly to the editor\", \"summary\": \"short edit summary\", \"operations\": [ ... ], \"magic_actions\": [ ... ]}. \
+If the user is greeting you, chatting, or asking for creative advice without requesting timeline changes, put your helpful answer in \"reply\" and leave \"operations\": [] and \"magic_actions\": []. \
+When the user asks for edits, populate \"operations\" using: \
+add_text(text,role[hook|caption|title|callout|cta],start_sec,duration_sec,y_pct,font_size,color,highlight_color,animation[word_pop|typewriter|slide_up|slam|glow_pulse|fade],uppercase), \
+update_text(id,...), delete_text(id), \
+add_motion_graphic(kind[lower_third|callout_box|progress_bar|kinetic_badge|glow_frame|sound_wave|stat_counter|chapter_pill],title,subtitle,start_sec,duration_sec,accent_color), \
+delete_motion_graphic(id), split_clip(at_sec), duplicate_clip(id), ripple_delete_clip(id), \
+update_clip(id,start_sec,duration_sec,speed,zoom_scale,zoom_end_scale,rotation,flip_h,flip_v,opacity,blur,fade_in_sec,fade_out_sec,color_grade,transition_in,volume), \
+set_lumetri(preset,exposure[-2..2],contrast[-100..100],highlights,shadows,temperature,tint,saturation[0..200],vibrance,sharpness,vignette,grain,lift_rgb,gamma_rgb,gain_rgb), \
+add_keyframe(clip_id,property[scale|pos_x|pos_y|rotation|opacity|volume|blur],time_sec,value,easing[linear|ease_in|ease_out|ease_in_out|spring]), \
+add_sfx(sfx_preset[whoosh|impact|riser|pop|shimmer],start_sec), \
+set_aspect_ratio(aspect_ratio[9:16|16:9|1:1|4:5]), \
+set_color_grade(color_grade[neutral|cinematic_teal_orange|high_contrast_punch|cyber_neon|warm_film|crisp_clean|moody_noir|kodak_2383|fuji_eterna|bleach_bypass|golden_hour|hyper_vivid]), \
+apply_style_skill(skill_id), add_marker(time_sec,label), clear_overlays. \
+Optional \"magic_actions\" entries: \"remove_silences\", \"detect_beats\".";
+
     let user_prompt = format!(
-        "Project: {} ({}, {:.2}s)\nTimeline JSON:\n{}\nAvailable Style Skills:\n{}\n\nUser Prompt: {}",
+        "Project: {} ({}, {:.2}s)\nTimeline State:\n{}\nAvailable Style Skills:\n{}\n\nEditor Request: {}",
         project.name,
         project.timeline.aspect_ratio,
         project.timeline.duration_secs,
-        serde_json::to_string(&project.timeline).unwrap_or_default(),
+        serde_json::to_string(&compact_timeline).unwrap_or_default(),
         serde_json::to_string(&skills_catalog).unwrap_or_default(),
         trimmed
     );
 
-    let mut llm_ops: Option<(Vec<Value>, String, String)> = None;
-    if let Some((endpoint, model_id)) = llm.active_endpoint_and_model() {
-        let body = json!({
-            "model": model_id,
-            "messages": [
-                { "role": "system", "content": sys_prompt },
-                { "role": "user", "content": user_prompt }
-            ],
-            "temperature": 0.2,
-            "max_tokens": 1200,
-            "stream": false,
-            "response_format": { "type": "json_object" },
-            "chat_template_kwargs": { "enable_thinking": false }
-        });
-        if let Ok(client) = reqwest::Client::builder().timeout(Duration::from_secs(60)).build() {
-            if let Ok(resp) = client.post(&endpoint).json(&body).send().await {
-                if resp.status().is_success() {
-                    if let Ok(val) = resp.json::<Value>().await {
-                        if let Some(txt) = val.pointer("/choices/0/message/content").and_then(|v| v.as_str()) {
-                            if let Some(parsed) = extract_json_object(txt) {
-                                if let Some(arr) = parsed.get("operations").and_then(|v| v.as_array()) {
-                                    if !arr.is_empty() {
-                                        let sum = parsed
-                                            .get("summary")
-                                            .and_then(|v| v.as_str())
-                                            .unwrap_or("Applied AI timeline edits")
-                                            .to_string();
-                                        llm_ops = Some((arr.clone(), sum, format!("local:{model_id}")));
-                                    }
+    // 1. Unified Intelligence Engine (Local GPU -> Active Cloud API via Pulse's battle-tested router!)
+    let mut ai_raw_output: Option<(String, String)> = None;
+    let engine_pref = if llm.active_endpoint_and_model().is_some() {
+        Some("local")
+    } else if allow_cloud {
+        Some("auto")
+    } else {
+        Some("local")
+    };
+
+    if let Some(mcp_mgr) = mcp {
+        if let Ok((txt, engine_label)) = crate::mcp::ai::run_intelligence_prompt(
+            db,
+            mcp_mgr,
+            llm,
+            sys_prompt,
+            &user_prompt,
+            engine_pref,
+            None,
+            75,
+        )
+        .await
+        {
+            let cleaned = strip_think_blocks(&txt);
+            if !cleaned.is_empty() {
+                ai_raw_output = Some((cleaned, engine_label));
+            }
+        }
+    }
+
+    // Direct local llama-server fallback (e.g. if called without McpManager or if router returned empty)
+    if ai_raw_output.is_none() {
+        if let Some((endpoint, model_id)) = llm.active_endpoint_and_model() {
+            let body = json!({
+                "model": model_id,
+                "messages": [
+                    { "role": "system", "content": sys_prompt },
+                    { "role": "user", "content": user_prompt }
+                ],
+                "temperature": 0.25,
+                "max_tokens": 1200,
+                "stream": false,
+                "chat_template_kwargs": { "enable_thinking": false }
+            });
+            if let Ok(client) = reqwest::Client::builder().timeout(Duration::from_secs(60)).build() {
+                if let Ok(resp) = client.post(&endpoint).json(&body).send().await {
+                    if resp.status().is_success() {
+                        if let Ok(val) = resp.json::<Value>().await {
+                            if let Some(txt) = val.pointer("/choices/0/message/content").and_then(|v| v.as_str()) {
+                                let cleaned = strip_think_blocks(txt);
+                                if !cleaned.is_empty() {
+                                    ai_raw_output = Some((cleaned, format!("Local GPU ({model_id})")));
                                 }
                             }
                         }
@@ -2205,49 +3336,113 @@ pub async fn ai_edit_project_with_prompt(
         }
     }
 
-    if llm_ops.is_none() && allow_cloud {
+    if ai_raw_output.is_none() && allow_cloud {
         if let Some((parsed, provider)) = call_configured_cloud_json(db, sys_prompt, &user_prompt).await {
+            ai_raw_output = Some((parsed.to_string(), format!("Cloud ({provider})")));
+        }
+    }
+
+    // 2. Parse AI response (supports BOTH JSON actions AND pure conversational replies!)
+    let mut ops: Vec<Value> = Vec::new();
+    let mut magic_actions: Vec<String> = Vec::new();
+    let assistant_reply: String;
+    let summary_hint: String;
+    let engine_used: String;
+
+    if let Some((raw_text, eng)) = ai_raw_output {
+        engine_used = eng;
+        if let Some(parsed) = extract_json_object(&raw_text) {
             if let Some(arr) = parsed.get("operations").and_then(|v| v.as_array()) {
-                if !arr.is_empty() {
-                    let sum = parsed
-                        .get("summary")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("Applied Cloud AI timeline edits")
-                        .to_string();
-                    llm_ops = Some((arr.clone(), sum, format!("cloud:{provider}")));
-                }
+                ops = arr.clone();
+            }
+            if let Some(marr) = parsed.get("magic_actions").and_then(|v| v.as_array()) {
+                magic_actions = marr
+                    .iter()
+                    .filter_map(|v| v.as_str().map(|s| s.to_ascii_lowercase()))
+                    .collect();
+            }
+            assistant_reply = parsed
+                .get("reply")
+                .or_else(|| parsed.get("message"))
+                .or_else(|| parsed.get("summary"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("Ready in the edit bay — tell me what cut, grade, or motion graphic you want next!")
+                .trim()
+                .to_string();
+            summary_hint = parsed
+                .get("summary")
+                .and_then(|v| v.as_str())
+                .unwrap_or(&assistant_reply)
+                .trim()
+                .to_string();
+        } else {
+            // Model replied conversationally in plain prose (e.g. greeting or creative advice) — accept it cleanly!
+            assistant_reply = raw_text;
+            summary_hint = assistant_reply.chars().take(160).collect();
+        }
+    } else {
+        // Offline / No AI Engine fallback: run deterministic instant editing shortcuts!
+        let det = parse_deterministic_edit_prompt(trimmed, &project.timeline, &skills);
+        let low = trimmed.to_ascii_lowercase();
+        if low.contains("silence") || low.contains("dead air") || low.contains("jump cut") {
+            magic_actions.push("remove_silences".to_string());
+        }
+        if low.contains("beat") && (low.contains("detect") || low.contains("sync") || low.contains("marker")) {
+            magic_actions.push("detect_beats".to_string());
+        }
+        if det.is_empty() && magic_actions.is_empty() {
+            return Err(
+                "No Local GPU or Cloud AI engine is active yet. Click 'Start Local GPU' in the AI Co-Director header, add a Cloud API key in Settings, or use editing commands like 'teal orange grade, add hook \"Watch This\", remove silences'.".to_string()
+            );
+        }
+        ops = det;
+        engine_used = "Instant Offline Fast-Path".to_string();
+        summary_hint = "Applied instant offline timeline edits".to_string();
+        assistant_reply = "Applied your edits directly via Pulse's offline NLE fast-path.".to_string();
+    }
+
+    // 3. Apply timeline operations (if any)
+    let (mut updated, mut count, mut notes) = if !ops.is_empty() {
+        apply_timeline_operations(db, vault, project_id, &ops)?
+    } else {
+        (project, 0usize, Vec::new())
+    };
+
+    // 4. Execute requested FFmpeg Magic Actions (Silence Removal / Beat Detection)
+    for act in magic_actions {
+        if act.contains("silence") {
+            if let Ok(mres) = auto_remove_silences_in_project(db, &updated.id, -32.0, 0.45, 0.08) {
+                updated = mres.project;
+                count += mres.items_affected.max(1);
+                notes.push(mres.summary);
+            }
+        } else if act.contains("beat") {
+            if let Ok(mres) = detect_audio_beats_in_project(db, &updated.id, None) {
+                updated = mres.project;
+                count += mres.items_affected.max(1);
+                notes.push(mres.summary);
             }
         }
     }
 
-    // 2. Deterministic instant prompt parser fallback (works offline with 0 LLM loaded!)
-    let (ops, summary_hint, engine_used) = if let Some(res) = llm_ops {
-        res
-    } else {
-        let det = parse_deterministic_edit_prompt(trimmed, &project.timeline, &skills);
-        if det.is_empty() {
-            return Err(
-                "No Local/Cloud AI model is currently active and prompt wasn't a built-in shortcut. Start Local AI, configure a Cloud API key, or connect Antigravity MCP (`http://127.0.0.1:41937/mcp`).".to_string()
-            );
-        }
-        (det, "Applied instant deterministic timeline edits".to_string(), "deterministic_fast_path".to_string())
-    };
-
-    let (updated, count, notes) = apply_timeline_operations(db, vault, project_id, &ops)?;
     let final_summary = if notes.is_empty() {
         summary_hint
     } else {
         format!("{summary_hint} — {}", notes.join("; "))
     };
 
-    if let Some(app_h) = app {
-        let _ = app_h.emit("pulse://editor-updated", json!({ "project_id": updated.id }));
-        let _ = app_h.emit("pulse://external-data-mutated", json!({ "source": "editor_ai_prompt" }));
+    if count > 0 {
+        if let Some(app_h) = app {
+            let _ = app_h.emit("pulse://editor-updated", json!({ "project_id": updated.id }));
+            let _ = app_h.emit("pulse://external-data-mutated", json!({ "source": "editor_ai_prompt" }));
+        }
     }
 
     Ok(EditorAiPromptResult {
         project: updated,
         summary: final_summary,
+        assistant_reply,
+        applied_notes: notes,
         operations_applied: count,
         engine_used,
     })
@@ -2345,29 +3540,66 @@ fn extract_quoted_or_tail(prompt: &str, keyword: &str) -> Option<String> {
 }
 
 // ============================================================
-// REAL BUNDLED FFMPEG PRODUCTION RENDERER
+// REAL BUNDLED FFMPEG HARDWARE-ACCELERATED MULTI-CLIP RENDERER
 // ============================================================
 
-/// Export the edited multi-track timeline to a real `.mp4` using Pulse's bundled FFmpeg!
+/// Export the edited multi-track timeline to a real `.mp4` using Pulse's bundled FFmpeg
+/// with automatic NVENC / VideoToolbox / QSV / AMF hardware encoding & full Lumetri Color Grading!
 pub fn render_project_to_mp4(
     db: &Database,
     vault: &AssetVault,
     project_id: &str,
     output_path_override: Option<&str>,
 ) -> Result<EditorRenderResult, String> {
+    render_project_to_mp4_with_options(
+        db,
+        vault,
+        None,
+        project_id,
+        EditorRenderOptions {
+            output_path: output_path_override.map(str::to_string),
+            ..Default::default()
+        },
+    )
+}
+
+pub fn render_project_to_mp4_with_options(
+    db: &Database,
+    vault: &AssetVault,
+    app: Option<&AppHandle>,
+    project_id: &str,
+    options: EditorRenderOptions,
+) -> Result<EditorRenderResult, String> {
     let mut project = db
         .get_video_edit_project(project_id)?
         .ok_or_else(|| format!("Video edit project '{project_id}' not found."))?;
 
-    let first_clip = project
+    let mut active_clips: Vec<EditorClip> = project
         .timeline
         .clips
-        .first()
-        .ok_or_else(|| "Add at least one video clip to the timeline before rendering.".to_string())?
-        .clone();
+        .iter()
+        .filter(|c| c.track == 0 && !c.disabled && Path::new(&c.source_path).exists())
+        .cloned()
+        .collect();
+    if active_clips.is_empty() {
+        active_clips = project
+            .timeline
+            .clips
+            .iter()
+            .filter(|c| !c.disabled && Path::new(&c.source_path).exists())
+            .cloned()
+            .collect();
+    }
+    if active_clips.is_empty() {
+        return Err("Add at least one valid video clip to the timeline before rendering.".to_string());
+    }
+    active_clips.sort_by(|a, b| a.start_sec.total_cmp(&b.start_sec));
 
-    if !Path::new(&first_clip.source_path).exists() {
-        return Err(format!("Source video file not found: {}", first_clip.source_path));
+    if let Some(a) = app {
+        let _ = a.emit(
+            "pulse://editor-render-progress",
+            json!({ "project_id": project_id, "percent": 12, "stage": "Preparing hardware filtergraph..." }),
+        );
     }
 
     let renders_dir = vault
@@ -2377,7 +3609,12 @@ pub fn render_project_to_mp4(
         .join("renders");
     std::fs::create_dir_all(&renders_dir).map_err(|e| e.to_string())?;
 
-    let out_path = if let Some(ov) = output_path_override.map(str::trim).filter(|s| !s.is_empty()) {
+    let out_path = if let Some(ov) = options
+        .output_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         PathBuf::from(ov)
     } else {
         let slug: String = project
@@ -2385,28 +3622,50 @@ pub fn render_project_to_mp4(
             .chars()
             .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
             .collect();
-        renders_dir.join(format!("{}_{}.mp4", slug.trim_matches('_'), &Uuid::new_v4().to_string()[..6]))
+        renders_dir.join(format!(
+            "{}_{}.mp4",
+            slug.trim_matches('_'),
+            &Uuid::new_v4().to_string()[..6]
+        ))
     };
 
-    let w = project.timeline.width.max(360);
-    let h = project.timeline.height.max(360);
-    let fps = project.timeline.fps.clamp(24, 60);
-    let trim_dur = first_clip.duration_sec.max(0.5);
-    let speed = first_clip.speed.clamp(0.25, 4.0);
+    // Resolve output geometry & fps from export preset
+    let preset_name = options.preset.as_deref().unwrap_or("youtube_1080p");
+    let (mut w, mut h, default_fps) = match preset_name {
+        "youtube_4k" => match project.timeline.aspect_ratio.as_str() {
+            "9:16" => (2160, 3840, 30),
+            "1:1" => (2160, 2160, 30),
+            _ => (3840, 2160, 30),
+        },
+        "tiktok_9_16_60" => (1080, 1920, 60),
+        "fast_draft_720p" => match project.timeline.aspect_ratio.as_str() {
+            "9:16" => (720, 1280, 30),
+            "1:1" => (720, 720, 30),
+            _ => (1280, 720, 30),
+        },
+        _ => (project.timeline.width.max(360), project.timeline.height.max(360), project.timeline.fps),
+    };
+    w = (w / 2) * 2;
+    h = (h / 2) * 2;
+    let fps = options.fps.unwrap_or(default_fps).clamp(24, 60);
 
-    // Build FFmpeg video filter chain: scale+crop to exact aspect ratio -> speed -> color grade -> overlays!
-    let mut vf_parts: Vec<String> = vec![
-        format!("scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h}"),
-        format!("fps={fps}"),
-    ];
-    if (speed - 1.0).abs() > 0.01 {
-        vf_parts.push(format!("setpts=PTS/{speed:.3}"));
-    }
-    if let Some(grade_vf) = ffmpeg_grade_filter(&project.timeline.global_color_grade) {
-        vf_parts.push(grade_vf.to_string());
-    }
+    let use_hw = options.use_hw_accel.unwrap_or(true);
+    let (best_enc, _, _) = if use_hw {
+        detect_best_hw_encoder()
+    } else {
+        ("libx264".to_string(), "CPU x264".to_string(), vec!["libx264".to_string()])
+    };
 
-    // Burn in progress bar motion graphic if present
+    // Build global Lumetri + overlay post-filter chain
+    let mut post_vf: Vec<String> = Vec::new();
+    let mut effective_grade = project.timeline.color_grade.clone();
+    if effective_grade.preset == "neutral" && project.timeline.global_color_grade != "neutral" {
+        effective_grade.preset = project.timeline.global_color_grade.clone();
+    }
+    post_vf.extend(build_lumetri_ffmpeg_filters(&effective_grade));
+
+    let total_dur: f64 = active_clips.iter().map(|c| c.duration_sec.max(0.2)).sum::<f64>().max(0.5);
+
     if let Some(pb) = project
         .timeline
         .motion_graphics
@@ -2417,14 +3676,13 @@ pub fn render_project_to_mp4(
         let hex = if col.len() == 6 { col } else { "22D3EE" };
         let bar_h = ((h as f64) * 0.012).round() as i32;
         let bar_y = h - bar_h - 14;
-        vf_parts.push(format!(
+        post_vf.push(format!(
             "drawbox=x=0:y={bar_y}:w='iw*min(1,t/{:.2})':h={bar_h}:color=0x{hex}@0.92:t=fill",
-            trim_dur.max(0.5)
+            total_dur
         ));
     }
 
-    // Burn in kinetic text elements via drawtext (safe escaped!)
-    for t in project.timeline.text_elements.iter().take(12) {
+    for t in project.timeline.text_elements.iter().take(18) {
         let rendered_text = if t.uppercase {
             t.text.to_uppercase()
         } else {
@@ -2436,55 +3694,174 @@ pub fn render_project_to_mp4(
         let end_t = t.start_sec + t.duration_sec;
         let col = t.color.trim().trim_start_matches('#');
         let hex = if col.len() == 6 { col } else { "FFFFFF" };
-        vf_parts.push(format!(
+        post_vf.push(format!(
             "drawtext=text='{escaped}':x=(w-text_w)/2:y={y_px}:fontsize={fsize}:fontcolor=0x{hex}:borderw=3:bordercolor=0x020617:box=1:boxcolor=0x020812@0.58:boxborderw=14:enable='between(t,{:.2},{:.2})'",
             t.start_sec, end_t
         ));
     }
 
-    let vf_joined = vf_parts.join(",");
     let ffmpeg = resolve_media_binary("ffmpeg");
-    let mut cmd = Command::new(&ffmpeg);
-    let args_vec = vec![
-        "-y".to_string(),
-        "-ss".to_string(),
-        format!("{:.3}", first_clip.in_sec.max(0.0)),
-        "-t".to_string(),
-        format!("{:.3}", (trim_dur * speed).max(0.5)),
-        "-i".to_string(),
-        first_clip.source_path.clone(),
-        "-vf".to_string(),
-        vf_joined.clone(),
-        "-c:v".to_string(),
-        "libx264".to_string(),
-        "-preset".to_string(),
-        "veryfast".to_string(),
-        "-crf".to_string(),
-        "20".to_string(),
-        "-pix_fmt".to_string(),
-        "yuv420p".to_string(),
-        "-c:a".to_string(),
-        "aac".to_string(),
-        "-b:a".to_string(),
-        "192k".to_string(),
-        "-movflags".to_string(),
-        "+faststart".to_string(),
-        out_path.to_string_lossy().to_string(),
-    ];
-    cmd.args(&args_vec)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped());
-    #[cfg(windows)]
-    cmd.creation_flags(CREATE_NO_WINDOW);
 
-    let out = cmd
-        .output()
-        .map_err(|e| format!("Failed invoking FFmpeg render: {e}"))?;
-    if !out.status.success() {
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        let tail: String = stderr.chars().rev().take(400).collect::<String>().chars().rev().collect();
-        return Err(format!("FFmpeg render failed: {tail}"));
+    let run_ffmpeg_encode = |encoder: &str| -> Result<(), String> {
+        let mut args_vec: Vec<String> = vec!["-y".to_string(), "-hide_banner".to_string()];
+
+        if active_clips.len() == 1 {
+            let clip = &active_clips[0];
+            let speed = clip.speed.clamp(0.25, 4.0);
+            let mut vf_parts = build_single_clip_vf(clip, w, h, fps);
+            vf_parts.extend(post_vf.clone());
+            args_vec.extend([
+                "-ss".into(),
+                format!("{:.3}", clip.in_sec.max(0.0)),
+                "-t".into(),
+                format!("{:.3}", (clip.duration_sec * speed).max(0.25)),
+                "-i".into(),
+                clip.source_path.clone(),
+                "-vf".into(),
+                vf_parts.join(","),
+            ]);
+            if clip.muted || clip.volume <= 0.01 {
+                args_vec.push("-an".into());
+            } else {
+                let mut af_parts = Vec::new();
+                if (speed - 1.0).abs() > 0.02 {
+                    af_parts.push(ffmpeg_atempo_chain(speed));
+                }
+                if (clip.volume - 1.0).abs() > 0.02 {
+                    af_parts.push(format!("volume={:.2}", clip.volume.clamp(0.0, 2.0)));
+                }
+                if options.normalize_lufs.unwrap_or(false) {
+                    af_parts.push("loudnorm=I=-14:TP=-1.5:LRA=11".to_string());
+                }
+                if !af_parts.is_empty() {
+                    args_vec.extend(["-af".into(), af_parts.join(",")]);
+                }
+                args_vec.extend(["-c:a".into(), "aac".into(), "-b:a".into(), "192k".into()]);
+            }
+        } else {
+            // True multi-clip Premiere-style concat filtergraph!
+            let mut fc_parts: Vec<String> = Vec::new();
+            let mut concat_inputs = String::new();
+            for (idx, clip) in active_clips.iter().take(24).enumerate() {
+                let speed = clip.speed.clamp(0.25, 4.0);
+                args_vec.extend([
+                    "-ss".into(),
+                    format!("{:.3}", clip.in_sec.max(0.0)),
+                    "-t".into(),
+                    format!("{:.3}", (clip.duration_sec * speed).max(0.2)),
+                    "-i".into(),
+                    clip.source_path.clone(),
+                ]);
+                let cvf = build_single_clip_vf(clip, w, h, fps).join(",");
+                fc_parts.push(format!("[{idx}:v]{cvf}[v{idx}]"));
+                let vol = if clip.muted { 0.0 } else { clip.volume.clamp(0.0, 2.0) };
+                let atempo = if (speed - 1.0).abs() > 0.02 {
+                    format!("{},", ffmpeg_atempo_chain(speed))
+                } else {
+                    String::new()
+                };
+                fc_parts.push(format!(
+                    "[{idx}:a]{atempo}volume={vol:.2},aformat=sample_rates=48000:channel_layouts=stereo[a{idx}]"
+                ));
+                concat_inputs.push_str(&format!("[v{idx}][a{idx}]"));
+            }
+            let n = active_clips.len().min(24);
+            fc_parts.push(format!("{concat_inputs}concat=n={n}:v=1:a=1[vcat][acat]"));
+            if !post_vf.is_empty() {
+                fc_parts.push(format!("[vcat]{}[vout]", post_vf.join(",")));
+            } else {
+                fc_parts.push("[vcat]null[vout]".to_string());
+            }
+            if options.normalize_lufs.unwrap_or(false) {
+                fc_parts.push("[acat]loudnorm=I=-14:TP=-1.5:LRA=11[aout]".to_string());
+            } else {
+                fc_parts.push("[acat]anull[aout]".to_string());
+            }
+            args_vec.extend([
+                "-filter_complex".into(),
+                fc_parts.join(";"),
+                "-map".into(),
+                "[vout]".into(),
+                "-map".into(),
+                "[aout]".into(),
+                "-c:a".into(),
+                "aac".into(),
+                "-b:a".into(),
+                "192k".into(),
+            ]);
+        }
+
+        // Encoder & quality profile
+        args_vec.extend(["-c:v".into(), encoder.to_string()]);
+        match encoder {
+            "h264_nvenc" => {
+                let cq = if preset_name == "master_high" { "16" } else if preset_name == "fast_draft_720p" { "25" } else { "19" };
+                args_vec.extend(["-preset".into(), "p4".into(), "-rc".into(), "vbr".into(), "-cq".into(), cq.into()]);
+            }
+            "h264_qsv" => {
+                args_vec.extend(["-global_quality".into(), "20".into()]);
+            }
+            "h264_amf" => {
+                args_vec.extend(["-quality".into(), "balanced".into()]);
+            }
+            "h264_videotoolbox" => {
+                args_vec.extend(["-q:v".into(), "68".into()]);
+            }
+            _ => {
+                let crf = if preset_name == "master_high" { "16" } else if preset_name == "fast_draft_720p" { "24" } else { "19" };
+                args_vec.extend(["-preset".into(), "veryfast".into(), "-crf".into(), crf.into()]);
+            }
+        }
+        args_vec.extend([
+            "-pix_fmt".into(),
+            "yuv420p".into(),
+            "-movflags".into(),
+            "+faststart".into(),
+            out_path.to_string_lossy().to_string(),
+        ]);
+
+        let mut cmd = Command::new(&ffmpeg);
+        cmd.args(&args_vec)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped());
+        #[cfg(windows)]
+        cmd.creation_flags(CREATE_NO_WINDOW);
+
+        let out = cmd
+            .output()
+            .map_err(|e| format!("Failed invoking FFmpeg render: {e}"))?;
+        if !out.status.success() {
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            let tail: String = stderr.chars().rev().take(420).collect::<String>().chars().rev().collect();
+            return Err(format!("FFmpeg ({encoder}) failed: {tail}"));
+        }
+        Ok(())
+    };
+
+    if let Some(a) = app {
+        let _ = a.emit(
+            "pulse://editor-render-progress",
+            json!({ "project_id": project_id, "percent": 45, "stage": format!("Encoding {}x{} @ {}fps via {}...", w, h, fps, best_enc) }),
+        );
+    }
+
+    let mut encoder_used = best_enc.clone();
+    if let Err(hw_err) = run_ffmpeg_encode(&best_enc) {
+        if best_enc != "libx264" {
+            encoder_used = "libx264".to_string();
+            run_ffmpeg_encode("libx264")
+                .map_err(|cpu_err| format!("HW ({best_enc}) failed ({hw_err}); CPU fallback also failed: {cpu_err}"))?;
+        } else {
+            return Err(hw_err);
+        }
+    }
+
+    if let Some(a) = app {
+        let _ = a.emit(
+            "pulse://editor-render-progress",
+            json!({ "project_id": project_id, "percent": 100, "stage": "Export complete!" }),
+        );
     }
 
     let file_size = std::fs::metadata(&out_path).map(|m| m.len()).unwrap_or(0);
@@ -2495,11 +3872,128 @@ pub fn render_project_to_mp4(
     Ok(EditorRenderResult {
         project_id: project_id.to_string(),
         output_path: out_str,
-        duration_secs: trim_dur,
+        duration_secs: total_dur,
         file_size_bytes: file_size,
-        ffmpeg_command_summary: format!("ffmpeg {}x{} @ {}fps ({})", w, h, fps, vf_parts.len()),
+        ffmpeg_command_summary: format!(
+            "ffmpeg {} {}x{} @ {}fps ({} clips, preset {})",
+            encoder_used,
+            w,
+            h,
+            fps,
+            active_clips.len(),
+            preset_name
+        ),
+        encoder_used,
         rendered_at: Utc::now().to_rfc3339(),
     })
+}
+
+fn build_single_clip_vf(clip: &EditorClip, w: i32, h: i32, fps: i32) -> Vec<String> {
+    let mut parts = vec![
+        format!("scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h}"),
+        format!("fps={fps}"),
+    ];
+    if clip.flip_h {
+        parts.push("hflip".to_string());
+    }
+    if clip.flip_v {
+        parts.push("vflip".to_string());
+    }
+    if clip.rotation.abs() > 0.25 {
+        let rad = clip.rotation.to_radians();
+        parts.push(format!("rotate={rad:.4}:fillcolor=black"));
+    }
+    let speed = clip.speed.clamp(0.25, 4.0);
+    if (speed - 1.0).abs() > 0.01 {
+        parts.push(format!("setpts=PTS/{speed:.3}"));
+    }
+    if clip.blur > 0.5 {
+        let sigma = (clip.blur * 0.45).clamp(0.5, 14.0);
+        parts.push(format!("gblur=sigma={sigma:.2}"));
+    }
+    if clip.fade_in_sec > 0.05 {
+        parts.push(format!("fade=t=in:st=0:d={:.2}", clip.fade_in_sec));
+    }
+    if clip.fade_out_sec > 0.05 && clip.duration_sec > clip.fade_out_sec {
+        parts.push(format!(
+            "fade=t=out:st={:.2}:d={:.2}",
+            (clip.duration_sec - clip.fade_out_sec).max(0.0),
+            clip.fade_out_sec
+        ));
+    }
+    if let Some(ref ct) = clip.color_tuning {
+        parts.extend(build_lumetri_ffmpeg_filters(ct));
+    }
+    parts
+}
+
+fn ffmpeg_atempo_chain(speed: f64) -> String {
+    let mut s = speed.clamp(0.25, 4.0);
+    let mut stages = Vec::new();
+    while s > 2.0 {
+        stages.push("atempo=2.0".to_string());
+        s /= 2.0;
+    }
+    while s < 0.5 {
+        stages.push("atempo=0.5".to_string());
+        s *= 2.0;
+    }
+    stages.push(format!("atempo={s:.3}"));
+    stages.join(",")
+}
+
+/// Compile Premiere/Lumetri color grading settings into real FFmpeg video filters!
+pub fn build_lumetri_ffmpeg_filters(g: &EditorColorGrade) -> Vec<String> {
+    let mut out = Vec::new();
+    if let Some(preset_f) = ffmpeg_grade_filter(&g.preset) {
+        out.push(preset_f.to_string());
+    }
+    let contrast = (1.0 + g.contrast / 100.0).clamp(0.2, 2.5);
+    let brightness = (g.exposure * 0.18 + (g.whites - g.blacks) * 0.001).clamp(-0.6, 0.6);
+    let sat = ((g.saturation / 100.0) * (1.0 + g.vibrance / 220.0)).clamp(0.0, 2.8);
+    let gamma = (1.0 + g.shadows * 0.004 - g.highlights * 0.002).clamp(0.3, 3.0);
+    if (contrast - 1.0).abs() > 0.01
+        || brightness.abs() > 0.005
+        || (sat - 1.0).abs() > 0.01
+        || (gamma - 1.0).abs() > 0.01
+    {
+        out.push(format!(
+            "eq=contrast={contrast:.3}:brightness={brightness:.3}:saturation={sat:.3}:gamma={gamma:.3}"
+        ));
+    }
+
+    let temp_r = (g.temperature / 320.0).clamp(-0.35, 0.35);
+    let tint_g = (g.tint / 360.0).clamp(-0.3, 0.3);
+    let rs = (g.lift_rgb[0] + temp_r * 0.3).clamp(-0.6, 0.6);
+    let gs = (g.lift_rgb[1] + tint_g * 0.3).clamp(-0.6, 0.6);
+    let bs = (g.lift_rgb[2] - temp_r * 0.3).clamp(-0.6, 0.6);
+    let rm = ((g.gamma_rgb[0] - 1.0) * 0.45 + temp_r * 0.5).clamp(-0.6, 0.6);
+    let gm = ((g.gamma_rgb[1] - 1.0) * 0.45 + tint_g * 0.5).clamp(-0.6, 0.6);
+    let bm = ((g.gamma_rgb[2] - 1.0) * 0.45 - temp_r * 0.5).clamp(-0.6, 0.6);
+    let rh = ((g.gain_rgb[0] - 1.0) * 0.45 + temp_r * 0.4).clamp(-0.6, 0.6);
+    let gh = ((g.gain_rgb[1] - 1.0) * 0.45 + tint_g * 0.4).clamp(-0.6, 0.6);
+    let bh = ((g.gain_rgb[2] - 1.0) * 0.45 - temp_r * 0.4).clamp(-0.6, 0.6);
+    if [rs, gs, bs, rm, gm, bm, rh, gh, bh]
+        .iter()
+        .any(|v| v.abs() > 0.01)
+    {
+        out.push(format!(
+            "colorbalance=rs={rs:.3}:gs={gs:.3}:bs={bs:.3}:rm={rm:.3}:gm={gm:.3}:bm={bm:.3}:rh={rh:.3}:gh={gh:.3}:bh={bh:.3}"
+        ));
+    }
+    if g.sharpness > 3.0 {
+        let amt = (g.sharpness / 45.0).clamp(0.1, 2.5);
+        out.push(format!("unsharp=5:5:{amt:.2}:5:5:0.0"));
+    }
+    if g.vignette > 3.0 {
+        let angle = (0.15 + (g.vignette / 100.0) * 0.72).clamp(0.15, 0.95);
+        out.push(format!("vignette=angle={angle:.3}"));
+    }
+    if g.grain > 3.0 {
+        let strength = ((g.grain / 100.0) * 24.0).round() as i32;
+        out.push(format!("noise=alls={strength}:allf=t+u"));
+    }
+    out
 }
 
 fn ffmpeg_grade_filter(grade: &str) -> Option<&'static str> {
@@ -2509,7 +4003,12 @@ fn ffmpeg_grade_filter(grade: &str) -> Option<&'static str> {
         "cyber_neon" => Some("eq=contrast=1.18:saturation=1.30:brightness=-0.03,colorbalance=bs=0.08:gs=0.04"),
         "warm_film" => Some("eq=contrast=1.08:saturation=1.10:gamma=1.04,colorbalance=rs=0.06:gs=0.02:bs=-0.05"),
         "crisp_clean" => Some("eq=contrast=1.06:saturation=1.05:brightness=0.03"),
-        "moody_noir" => Some("eq=contrast=1.28:saturation=0.55:brightness=-0.06"),
+        "moody_noir" => Some("eq=contrast=1.28:saturation=0.45:brightness=-0.06"),
+        "kodak_2383" => Some("eq=contrast=1.16:saturation=1.12:gamma=0.96,colorbalance=rs=-0.03:bs=0.05:rh=0.07:gh=0.02:bh=-0.06"),
+        "fuji_eterna" => Some("eq=contrast=0.96:saturation=0.92:gamma=1.06,colorbalance=gs=0.04:bs=0.03:rm=-0.02"),
+        "bleach_bypass" => Some("eq=contrast=1.32:saturation=0.58:brightness=-0.02"),
+        "golden_hour" => Some("eq=contrast=1.08:saturation=1.18:brightness=0.02,colorbalance=rs=0.08:gs=0.03:bs=-0.08:rh=0.09:bh=-0.07"),
+        "hyper_vivid" => Some("eq=contrast=1.14:saturation=1.42:brightness=0.01"),
         _ => None,
     }
 }
@@ -2527,84 +4026,40 @@ async fn call_configured_cloud_json(
     system_prompt: &str,
     user_prompt: &str,
 ) -> Option<(Value, String)> {
-    let provider = db
-        .get_setting("ai_provider")
-        .ok()
-        .flatten()
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    let model = db
-        .get_setting("ai_model")
-        .ok()
-        .flatten()
-        .unwrap_or_default();
-    let key = crate::system::load_provider_api_key(&provider).filter(|k| !k.trim().is_empty())?;
+    let settings = db.get_app_settings(false).ok()?;
+    let (provider, model) = detect_ready_cloud_provider(Some(&settings))?;
+    let key = if provider == "ollama" {
+        crate::system::load_provider_api_key("ollama").unwrap_or_else(|| "ollama".to_string())
+    } else {
+        crate::system::load_provider_api_key(&provider).filter(|k| !k.trim().is_empty())?
+    };
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(60))
         .build()
         .ok()?;
 
     if provider == "gemini" {
-        let m = if model.trim().is_empty() {
-            "gemini-2.5-flash"
-        } else {
-            model.trim().trim_start_matches("models/")
-        };
+        let m = model.trim().trim_start_matches("models/");
         let url = format!(
             "https://generativelanguage.googleapis.com/v1beta/models/{m}:generateContent?key={key}"
         );
         let body = json!({
             "system_instruction": { "parts": [{ "text": system_prompt }] },
             "contents": [{ "role": "user", "parts": [{ "text": user_prompt }] }],
-            "generationConfig": { "temperature": 0.25, "responseMimeType": "application/json" }
+            "generationConfig": { "temperature": 0.25 }
         });
         let resp = client.post(&url).json(&body).send().await.ok()?;
         let val: Value = resp.json().await.ok()?;
         let txt = val.pointer("/candidates/0/content/parts/0/text").and_then(|v| v.as_str())?;
-        return extract_json_object(txt).map(|v| (v, provider));
-    }
-
-    if provider == "openai" || provider == "openrouter" || provider == "deepseek" || provider == "groq" {
-        let url = match provider.as_str() {
-            "openrouter" => "https://openrouter.ai/api/v1/chat/completions",
-            "deepseek" => "https://api.deepseek.com/chat/completions",
-            "groq" => "https://api.groq.com/openai/v1/chat/completions",
-            _ => "https://api.openai.com/v1/chat/completions",
-        };
-        let m = if model.trim().is_empty() {
-            "gpt-4o-mini"
-        } else {
-            model.trim()
-        };
-        let body = json!({
-            "model": m,
-            "messages": [
-                { "role": "system", "content": system_prompt },
-                { "role": "user", "content": user_prompt }
-            ],
-            "temperature": 0.25,
-            "response_format": { "type": "json_object" }
-        });
-        let resp = client
-            .post(url)
-            .bearer_auth(&key)
-            .json(&body)
-            .send()
-            .await
-            .ok()?;
-        let val: Value = resp.json().await.ok()?;
-        let txt = val.pointer("/choices/0/message/content").and_then(|v| v.as_str())?;
-        return extract_json_object(txt).map(|v| (v, provider));
+        let cleaned = strip_think_blocks(txt);
+        return extract_json_object(&cleaned)
+            .or_else(|| Some(json!({ "reply": cleaned, "operations": [] })))
+            .map(|v| (v, provider));
     }
 
     if provider == "anthropic" {
-        let m = if model.trim().is_empty() {
-            "claude-3-5-sonnet-latest"
-        } else {
-            model.trim()
-        };
         let body = json!({
-            "model": m,
+            "model": model.trim(),
             "max_tokens": 1800,
             "system": system_prompt,
             "messages": [{ "role": "user", "content": user_prompt }]
@@ -2619,10 +4074,51 @@ async fn call_configured_cloud_json(
             .ok()?;
         let val: Value = resp.json().await.ok()?;
         let txt = val.pointer("/content/0/text").and_then(|v| v.as_str())?;
-        return extract_json_object(txt).map(|v| (v, provider));
+        let cleaned = strip_think_blocks(txt);
+        return extract_json_object(&cleaned)
+            .or_else(|| Some(json!({ "reply": cleaned, "operations": [] })))
+            .map(|v| (v, provider));
     }
 
-    None
+    let url = match provider.as_str() {
+        "openrouter" => "https://openrouter.ai/api/v1/chat/completions".to_string(),
+        "deepseek" => "https://api.deepseek.com/chat/completions".to_string(),
+        "groq" => "https://api.groq.com/openai/v1/chat/completions".to_string(),
+        "ollama" => format!(
+            "{}/chat/completions",
+            if settings.ai_endpoint.trim().is_empty() {
+                "http://127.0.0.1:11434/v1"
+            } else {
+                settings.ai_endpoint.trim().trim_end_matches('/')
+            }
+        ),
+        "custom" => format!(
+            "{}/chat/completions",
+            settings.ai_endpoint.trim().trim_end_matches('/')
+        ),
+        _ => "https://api.openai.com/v1/chat/completions".to_string(),
+    };
+    let body = json!({
+        "model": model.trim(),
+        "messages": [
+            { "role": "system", "content": system_prompt },
+            { "role": "user", "content": user_prompt }
+        ],
+        "temperature": 0.25
+    });
+    let resp = client
+        .post(&url)
+        .bearer_auth(&key)
+        .json(&body)
+        .send()
+        .await
+        .ok()?;
+    let val: Value = resp.json().await.ok()?;
+    let txt = val.pointer("/choices/0/message/content").and_then(|v| v.as_str())?;
+    let cleaned = strip_think_blocks(txt);
+    extract_json_object(&cleaned)
+        .or_else(|| Some(json!({ "reply": cleaned, "operations": [] })))
+        .map(|v| (v, provider))
 }
 
 fn extract_json_object(raw: &str) -> Option<Value> {
@@ -2651,6 +4147,16 @@ pub fn apply_analysis_captions_to_project(
         .get_video_edit_project(project_id)?
         .ok_or_else(|| format!("Project '{project_id}' not found."))?;
     proj.source_analysis_id = Some(analysis.id.clone());
+    // Attach Whisper transcript segments to matching clip for Premiere Pro Text-Based Editing!
+    if !analysis.transcript_segments.is_empty() && !proj.timeline.clips.is_empty() {
+        let target_idx = proj
+            .timeline
+            .clips
+            .iter()
+            .position(|c| c.asset_hash.as_deref() == Some(analysis.asset_hash.as_str()))
+            .unwrap_or(0);
+        proj.timeline.clips[target_idx].transcript_segments = analysis.transcript_segments.clone();
+    }
 
     for seg in &analysis.transcript_segments {
         if seg.text.trim().is_empty() {
@@ -2831,6 +4337,101 @@ mod tests {
         assert_eq!(updated.applied_skill_id.as_deref(), Some("vskill-test01"));
         assert!(updated.timeline.motion_graphics.iter().any(|m| m.kind == "progress_bar"));
         assert!(!updated.timeline.markers.is_empty());
+        let _ = std::fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn lumetri_ffmpeg_filters_keyframes_and_text_based_ripple_cut_work() {
+        let g = EditorColorGrade {
+            preset: "kodak_2383".to_string(),
+            exposure: 0.4,
+            contrast: 18.0,
+            saturation: 120.0,
+            temperature: 22.0,
+            vignette: 35.0,
+            grain: 20.0,
+            sharpness: 25.0,
+            ..Default::default()
+        };
+        let vf = build_lumetri_ffmpeg_filters(&g);
+        assert!(vf.iter().any(|s| s.contains("colorbalance=")));
+        assert!(vf.iter().any(|s| s.contains("eq=contrast=")));
+        assert!(vf.iter().any(|s| s.contains("vignette=")));
+        assert!(vf.iter().any(|s| s.contains("noise=")));
+        assert!(vf.iter().any(|s| s.contains("unsharp=")));
+        assert_eq!(strip_think_blocks("<think>internal plan</think>{\"reply\":\"Ready!\"}"), "{\"reply\":\"Ready!\"}");
+
+        let tmp = std::env::temp_dir().join(format!("pulse_tbe_test_{}.db", Uuid::new_v4()));
+        let db = Database::open(&tmp).expect("test db");
+        let mut proj = create_project_with_optional_media(&db, None, "Text Cut", "", Some("16:9"), None).unwrap();
+        proj.timeline.clips.push(EditorClip {
+            id: "clip-tbe1".into(),
+            label: "Interview".into(),
+            source_path: "dummy.mp4".into(),
+            asset_hash: None,
+            preview_url: None,
+            thumb_url: None,
+            proxy_url: None,
+            proxy_path: None,
+            track: 0,
+            start_sec: 0.0,
+            duration_sec: 10.0,
+            in_sec: 0.0,
+            out_sec: 10.0,
+            source_duration_secs: 10.0,
+            speed: 1.0,
+            volume: 1.0,
+            opacity: 1.0,
+            zoom_scale: 1.0,
+            zoom_end_scale: 1.0,
+            pan_x: 0.0,
+            pan_y: 0.0,
+            rotation: 0.0,
+            flip_h: false,
+            flip_v: false,
+            crop_top: 0.0,
+            crop_bottom: 0.0,
+            crop_left: 0.0,
+            crop_right: 0.0,
+            blur: 0.0,
+            blend_mode: "normal".into(),
+            fade_in_sec: 0.0,
+            fade_out_sec: 0.0,
+            muted: false,
+            locked: false,
+            disabled: false,
+            transition_in: "cut".into(),
+            transition_out: "cut".into(),
+            color_grade: "neutral".into(),
+            color_tuning: None,
+            keyframes: Vec::new(),
+            waveform_peaks: Vec::new(),
+            transcript_segments: vec![
+                crate::models::TranscriptSegment { start_secs: 0.0, end_secs: 3.0, text: "Hello world".into() },
+                crate::models::TranscriptSegment { start_secs: 3.0, end_secs: 5.0, text: "um awkward pause".into() },
+                crate::models::TranscriptSegment { start_secs: 5.0, end_secs: 10.0, text: "Main point here".into() },
+            ],
+            notes: String::new(),
+        });
+        db.upsert_video_edit_project(proj.clone()).unwrap();
+
+        let (kf_proj, count, _) = apply_timeline_operations(
+            &db,
+            None,
+            &proj.id,
+            &[
+                json!({ "op": "set_lumetri", "exposure": 0.35, "vignette": 30.0 }),
+                json!({ "op": "add_keyframe", "clip_id": "clip-tbe1", "property": "scale", "time_sec": 1.0, "value": 1.25 }),
+            ],
+        )
+        .unwrap();
+        assert_eq!(count, 2);
+        assert_eq!(kf_proj.timeline.clips[0].keyframes.len(), 1);
+        assert!((kf_proj.timeline.color_grade.exposure - 0.35).abs() < 0.01);
+
+        let cut = delete_transcript_range_ripple(&db, &proj.id, "clip-tbe1", 3.0, 5.0).unwrap();
+        assert_eq!(cut.project.timeline.clips.len(), 2);
+        assert!((cut.project.timeline.duration_secs - 8.0).abs() < 0.1);
         let _ = std::fs::remove_file(&tmp);
     }
 }

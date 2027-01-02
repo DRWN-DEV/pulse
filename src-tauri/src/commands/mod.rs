@@ -32,7 +32,8 @@ use crate::models::{
     UpsertScrapeRecipeInput, UpsertTrendSourceInput, UpsertWorkspacePresetInput, VideoAnalysisResult,
     VideoEditProject, VideoEngineStatus, VideoStyleSkill, VoiceConfig, VoiceEvalReport,
     VoiceInputDeviceInfo, VoiceMicTestResult, VoiceStatus, WorkflowRigConfig, WorkflowRigPreset,
-    WorkspacePreset, EditorAiPromptResult, EditorRenderResult,
+    WorkspacePreset, EditorAiPromptResult, EditorHardwareInfo, EditorMagicResult,
+    EditorRenderOptions, EditorRenderResult,
 };
 use crate::nlp::parse_quick_capture;
 use crate::noca::NocaManager;
@@ -3939,6 +3940,7 @@ pub async fn editor_ai_prompt_edit(
 ) -> Result<EditorAiPromptResult, String> {
     crate::editor::ai_edit_project_with_prompt(
         &state.db,
+        Some(&state.mcp),
         &state.llm,
         Some(&state.vault),
         Some(&app),
@@ -3955,16 +3957,142 @@ pub async fn editor_render_project(
     state: State<'_, AppState>,
     project_id: String,
     output_path: Option<String>,
+    options: Option<EditorRenderOptions>,
 ) -> Result<EditorRenderResult, String> {
     let db = state.db.clone();
     let vault = state.vault.clone();
     let pid = project_id.clone();
+    let app_c = app.clone();
+    let mut opts = options.unwrap_or_default();
+    if opts.output_path.is_none() {
+        opts.output_path = output_path;
+    }
     let res = tokio::task::spawn_blocking(move || {
-        crate::editor::render_project_to_mp4(&db, &vault, &pid, output_path.as_deref())
+        crate::editor::render_project_to_mp4_with_options(&db, &vault, Some(&app_c), &pid, opts)
     })
     .await
     .map_err(|e| format!("Render worker failed: {e}"))??;
     let _ = app.emit("pulse://editor-updated", json!({ "project_id": project_id, "rendered": true }));
+    Ok(res)
+}
+
+#[tauri::command]
+pub async fn editor_get_hardware_info(
+    state: State<'_, AppState>,
+) -> Result<EditorHardwareInfo, String> {
+    let db = state.db.clone();
+    let llm = state.llm.clone();
+    tokio::task::spawn_blocking(move || crate::editor::probe_video_hardware_capabilities(&db, &llm))
+        .await
+        .map_err(|e| format!("Hardware probe failed: {e}"))
+}
+
+#[tauri::command]
+pub async fn editor_remove_silences(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    project_id: String,
+    noise_db: Option<f64>,
+    min_silence_sec: Option<f64>,
+    pad_sec: Option<f64>,
+) -> Result<EditorMagicResult, String> {
+    let db = state.db.clone();
+    let pid = project_id.clone();
+    let res = tokio::task::spawn_blocking(move || {
+        crate::editor::auto_remove_silences_in_project(
+            &db,
+            &pid,
+            noise_db.unwrap_or(-32.0),
+            min_silence_sec.unwrap_or(0.45),
+            pad_sec.unwrap_or(0.08),
+        )
+    })
+    .await
+    .map_err(|e| format!("Silence remover worker failed: {e}"))??;
+    let _ = app.emit("pulse://editor-updated", json!({ "project_id": project_id }));
+    let _ = app.emit("pulse://external-data-mutated", json!({ "source": "editor_magic" }));
+    Ok(res)
+}
+
+#[tauri::command]
+pub async fn editor_detect_beats(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    project_id: String,
+    clip_id: Option<String>,
+) -> Result<EditorMagicResult, String> {
+    let db = state.db.clone();
+    let pid = project_id.clone();
+    let res = tokio::task::spawn_blocking(move || {
+        crate::editor::detect_audio_beats_in_project(&db, &pid, clip_id.as_deref())
+    })
+    .await
+    .map_err(|e| format!("Beat detector failed: {e}"))??;
+    let _ = app.emit("pulse://editor-updated", json!({ "project_id": project_id }));
+    Ok(res)
+}
+
+#[tauri::command]
+pub async fn editor_generate_proxy(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    project_id: String,
+    clip_id: String,
+) -> Result<EditorMagicResult, String> {
+    let db = state.db.clone();
+    let vault = state.vault.clone();
+    let pid = project_id.clone();
+    let res = tokio::task::spawn_blocking(move || {
+        crate::editor::generate_clip_proxy_ffmpeg(&db, &vault, &pid, &clip_id)
+    })
+    .await
+    .map_err(|e| format!("Proxy generator failed: {e}"))??;
+    let _ = app.emit("pulse://editor-updated", json!({ "project_id": project_id }));
+    Ok(res)
+}
+
+#[tauri::command]
+pub async fn editor_extract_waveform(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    project_id: String,
+    clip_id: String,
+) -> Result<VideoEditProject, String> {
+    let db = state.db.clone();
+    let pid = project_id.clone();
+    let saved = tokio::task::spawn_blocking(move || -> Result<VideoEditProject, String> {
+        let mut proj = db
+            .get_video_edit_project(&pid)?
+            .ok_or_else(|| format!("Project '{pid}' not found."))?;
+        if let Some(c) = proj.timeline.clips.iter_mut().find(|x| x.id == clip_id) {
+            c.waveform_peaks = crate::editor::extract_waveform_peaks_ffmpeg(&c.source_path, 140);
+        }
+        db.upsert_video_edit_project(proj)
+    })
+    .await
+    .map_err(|e| format!("Waveform extraction failed: {e}"))??;
+    let _ = app.emit("pulse://editor-updated", json!({ "project_id": project_id }));
+    Ok(saved)
+}
+
+#[tauri::command]
+pub fn editor_delete_transcript_range(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    project_id: String,
+    clip_id: String,
+    start_sec: f64,
+    end_sec: f64,
+) -> Result<EditorMagicResult, String> {
+    let res = crate::editor::delete_transcript_range_ripple(
+        &state.db,
+        &project_id,
+        &clip_id,
+        start_sec,
+        end_sec,
+    )?;
+    let _ = app.emit("pulse://editor-updated", json!({ "project_id": project_id }));
+    let _ = app.emit("pulse://external-data-mutated", json!({ "source": "editor_text_cut" }));
     Ok(res)
 }
 

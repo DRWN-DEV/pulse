@@ -188,7 +188,7 @@ const MANUAL_SECTIONS: ManualSection[] = [
         body: "Run 100% locally on your GPU (Ornith-1.5 9B, Qwen 3.5, or any HuggingFace GGUF) OR configure API keys in Settings → AI & Cloud APIs for Google Gemini, Anthropic Claude, OpenAI ChatGPT, OpenRouter, DeepSeek, Groq, or local Ollama. Switch providers directly from AI Studio's top bar.",
       },
       {
-        heading: "Full 83-Tool Workflow & Video Editor Authority",
+        heading: "Full 85-Tool Workflow & Premiere Pro Video Editor Authority",
         body: "Both Local AI and Cloud APIs see your live Spatial World Map (including which Storyboard/Social/Tab is currently active) and can create, edit, bulk-clear, run autonomous multi-source Trend Sweeps, absorb & evolve DARWIN Brain constellations, or automate anything across Tasks, Schedules, Storyboards, Captions, Notes, Goals, Multi-Account Socials, Pulse Browser, Focus Shield, Clipboard, Presets, and external MCP tools.",
       },
       {
@@ -235,7 +235,7 @@ const MANUAL_SECTIONS: ManualSection[] = [
       },
       {
         heading: "Connect External AI Agents to Pulse MCP",
-        body: "Pulse runs a built-in MCP server exposing all 83 native Pulse, Video Editor, Workflow Rig & Windows OS tools, 13 resources, and 5 prompts over Streamable HTTP (http://127.0.0.1:41937/mcp) or headless stdio (pulse.exe --mcp-stdio) for Antigravity, Claude Desktop, or Cursor. Press F1 anytime to open the full interactive Pulse Guide & DARWIN Prompt Playbook.",
+        body: "Pulse runs a built-in MCP server exposing all 85 native Pulse, Video Editor, Workflow Rig & Windows OS tools, 13 resources, and 5 prompts over Streamable HTTP (http://127.0.0.1:41937/mcp) or headless stdio (pulse.exe --mcp-stdio) for Antigravity, Claude Desktop, or Cursor. Press F1 anytime to open the full interactive Pulse Guide & DARWIN Prompt Playbook.",
         example: "http://127.0.0.1:41937/mcp",
         shortcut: "M",
       },
@@ -318,7 +318,7 @@ export const PulseManual: React.FC = () => {
             className="text-[10px] font-mono px-2 py-0.5 rounded-full shrink-0 flex items-center gap-1"
             style={{ backgroundColor: "var(--accent-soft)", color: "var(--accent-hover)" }}
           >
-            <Sparkles className="w-2.5 h-2.5" /> 83 AI/MCP Tools
+            <Sparkles className="w-2.5 h-2.5" /> 85 AI/MCP Tools
           </span>
         </div>
 

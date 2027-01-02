@@ -1936,6 +1936,46 @@ export interface WorkflowRigConfig {
 // AI VIDEO EDITING SPACE & REFERENCE STYLE SKILL STUDIO
 // ============================================================
 
+export interface EditorColorGrade {
+  preset: string;
+  exposure: number;
+  contrast: number;
+  highlights: number;
+  shadows: number;
+  whites: number;
+  blacks: number;
+  temperature: number;
+  tint: number;
+  saturation: number;
+  vibrance: number;
+  sharpness: number;
+  vignette: number;
+  grain: number;
+  lift_rgb: [number, number, number];
+  gamma_rgb: [number, number, number];
+  gain_rgb: [number, number, number];
+}
+
+export interface EditorKeyframe {
+  id: string;
+  time_sec: number;
+  property: "scale" | "pos_x" | "pos_y" | "rotation" | "opacity" | "volume" | "blur" | string;
+  value: number;
+  easing: "linear" | "ease_in" | "ease_out" | "ease_in_out" | "spring" | string;
+}
+
+export interface EditorTrackMeta {
+  id: string;
+  name: string;
+  kind: "video" | "motion" | "text" | "audio" | string;
+  muted: boolean;
+  solo: boolean;
+  locked: boolean;
+  visible: boolean;
+  volume: number;
+  height_px: number;
+}
+
 export interface EditorClip {
   id: string;
   label: string;
@@ -1943,6 +1983,8 @@ export interface EditorClip {
   asset_hash?: string | null;
   preview_url?: string | null;
   thumb_url?: string | null;
+  proxy_url?: string | null;
+  proxy_path?: string | null;
   track: number;
   start_sec: number;
   duration_sec: number;
@@ -1956,9 +1998,27 @@ export interface EditorClip {
   zoom_end_scale: number;
   pan_x: number;
   pan_y: number;
+  rotation?: number;
+  flip_h?: boolean;
+  flip_v?: boolean;
+  crop_top?: number;
+  crop_bottom?: number;
+  crop_left?: number;
+  crop_right?: number;
+  blur?: number;
+  blend_mode?: string;
+  fade_in_sec?: number;
+  fade_out_sec?: number;
+  muted?: boolean;
+  locked?: boolean;
+  disabled?: boolean;
   transition_in: string;
   transition_out: string;
   color_grade: string;
+  color_tuning?: EditorColorGrade | null;
+  keyframes?: EditorKeyframe[];
+  waveform_peaks?: number[];
+  transcript_segments?: TranscriptSegment[];
   notes: string;
 }
 
@@ -2033,8 +2093,15 @@ export interface EditorTimelineData {
   height: number;
   duration_secs: number;
   global_color_grade: string;
+  color_grade?: EditorColorGrade;
   applied_skill_id?: string | null;
   applied_skill_name?: string | null;
+  tracks?: EditorTrackMeta[];
+  in_point_sec?: number | null;
+  out_point_sec?: number | null;
+  snap_enabled?: boolean;
+  ripple_enabled?: boolean;
+  beat_timestamps?: number[];
   clips: EditorClip[];
   motion_graphics: EditorMotionGraphic[];
   text_elements: EditorTextElement[];
@@ -2149,12 +2216,44 @@ export interface EditorRenderResult {
   duration_secs: number;
   file_size_bytes: number;
   ffmpeg_command_summary: string;
+  encoder_used?: string;
   rendered_at: string;
 }
 
 export interface EditorAiPromptResult {
   project: VideoEditProject;
   summary: string;
+  assistant_reply?: string;
+  applied_notes?: string[];
   operations_applied: number;
   engine_used: string;
+}
+
+export interface EditorHardwareInfo {
+  ffmpeg_available: boolean;
+  ffprobe_available: boolean;
+  hw_encoder: string;
+  hw_encoder_label: string;
+  available_encoders: string[];
+  active_ai_engine: string;
+  active_ai_model: string;
+  local_llm_ready: boolean;
+  cloud_provider_ready?: string | null;
+}
+
+export interface EditorRenderOptions {
+  output_path?: string | null;
+  preset?: "youtube_1080p" | "youtube_4k" | "tiktok_9_16_60" | "fast_draft_720p" | "master_high" | string;
+  fps?: number;
+  use_hw_accel?: boolean;
+  normalize_lufs?: boolean;
+  in_sec?: number | null;
+  out_sec?: number | null;
+}
+
+export interface EditorMagicResult {
+  project: VideoEditProject;
+  action: string;
+  summary: string;
+  items_affected: number;
 }

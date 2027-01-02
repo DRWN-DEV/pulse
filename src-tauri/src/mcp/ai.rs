@@ -835,7 +835,7 @@ pub async fn run_ai_command_streaming(
             json!({
                 "request_id": request_id,
                 "phase": "prefilling_kv",
-                "detail": format!("Running {} ({}) with full 83-tool Pulse + NOCA authority...", effective_provider.to_uppercase(), model),
+                "detail": format!("Running {} ({}) with full 85-tool Pulse + NOCA authority...", effective_provider.to_uppercase(), model),
                 "round": 1,
                 "max_rounds": 10
             }),

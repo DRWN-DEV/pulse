@@ -69,6 +69,9 @@ import type {
   EdgeAnchor,
   EdgeStyle,
   EditorAiPromptResult,
+  EditorHardwareInfo,
+  EditorMagicResult,
+  EditorRenderOptions,
   EditorRenderResult,
   Subtask,
   SystemMetrics,
@@ -950,10 +953,55 @@ export const api = {
       prompt,
       allowCloud,
     }),
-  editorRenderProject: (projectId: string, outputPath?: string | null) =>
+  editorRenderProject: (
+    projectId: string,
+    outputPath?: string | null,
+    options?: EditorRenderOptions | null
+  ) =>
     invoke<EditorRenderResult>("editor_render_project", {
       projectId,
       outputPath: outputPath ?? null,
+      options: options ?? null,
+    }),
+  editorGetHardwareInfo: () => invoke<EditorHardwareInfo>("editor_get_hardware_info"),
+  editorRemoveSilences: (
+    projectId: string,
+    noiseDb = -32,
+    minSilenceSec = 0.45,
+    padSec = 0.08
+  ) =>
+    invoke<EditorMagicResult>("editor_remove_silences", {
+      projectId,
+      noiseDb,
+      minSilenceSec,
+      padSec,
+    }),
+  editorDetectBeats: (projectId: string, clipId?: string | null) =>
+    invoke<EditorMagicResult>("editor_detect_beats", {
+      projectId,
+      clipId: clipId ?? null,
+    }),
+  editorGenerateProxy: (projectId: string, clipId: string) =>
+    invoke<EditorMagicResult>("editor_generate_proxy", {
+      projectId,
+      clipId,
+    }),
+  editorExtractWaveform: (projectId: string, clipId: string) =>
+    invoke<VideoEditProject>("editor_extract_waveform", {
+      projectId,
+      clipId,
+    }),
+  editorDeleteTranscriptRange: (
+    projectId: string,
+    clipId: string,
+    startSec: number,
+    endSec: number
+  ) =>
+    invoke<EditorMagicResult>("editor_delete_transcript_range", {
+      projectId,
+      clipId,
+      startSec,
+      endSec,
     }),
   editorApplyAnalysisCaptions: (projectId: string, analysisId: string) =>
     invoke<VideoEditProject>("editor_apply_analysis_captions", {

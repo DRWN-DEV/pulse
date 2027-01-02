@@ -25,7 +25,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tower_http::cors::CorsLayer;
 use uuid::Uuid;
 
-pub const BUILT_IN_TOOL_COUNT: usize = 83;
+pub const BUILT_IN_TOOL_COUNT: usize = 85;
 
 #[derive(Clone)]
 struct HttpServerState {
@@ -1205,13 +1205,39 @@ pub fn builtin_tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "pulse_editor_render_video",
-            "description": "Render and export a Video Editing timeline project to a production `.mp4` file using bundled FFmpeg (applies trim, speed, aspect ratio, color grade, progress bar, and burned-in kinetic text).",
+            "description": "Render and export a Video Editing timeline project to a production `.mp4` file using hardware-accelerated bundled FFmpeg (NVENC/VideoToolbox/QSV/AMF auto-detected, Lumetri color grading, multi-clip concat, kinetic text, loudness normalization).",
             "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false },
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "project_id": { "type": "string", "description": "Target project ID (optional; defaults to latest project)" },
-                    "output_path": { "type": "string", "description": "Optional output .mp4 path (defaults to AppData/renders/)" }
+                    "output_path": { "type": "string", "description": "Optional output .mp4 path (defaults to AppData/renders/)" },
+                    "preset": { "type": "string", "description": "youtube_1080p | youtube_4k | tiktok_9_16_60 | fast_draft_720p | master_high" },
+                    "normalize_lufs": { "type": "boolean", "description": "Apply EBU R128 -14 LUFS loudness normalization" }
+                }
+            }
+        }),
+        json!({
+            "name": "pulse_editor_hardware_info",
+            "description": "Inspect detected FFmpeg hardware encoders (NVENC / VideoToolbox / QSV / AMF / CPU) and live Local/Cloud AI engine status for the Video Editor.",
+            "annotations": { "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true },
+            "inputSchema": { "type": "object", "properties": {} }
+        }),
+        json!({
+            "name": "pulse_editor_magic_action",
+            "description": "Run native FFmpeg Pro NLE Magic actions on a Video Editing project: `remove_silences` (auto jump-cut dead air), `detect_beats` (audio transient Beat-Sync markers), `generate_proxy` (fast 720p editing proxy), or `delete_transcript_range` (text-based ripple cut).",
+            "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false },
+            "inputSchema": {
+                "type": "object",
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "description": "remove_silences | detect_beats | generate_proxy | delete_transcript_range" },
+                    "project_id": { "type": "string" },
+                    "clip_id": { "type": "string" },
+                    "noise_db": { "type": "number" },
+                    "min_silence_sec": { "type": "number" },
+                    "start_sec": { "type": "number" },
+                    "end_sec": { "type": "number" }
                 }
             }
         }),
@@ -3713,6 +3739,48 @@ pub fn execute_builtin_tool(db: &Database, name: &str, args: &Value) -> Result<V
             "ok": false,
             "note": "Start the live Pulse desktop app (FFmpeg) to render timeline projects to MP4."
         })),
+        "pulse_editor_hardware_info" => {
+            let (enc, label, available) = crate::editor::detect_best_hw_encoder();
+            Ok(json!({ "hw_encoder": enc, "hw_encoder_label": label, "available_encoders": available }))
+        }
+        "pulse_editor_magic_action" => {
+            let action = args.get("action").and_then(|v| v.as_str()).unwrap_or("");
+            let pid = args
+                .get("project_id")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.trim().is_empty())
+                .map(str::to_string)
+                .or_else(|| db.list_video_edit_projects().ok().and_then(|l| l.into_iter().next().map(|p| p.id)))
+                .ok_or_else(|| "No video editing project exists yet.".to_string())?;
+            match action {
+                "remove_silences" => {
+                    let res = crate::editor::auto_remove_silences_in_project(
+                        db,
+                        &pid,
+                        args.get("noise_db").and_then(|v| v.as_f64()).unwrap_or(-32.0),
+                        args.get("min_silence_sec").and_then(|v| v.as_f64()).unwrap_or(0.45),
+                        0.08,
+                    )?;
+                    Ok(serde_json::to_value(res).unwrap_or(Value::Null))
+                }
+                "detect_beats" => {
+                    let res = crate::editor::detect_audio_beats_in_project(
+                        db,
+                        &pid,
+                        args.get("clip_id").and_then(|v| v.as_str()),
+                    )?;
+                    Ok(serde_json::to_value(res).unwrap_or(Value::Null))
+                }
+                "delete_transcript_range" => {
+                    let cid = args.get("clip_id").and_then(|v| v.as_str()).unwrap_or("");
+                    let s = args.get("start_sec").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                    let e = args.get("end_sec").and_then(|v| v.as_f64()).unwrap_or(s + 1.0);
+                    let res = crate::editor::delete_transcript_range_ripple(db, &pid, cid, s, e)?;
+                    Ok(serde_json::to_value(res).unwrap_or(Value::Null))
+                }
+                _ => Ok(json!({ "ok": false, "note": format!("Action '{action}' requires live Pulse runtime or valid action name.") })),
+            }
+        }
         other => Err(format!("Unknown Pulse MCP tool: {other}")),
     }
 }
@@ -5981,6 +6049,7 @@ pub async fn execute_live_cognitive_tool(
             let llm = auto_mgr.llm();
             let res = crate::editor::ai_edit_project_with_prompt(
                 db,
+                Some(mcp),
                 &llm,
                 Some(&vault),
                 app_opt.as_ref(),
@@ -6043,15 +6112,73 @@ pub async fn execute_live_cognitive_tool(
             let Some(pid) = pid else {
                 return Some(Err("No video editing project exists yet.".to_string()));
             };
-            let out_p = args.get("output_path").and_then(|v| v.as_str()).map(str::to_string);
+            let opts = crate::models::EditorRenderOptions {
+                output_path: args.get("output_path").and_then(|v| v.as_str()).map(str::to_string),
+                preset: args.get("preset").and_then(|v| v.as_str()).map(str::to_string),
+                fps: args.get("fps").and_then(|v| v.as_i64()).map(|v| v as i32),
+                use_hw_accel: args.get("use_hw_accel").and_then(|v| v.as_bool()),
+                normalize_lufs: args.get("normalize_lufs").and_then(|v| v.as_bool()),
+                in_sec: args.get("in_sec").and_then(|v| v.as_f64()),
+                out_sec: args.get("out_sec").and_then(|v| v.as_f64()),
+            };
+            let app_opt = mcp.app_handle().await;
             let db_c = db.clone();
             let vault_c = auto_mgr.vault();
             let res = tokio::task::spawn_blocking(move || {
-                crate::editor::render_project_to_mp4(&db_c, &vault_c, &pid, out_p.as_deref())
+                crate::editor::render_project_to_mp4_with_options(&db_c, &vault_c, app_opt.as_ref(), &pid, opts)
             })
             .await
             .unwrap_or_else(|e| Err(format!("Render task panicked: {e}")))
             .map(|r| serde_json::to_value(r).unwrap_or(Value::Null));
+            Some(res)
+        }
+        "pulse_editor_hardware_info" => {
+            let Some(auto_mgr) = mcp.automation_manager().await else {
+                return Some(execute_builtin_tool(db, "pulse_editor_hardware_info", args));
+            };
+            let db_c = db.clone();
+            let llm_c = auto_mgr.llm();
+            let res = tokio::task::spawn_blocking(move || {
+                crate::editor::probe_video_hardware_capabilities(&db_c, &llm_c)
+            })
+            .await
+            .map_err(|e| format!("HW probe failed: {e}"))
+            .map(|r| serde_json::to_value(r).unwrap_or(Value::Null));
+            Some(res)
+        }
+        "pulse_editor_magic_action" => {
+            let action = args.get("action").and_then(|v| v.as_str()).unwrap_or("");
+            if action == "generate_proxy" {
+                let Some(auto_mgr) = mcp.automation_manager().await else {
+                    return Some(Err("Live Pulse Vault unavailable.".to_string()));
+                };
+                let pid = args
+                    .get("project_id")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.trim().is_empty())
+                    .map(str::to_string)
+                    .or_else(|| db.list_video_edit_projects().ok().and_then(|l| l.into_iter().next().map(|p| p.id)));
+                let Some(pid) = pid else {
+                    return Some(Err("No video editing project exists yet.".to_string()));
+                };
+                let cid = args.get("clip_id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                let db_c = db.clone();
+                let vault_c = auto_mgr.vault();
+                let res = tokio::task::spawn_blocking(move || {
+                    crate::editor::generate_clip_proxy_ffmpeg(&db_c, &vault_c, &pid, &cid)
+                })
+                .await
+                .unwrap_or_else(|e| Err(format!("Proxy task panicked: {e}")))
+                .map(|r| serde_json::to_value(r).unwrap_or(Value::Null));
+                if res.is_ok() {
+                    mcp.emit_event("pulse://editor-updated", json!({ "source": "mcp_proxy" })).await;
+                }
+                return Some(res);
+            }
+            let res = execute_builtin_tool(db, "pulse_editor_magic_action", args);
+            if res.is_ok() {
+                mcp.emit_event("pulse://editor-updated", json!({ "source": "mcp_magic" })).await;
+            }
             Some(res)
         }
         _ => None,
@@ -7967,7 +8094,7 @@ mod bulk_task_tests {
             }
         );
 
-        // Verify all 83 tools (including Workflow Rig & AI Video Editor / Style Skills) are registered
+        // Verify all 85 tools (including Workflow Rig, Premiere NLE & HW Magic tools) are registered
         let defs = builtin_tool_definitions();
         assert_eq!(defs.len(), BUILT_IN_TOOL_COUNT);
         assert!(defs.iter().any(|d| d["name"] == "pulse_wake_or_open_tab"));
@@ -7975,6 +8102,8 @@ mod bulk_task_tests {
         assert!(defs.iter().any(|d| d["name"] == "pulse_editor_edit_timeline"));
         assert!(defs.iter().any(|d| d["name"] == "pulse_editor_extract_style_skill"));
         assert!(defs.iter().any(|d| d["name"] == "pulse_editor_render_video"));
+        assert!(defs.iter().any(|d| d["name"] == "pulse_editor_hardware_info"));
+        assert!(defs.iter().any(|d| d["name"] == "pulse_editor_magic_action"));
 
         // 6. Unknown destination returns clean error instead of jumping to a random tab!
         let bad = execute_builtin_tool(

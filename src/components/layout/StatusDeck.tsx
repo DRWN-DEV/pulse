@@ -98,30 +98,31 @@ export const StatusDeck: React.FC = () => {
       }}
       aria-label="Workspace presets, DARWIN conduit nexus, and system telemetry"
     >
-      {/* Left: Workspace Presets Strip */}
-      <div className="flex items-center gap-1.5 min-w-0 overflow-x-auto">
+      {/* Left: Compact Workflow Rig & Preset Selector (zero overflow on 1080p+) */}
+      <div className="flex items-center gap-1 min-w-0 max-w-[38%] overflow-x-auto no-scrollbar">
         <button
           type="button"
           onClick={() => setSection("rig")}
-          className="text-[10px] font-semibold uppercase tracking-wider flex items-center gap-1 shrink-0 mr-0.5 px-1.5 h-5 rounded-md hover:bg-cyan-500/15 cursor-pointer transition-colors"
+          className="text-[10px] font-semibold uppercase tracking-wider flex items-center gap-1 shrink-0 mr-0.5 px-2 h-5 rounded-md hover:bg-cyan-500/15 cursor-pointer transition-colors border"
           style={{
-            color: section === "rig" ? "#67E8F9" : "var(--text-muted)",
-            backgroundColor: section === "rig" ? "rgba(34,211,238,0.14)" : "transparent",
+            color: section === "rig" ? "#67E8F9" : "var(--text-secondary)",
+            backgroundColor: section === "rig" ? "rgba(34,211,238,0.16)" : "rgba(34,211,238,0.06)",
+            borderColor: section === "rig" ? "rgba(34,211,238,0.5)" : "rgba(34,211,238,0.18)",
           }}
-          title="Open Modular Workflow Rig Canvas (Dock, Lock, Detach Nodes & Presets)"
+          title="Open Modular Workflow Rig Canvas (Dock, Lock, Detach Nodes & 7 Presets)"
         >
           <Workflow className="w-2.5 h-2.5 text-cyan-400" />
           <span className="hidden sm:inline">Rig</span>
         </button>
 
-        {workflowPresets.slice(0, 5).map((p) => {
+        {workflowPresets.slice(0, 3).map((p) => {
           const isAct = workflowRig?.active_preset_id === p.id;
           return (
             <button
               key={p.id}
               type="button"
               onClick={() => void applyWorkflowPreset(p.id, true)}
-              className="relative flex items-center gap-1.5 px-2 h-5 rounded-md text-[10.5px] font-medium cursor-pointer transition-colors shrink-0 hover:text-[var(--text-primary)]"
+              className="relative flex items-center gap-1.5 px-2 h-5 rounded-md text-[10px] font-medium cursor-pointer transition-colors shrink-0 hover:text-[var(--text-primary)]"
               style={{
                 backgroundColor: isAct ? `${p.color}22` : "transparent",
                 color: isAct ? "var(--text-primary)" : "var(--text-muted)",
@@ -133,19 +134,19 @@ export const StatusDeck: React.FC = () => {
                 className="w-1.5 h-1.5 rounded-full shrink-0"
                 style={{ backgroundColor: p.color }}
               />
-              <span className="truncate max-w-[104px]">{p.name}</span>
+              <span className="truncate max-w-[92px]">{p.name}</span>
             </button>
           );
         })}
 
-        {workspacePresets.slice(0, 2).map((p) => {
+        {workspacePresets.slice(0, 1).map((p) => {
           const isAct = activePresetId === p.id;
           return (
             <button
               key={p.id}
               type="button"
               onClick={() => void applyPreset(p)}
-              className="relative flex items-center gap-1.5 px-2 h-5 rounded-md text-[10.5px] font-medium cursor-pointer transition-colors shrink-0 hover:text-[var(--text-primary)]"
+              className="hidden 2xl:flex relative items-center gap-1.5 px-2 h-5 rounded-md text-[10px] font-medium cursor-pointer transition-colors shrink-0 hover:text-[var(--text-primary)]"
               style={{
                 backgroundColor: isAct ? `${p.color}22` : "transparent",
                 color: isAct ? "var(--text-primary)" : "var(--text-muted)",
@@ -157,7 +158,7 @@ export const StatusDeck: React.FC = () => {
                 className="w-1.5 h-1.5 rounded-full shrink-0"
                 style={{ backgroundColor: p.color }}
               />
-              <span className="truncate max-w-[100px]">{p.name}</span>
+              <span className="truncate max-w-[84px]">{p.name}</span>
             </button>
           );
         })}

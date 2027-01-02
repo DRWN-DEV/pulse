@@ -586,6 +586,12 @@ pub fn run() {
             commands::editor_delete_style_skill,
             commands::editor_apply_style_skill,
             commands::editor_analyze_dropped_video,
+            commands::editor_get_hardware_info,
+            commands::editor_remove_silences,
+            commands::editor_detect_beats,
+            commands::editor_generate_proxy,
+            commands::editor_extract_waveform,
+            commands::editor_delete_transcript_range,
             // Floating Windows, Backups, Vault Secrets & System
             commands::toggle_quick_capture_bar,
             commands::hide_quick_capture_bar,
