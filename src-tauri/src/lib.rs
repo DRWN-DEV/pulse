@@ -421,6 +421,7 @@ pub fn run() {
             commands::stop_ai_stream,
             // Local GPU LLM Engine (8GB VRAM Optimized)
             commands::get_local_llm_status,
+            commands::benchmark_local_llm_runtime,
             commands::get_ai_pc_telemetry,
             commands::restart_local_llm_model,
             commands::list_local_llm_models,

@@ -522,8 +522,10 @@ export const api = {
     }),
   stopAiStream: () => invoke<void>("stop_ai_stream"),
 
-  // Local GPU LLM Engine (8GB VRAM Optimized)
+  // Local GPU LLM Engine (Universal Hardware-Adaptive 3-Layer Stack)
   getLocalLlmStatus: () => invoke<LocalLlmStatus>("get_local_llm_status"),
+  benchmarkLocalLlmRuntime: () =>
+    invoke<import("../types").LlmRuntimeBenchmark>("benchmark_local_llm_runtime"),
   getAiPcTelemetry: () => invoke<AiPcTelemetrySnapshot>("get_ai_pc_telemetry"),
   restartLocalLlmModel: () => invoke<LocalLlmStatus>("restart_local_llm_model"),
   listLocalLlmModels: () => invoke<LocalLlmModel[]>("list_local_llm_models"),

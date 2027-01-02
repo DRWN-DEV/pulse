@@ -12,9 +12,137 @@ use futures_util::StreamExt;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::time::Instant;
 use tauri::{AppHandle, Emitter};
+
+/// Persistent HTTP keep-alive client reused across all Local GPU `llama-server` calls (0 ms handshake overhead).
+static LOCAL_LLM_HTTP_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
+    reqwest::Client::builder()
+        .pool_max_idle_per_host(4)
+        .tcp_keepalive(std::time::Duration::from_secs(30))
+        .connect_timeout(std::time::Duration::from_secs(10))
+        .timeout(std::time::Duration::from_secs(300))
+        .build()
+        .expect("local llm http client")
+});
+
+/// Layer 2: 3-Tier Dynamic Reasoning Budget Router (`Off/Minimal` · `Low/Medium` · `High`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReasoningTier {
+    OffMinimal,
+    LowMedium,
+    High,
+}
+
+impl ReasoningTier {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ReasoningTier::OffMinimal => "off_minimal",
+            ReasoningTier::LowMedium => "low_medium",
+            ReasoningTier::High => "high",
+        }
+    }
+
+    pub fn token_budget(self, effective_max_tokens: u32) -> u32 {
+        match self {
+            ReasoningTier::OffMinimal => 0,
+            ReasoningTier::LowMedium => (effective_max_tokens / 4).clamp(160, 256),
+            ReasoningTier::High => (effective_max_tokens / 2).clamp(384, 640),
+        }
+    }
+}
+
+/// Deterministic zero-latency (<0.05 ms) 3-Tier Reasoning Classifier.
+/// Prevents burning 500–1024 thinking tokens on simple lookups, formatting, or UI triggers
+/// while giving genuinely hard debugging/planning/synthesis tasks deep reasoning headroom.
+pub fn classify_reasoning_tier(
+    prompt: &str,
+    fast_mode: bool,
+    is_casual: bool,
+    has_mutated: bool,
+    requires_mutation: bool,
+) -> ReasoningTier {
+    if fast_mode || is_casual || has_mutated {
+        return ReasoningTier::OffMinimal;
+    }
+    let low = prompt.trim().to_ascii_lowercase();
+    if low.is_empty() || low.len() <= 24 {
+        return ReasoningTier::OffMinimal;
+    }
+
+    // Tier 2 (High): hard debugging, root-cause diagnosis, multi-constraint architecture/planning, deep strategy
+    let high_cues = [
+        "debug",
+        "root cause",
+        "why is ",
+        "why does ",
+        "why did ",
+        "architect",
+        "architecture",
+        "trade-off",
+        "tradeoff",
+        "compare ",
+        "benchmark",
+        "strategy",
+        "roadmap",
+        "deep dive",
+        "step by step",
+        "step-by-step",
+        "optimize",
+        "refactor",
+        "migration",
+        "security",
+        "deadlock",
+        "race condition",
+        "memory leak",
+        "diagnose",
+        "investigate",
+        "design a system",
+        "plan out ",
+        "pros and cons",
+    ];
+    if low.len() >= 180 || high_cues.iter().any(|c| low.contains(c)) {
+        return ReasoningTier::High;
+    }
+
+    // Tier 0 (Off/Minimal): simple formatting, classification, query rewrites, UI/tool triggers, quick lookups
+    let minimal_cues = [
+        "format ",
+        "reformat ",
+        "rewrite ",
+        "fix grammar",
+        "fix spelling",
+        "classify ",
+        "categorize ",
+        "translate ",
+        "shorten ",
+        "bullet points",
+        "convert to json",
+        "convert to table",
+        "remind me",
+        "add a task",
+        "create a task",
+        "delete task",
+        "mark ",
+        "complete ",
+        "open ",
+        "switch to ",
+        "click ",
+        "scroll ",
+        "type ",
+        "what time",
+        "what date",
+        "who is ",
+        "define ",
+    ];
+    if (requires_mutation && low.len() < 95) || minimal_cues.iter().any(|c| low.starts_with(c) || low.contains(c)) {
+        return ReasoningTier::OffMinimal;
+    }
+
+    // Tier 1 (Low/Medium): standard RAG answers, routine coding, multi-step workflow execution, creative drafting
+    ReasoningTier::LowMedium
+}
 
 struct DispatchTool {
     exposed_name: String,
@@ -98,6 +226,11 @@ pub async fn run_ai_command(
         try_direct_os_or_click_command(db, mcp, &last_user_text, false, None).await
     {
         return Ok(os_reply);
+    }
+    if let Some((read_reply, _fp, _ms)) =
+        try_direct_structured_read_command(db, &last_user_text, false, None)
+    {
+        return Ok(read_reply);
     }
 
     let base_settings = db.get_app_settings(false)?;
@@ -201,23 +334,22 @@ pub async fn run_ai_command(
     .await
 }
 
-/// Single canonical, 100% KV-cache-invariant static system prompt for DARWIN Local GPU mode.
-/// Shared byte-for-byte by background boot pre-warming AND every local chat turn (casual or tool-driven)
-/// so Qwen3.5 / Ornith-1.5's Hybrid DeltaNet + Full-Attention KV prefix NEVER evicts across turns!
+/// Single canonical, 100% KV-cache-immutable static system prompt for DARWIN Local GPU mode.
+/// Contains ZERO mutable timestamps, dates, or random IDs — shared byte-for-byte by background boot
+/// pre-warming AND every local chat turn so Qwen3.5 / Ornith-1.5's Hybrid DeltaNet + Full-Attention
+/// KV prefix stays locked in VRAM across turns and even across midnight!
 pub fn darwin_static_local_system_prompt() -> String {
-    format!(
-        "You are DARWIN, Pulse's omniscient J.A.R.V.I.S.-class AI operating intelligence inside Pulse Command OS (today: {}). \
-         Live workspace snapshots (exact IDs, `[CURRENT/ACTIVE]` markers, Calendar Reference & semantic memories) attach cleanly to the active user turn.\n\
-         TOOLS: `inspect_pulse(scope,query)`, `execute_pulse_tool(domain,action,args_json)`, `drive_ui(command,payload)`, plus matched typed tools across all 73 native Pulse & Windows OS capabilities.\n\
-         RULES:\n\
-         - Talk naturally like a sharp, warm human collaborator. NEVER output emojis or emoji bursts — reply cleanly in plain prose.\n\
-         - ACT IMMEDIATELY with tool calls — NEVER narrate intentions without calling a tool, and NEVER claim you clicked/opened/completed an action if the tool returned `ok: false` or was not called! If a click fails, retry with an exact visible label from `visible_candidates` or tell the user honestly what IS visible.\n\
-         - Full-PC J.A.R.V.I.S. OS Mastery (0 MB VRAM): click/type/scroll ANYWHERE via `noca_act(action='click', label='...')` (auto-cascades active Pulse Browser WebView -> Social WebView -> Pulse App UI -> native Windows UI Automation across ALL desktop apps AND automatically wakes hibernated tabs!), wake/open any Browser or Social tab on demand via `pulse_wake_or_open_tab`, inspect any Windows app via `pulse_os_uia_control`, launch apps & snap/focus/close windows via `pulse_os_launch_app`, control volume/media/lock/screenshot/vitals via `pulse_os_system_control`, search/read/write/recycle files via `pulse_os_files`, run PowerShell/CLI scripts via `pulse_os_shell`, or glide physical mouse/keyboard via `noca_act(surface='screen', ...)`.\n\
-         - Live Web Browsing, Deep Research, News & Content Intelligence: call `pulse_deep_research` to visibly open DARWIN Deep Research & run a full cited dossier into DARWIN Brain, `pulse_browser_open` to open/search any site visibly, `pulse_noca_browse_and_gather` to visibly browse & gather breaking news/content hooks, `pulse_darwin_content_studio` to build a connected Storyboard + Caption Drafts, `pulse_darwin_discard` (supports `ids`, `domain`, `folder`, `tier`, or `delete_all`) to clean the Knowledge Vault, and `pulse_darwin_briefing` for an executive catch-up.\n\
-         - Bulk task edits: `pulse_bulk_tasks` in ONE call. Navigation & Social Spaces (including `darwin_research`, `darwin_vault`, `guide`): `pulse_switch_workspace` or `drive_ui('navigate', {{section}})`.\n\
-         - Dates/Times: copy exact `YYYY-MM-DD` from Calendar Reference; format times as 24h `HH:MM`. Keep JSON crisp (<140 chars).",
-        chrono::Local::now().format("%Y-%m-%d (%A)")
-    )
+    "You are DARWIN, Pulse's omniscient J.A.R.V.I.S.-class AI operating intelligence inside Pulse Command OS. \
+     Live date/clock, active UI markers, Calendar Reference & top locally reranked semantic memories attach cleanly to the dynamic tail of the active user turn.\n\
+     TOOLS: `inspect_pulse(scope,query)`, `execute_pulse_tool(domain,action,args_json)`, `drive_ui(command,payload)`, plus matched typed tools across all 73 native Pulse & Windows OS capabilities.\n\
+     RULES:\n\
+     - Talk naturally like a sharp, warm human collaborator. NEVER output emojis or emoji bursts — reply cleanly in plain prose.\n\
+     - ACT IMMEDIATELY with tool calls — NEVER narrate intentions without calling a tool, and NEVER claim you clicked/opened/completed an action if the tool returned `ok: false` or was not called! If a click fails, retry with an exact visible label from `visible_candidates` or tell the user honestly what IS visible.\n\
+     - Full-PC J.A.R.V.I.S. OS Mastery (0 MB VRAM): click/type/scroll ANYWHERE via `noca_act(action='click', label='...')` (auto-cascades active Pulse Browser WebView -> Social WebView -> Pulse App UI -> native Windows UI Automation across ALL desktop apps AND automatically wakes hibernated tabs!), wake/open any Browser or Social tab on demand via `pulse_wake_or_open_tab`, inspect any Windows app via `pulse_os_uia_control`, launch apps & snap/focus/close windows via `pulse_os_launch_app`, control volume/media/lock/screenshot/vitals via `pulse_os_system_control`, search/read/write/recycle files via `pulse_os_files`, run PowerShell/CLI scripts via `pulse_os_shell`, or glide physical mouse/keyboard via `noca_act(surface='screen', ...)`.\n\
+     - Live Web Browsing, Deep Research, News & Content Intelligence: call `pulse_deep_research` to visibly open DARWIN Deep Research & run a full cited dossier into DARWIN Brain, `pulse_browser_open` to open/search any site visibly, `pulse_noca_browse_and_gather` to visibly browse & gather breaking news/content hooks, `pulse_darwin_content_studio` to build a connected Storyboard + Caption Drafts, `pulse_darwin_discard` (supports `ids`, `domain`, `folder`, `tier`, or `delete_all`) to clean the Knowledge Vault, and `pulse_darwin_briefing` for an executive catch-up.\n\
+     - Bulk task edits: `pulse_bulk_tasks` in ONE call. Navigation & Social Spaces (including `darwin_research`, `darwin_vault`, `guide`): `pulse_switch_workspace` or `drive_ui('navigate', {section})`.\n\
+     - Dates/Times: copy exact `YYYY-MM-DD` from Calendar Reference; format times as 24h `HH:MM`. Keep JSON crisp (<140 chars)."
+        .to_string()
 }
 
 /// Build the exact 3 compressed Core Meta-Tools in fixed deterministic order (`inspect_pulse`, `execute_pulse_tool`, `drive_ui`).
@@ -456,10 +588,109 @@ pub async fn run_ai_command_streaming(
             json!({
                 "request_id": request_id,
                 "message": os_reply,
-                "stats": { "ttft_ms": 4, "tok_per_sec": 0.0, "tokens": 0 }
+                "stats": { "ttft_ms": 4, "tok_per_sec": 0.0, "tokens": 0, "fast_path": "os_or_click" }
             }),
         );
         return Ok(os_reply);
+    }
+
+    // Layer 3 Deterministic Structured Read Fast-Path (<2 ms SQLite lookup — zero LLM tokens burned!)
+    if let Some((read_reply, fp_kind, fp_ms)) = try_direct_structured_read_command(
+        db,
+        &last_user_text,
+        voice_active,
+        voice_persona.as_deref(),
+    ) {
+        llm.record_layer_telemetry(
+            Some(fp_ms),
+            Some("off_minimal"),
+            Some(0),
+            Some(false),
+            Some(Some(fp_kind.to_string())),
+        );
+        if let Some(ref traces) = read_reply.tool_calls {
+            for trace in traces {
+                let _ = app.emit(
+                    "pulse://llm-stream-tool",
+                    json!({ "request_id": request_id, "trace": trace }),
+                );
+            }
+        }
+        if voice_active {
+            if let Some(v) = voice {
+                if let Some(gid) = v.begin_reply_stream(&app, db) {
+                    v.finish_reply_stream(db, gid, Some(&read_reply.content));
+                }
+            }
+        }
+        let _ = app.emit(
+            "pulse://llm-stream-done",
+            json!({
+                "request_id": request_id,
+                "message": read_reply,
+                "stats": {
+                    "ttft_ms": fp_ms.round().max(1.0) as u64,
+                    "tok_per_sec": 0.0,
+                    "tokens": 0,
+                    "retrieval_ms": fp_ms,
+                    "reasoning_tier": "off_minimal",
+                    "cache_hit": false,
+                    "fast_path": fp_kind
+                }
+            }),
+        );
+        return Ok(read_reply);
+    }
+
+    // Layer 3 Exact & Semantic Query Cache (short-circuits repeated or near-identical read-only queries in <0.3 ms!)
+    let is_cacheable_read = !last_user_text.is_empty()
+        && !is_casual_chat_prompt(&last_user_text)
+        && !prompt_requires_mutation_tool(&last_user_text)
+        && req.messages.len() <= 4;
+    if is_cacheable_read {
+        if let Some(brain) = mcp.brain_manager().await {
+            if let Some((cached_text, hit_kind, hit_ms)) =
+                brain.lookup_query_cache(&last_user_text, voice_active)
+            {
+                llm.record_layer_telemetry(
+                    Some(hit_ms),
+                    Some("off_minimal"),
+                    Some(0),
+                    Some(true),
+                    Some(Some(hit_kind.to_string())),
+                );
+                let cached_msg = AiChatMessage {
+                    role: "assistant".to_string(),
+                    content: cached_text,
+                    tool_calls: None,
+                    timestamp: Utc::now().to_rfc3339(),
+                };
+                if voice_active {
+                    if let Some(v) = voice {
+                        if let Some(gid) = v.begin_reply_stream(&app, db) {
+                            v.finish_reply_stream(db, gid, Some(&cached_msg.content));
+                        }
+                    }
+                }
+                let _ = app.emit(
+                    "pulse://llm-stream-done",
+                    json!({
+                        "request_id": request_id,
+                        "message": cached_msg,
+                        "stats": {
+                            "ttft_ms": hit_ms.round().max(1.0) as u64,
+                            "tok_per_sec": 0.0,
+                            "tokens": 0,
+                            "retrieval_ms": hit_ms,
+                            "reasoning_tier": "off_minimal",
+                            "cache_hit": true,
+                            "fast_path": hit_kind
+                        }
+                    }),
+                );
+                return Ok(cached_msg);
+            }
+        }
     }
 
     let base_settings = db.get_app_settings(false)?;
@@ -491,21 +722,25 @@ pub async fn run_ai_command_streaming(
         if let Some((endpoint, local_model)) = local_active {
             let casual_chat = is_casual_chat_prompt(&last_user_text);
             let dispatch_tools = collect_dispatch_tools(mcp, req.enable_mcp_tools).await;
-            // Always keep the EXACT same KV-cache-invariant static system prefix (even on casual greetings!)
+            // Always keep the EXACT same 100%-immutable static system prefix (even on casual greetings!)
             // so `llama-server` slot 0 never evicts DARWIN's pre-warmed Hybrid DeltaNet + KV prefix!
             let static_system_prompt = darwin_static_local_system_prompt();
+            let mut retrieval_ms = 0.0f64;
             let dynamic_live_ctx = if casual_chat {
                 Some(build_casual_clock_context())
             } else if !llm_cfg.inject_live_tasks {
                 None
             } else {
                 let raw = if let Some(brain) = mcp.brain_manager().await {
-                    brain.assemble_prompt_context(&last_user_text, 2).await
+                    let (tight, ms, _chunks) = brain.assemble_tight_local_context(&last_user_text, 4);
+                    retrieval_ms = ms;
+                    tight
                 } else {
                     build_live_pulse_context(db)
                 };
                 Some(raw)
             };
+            llm.record_layer_telemetry(Some(retrieval_ms), None, None, Some(false), Some(None));
             let fast_mode = req.fast_mode.unwrap_or(llm_cfg.fast_mode);
             let tts_gen_id = if voice_active {
                 voice.and_then(|v| v.begin_reply_stream(&app, db))
@@ -530,8 +765,28 @@ pub async fn run_ai_command_streaming(
                 voice,
                 tts_gen_id,
                 voice_hint,
+                retrieval_ms,
             )
             .await?;
+            // Cache clean read-only responses (zero tool calls) for instant <0.3 ms repeat/semantic hits
+            if is_cacheable_read
+                && msg.tool_calls.as_ref().map(|t| t.is_empty()).unwrap_or(true)
+                && !msg.content.trim().is_empty()
+                && msg.content != "Generation stopped."
+            {
+                if let Some(brain) = mcp.brain_manager().await {
+                    brain.store_query_cache(&last_user_text, voice_active, &msg.content);
+                }
+            } else if msg
+                .tool_calls
+                .as_ref()
+                .map(|ts| ts.iter().any(|t| !t.is_error && is_mutating_pulse_tool(&t.tool_name, &t.arguments)))
+                .unwrap_or(false)
+            {
+                if let Some(brain) = mcp.brain_manager().await {
+                    brain.invalidate_query_cache();
+                }
+            }
             return Ok(msg);
         }
     }
@@ -723,9 +978,11 @@ async fn collect_dispatch_tools(mcp: &McpManager, enable_mcp_tools: bool) -> Vec
     dispatch_tools
 }
 
-/// Build KV-cache-friendly message list: keeps `messages[0]` (`system`) 100% static across turns
-/// and attaches compact live workspace context ONLY onto the active trailing user message so
-/// `llama-server`'s GPU KV prefix cache hits on multi-turn chats (cutting TTFT from ~20s -> <300ms).
+/// Build strict KV-cache-immutable message layout:
+/// 1. `messages[0]` (`system`): 100% static rules (ZERO timestamps, ZERO dynamic state)
+/// 2. Stable recent history (`<= 4` raw turns): strips ALL `<think>...</think>` blocks AND legacy `[Executed tools:` markers
+///    from prior assistant turns; NEVER mutates prior user turns; compacts older turns (`0..len-4`) into a tiny state snapshot!
+/// 3. Dynamic Tail ONLY on the trailing active user turn (`live_dynamic_context` + `voice_hint` + `[USER REQUEST]`).
 fn build_kv_cached_local_messages(
     static_system_prompt: &str,
     live_dynamic_context: Option<&str>,
@@ -734,44 +991,80 @@ fn build_kv_cached_local_messages(
     max_dynamic_chars: usize,
 ) -> Vec<Value> {
     let mut messages: Vec<Value> = vec![json!({ "role": "system", "content": static_system_prompt })];
-    let start_idx = history.len().saturating_sub(8);
-    let slice = &history[start_idx..];
+    let filtered: Vec<&AiChatMessage> = history
+        .iter()
+        .filter(|m| m.role == "user" || m.role == "assistant")
+        .collect();
+
+    // Compact turns older than the most recent 6 messages into a crisp rolling snapshot to prevent quadratic bloat
+    let recent_keep = 6usize;
+    let older_summary = if filtered.len() > recent_keep {
+        let older = &filtered[..filtered.len() - recent_keep];
+        let lines: Vec<String> = older
+            .iter()
+            .rev()
+            .take(4)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .map(|m| {
+                let clean = if m.role == "assistant" {
+                    let s = strip_think_blocks_completely(&m.content);
+                    let cut = s.find("[Executed tools:").map(|i| &s[..i]).unwrap_or(&s);
+                    cut.trim().to_string()
+                } else {
+                    m.content.trim().to_string()
+                };
+                let snippet: String = clean.chars().take(110).collect();
+                format!("- {}: {}", if m.role == "user" { "U" } else { "A" }, snippet)
+            })
+            .collect();
+        if lines.is_empty() {
+            None
+        } else {
+            Some(format!("[EARLIER CONVERSATION SNAPSHOT]\n{}\n\n", lines.join("\n")))
+        }
+    } else {
+        None
+    };
+
+    let start_idx = filtered.len().saturating_sub(recent_keep);
+    let slice = &filtered[start_idx..];
     let last_user_pos = slice.iter().rposition(|m| m.role == "user");
 
     for (idx, m) in slice.iter().enumerate() {
-        if m.role == "user" || m.role == "assistant" {
-            let mut content = m.content.clone();
-            if m.role == "assistant" {
-                // CRITICAL: NEVER inject `[Executed tools: ...]` into assistant messages!
-                // Quantized / speculative-decoded models (Ornith-1.5 / Qwen3.5 + DFlash) imitate
-                // assistant-role metadata tags and enter endless fake multi-turn continuation loops!
-                // Strip any legacy `[Executed tools:` markers and cap stale history turns cleanly.
-                if let Some(cut) = content.find("[Executed tools:") {
-                    content.truncate(cut);
-                }
-                content = content.trim().to_string();
-                if content.chars().count() > 420 {
-                    let short: String = content.chars().take(400).collect();
-                    content = format!("{}...", short.trim_end());
-                }
-            } else if Some(idx) == last_user_pos {
-                let mut prefix = String::new();
-                if let Some(dyn_ctx) = live_dynamic_context.filter(|s| !s.trim().is_empty()) {
-                    let trimmed: String = dyn_ctx.chars().take(max_dynamic_chars).collect();
-                    prefix.push_str(&format!(
-                        "[LIVE PULSE SNAPSHOT — use exact IDs/dates below]\n{trimmed}\n\n"
-                    ));
-                }
-                if let Some(vh) = voice_hint.filter(|s| !s.trim().is_empty()) {
-                    prefix.push_str(vh);
-                    prefix.push('\n');
-                }
-                if !prefix.is_empty() {
-                    content = format!("{prefix}[USER REQUEST]\n{content}");
-                }
+        let mut content = m.content.clone();
+        if m.role == "assistant" {
+            // Strip BOTH internal `<think>...</think>` reasoning blocks AND legacy `[Executed tools: ...]` markers!
+            content = strip_think_blocks_completely(&content);
+            if let Some(cut) = content.find("[Executed tools:") {
+                content.truncate(cut);
             }
-            messages.push(json!({ "role": m.role, "content": content }));
+            content = content.trim().to_string();
+            if content.chars().count() > 420 {
+                let short: String = content.chars().take(400).collect();
+                content = format!("{}...", short.trim_end());
+            }
+        } else if Some(idx) == last_user_pos {
+            let mut prefix = String::new();
+            if let Some(ref old) = older_summary {
+                prefix.push_str(old);
+            }
+            if let Some(dyn_ctx) = live_dynamic_context.filter(|s| !s.trim().is_empty()) {
+                let trimmed: String = dyn_ctx.chars().take(max_dynamic_chars).collect();
+                prefix.push_str(&format!(
+                    "[LIVE PULSE SNAPSHOT — use exact IDs/dates below]\n{trimmed}\n\n"
+                ));
+            }
+            if let Some(vh) = voice_hint.filter(|s| !s.trim().is_empty()) {
+                prefix.push_str(vh);
+                prefix.push('\n');
+            }
+            if !prefix.is_empty() {
+                content = format!("{prefix}[USER REQUEST]\n{content}");
+            }
         }
+        messages.push(json!({ "role": m.role, "content": content }));
     }
     messages
 }
@@ -795,12 +1088,9 @@ async fn run_local_compat_loop(
     voice: Option<&crate::voice::VoiceManager>,
     mut tts_gen_id: Option<u64>,
     voice_hint: Option<&str>,
+    retrieval_ms: f64,
 ) -> Result<AiChatMessage, String> {
-    let client = reqwest::Client::builder()
-        .connect_timeout(std::time::Duration::from_secs(10))
-        .timeout(std::time::Duration::from_secs(300))
-        .build()
-        .map_err(|e| e.to_string())?;
+    let client = LOCAL_LLM_HTTP_CLIENT.clone();
 
     let srv_ctx = llm.llama_runtime_meta().ctx_size;
     // Lean live snapshot budget cuts ~800+ redundant prefill tokens per turn while preserving exact entity IDs & Calendar Reference!
@@ -1466,8 +1756,17 @@ async fn run_local_compat_loop(
         }
     }
     let mut tool_specs = core_tools;
+    // Canonical deterministic sort + tight lazy tool cap (3 Core + up to 6 intent-matched domain tools = 9 max)
+    // maximizes KV prefix stability and cuts redundant tool-schema prefill tokens by ~50%!
+    let sort_by_name = |a: &Value, b: &Value| {
+        let an = a.pointer("/function/name").and_then(|v| v.as_str()).unwrap_or("");
+        let bn = b.pointer("/function/name").and_then(|v| v.as_str()).unwrap_or("");
+        an.cmp(bn)
+    };
+    priority_domain_tools.sort_by(sort_by_name);
+    domain_tools.sort_by(sort_by_name);
     let has_domain_tools = !priority_domain_tools.is_empty() || !domain_tools.is_empty();
-    let remaining_slots = 14usize.saturating_sub(tool_specs.len());
+    let remaining_slots = 9usize.saturating_sub(tool_specs.len());
     tool_specs.extend(
         priority_domain_tools
             .into_iter()
@@ -1521,6 +1820,7 @@ async fn run_local_compat_loop(
             max_tokens.min(max_ctx_output)
         };
         let mut last_prompt_tokens_est = 0usize;
+        let mut last_kv_cached_tokens = 0usize;
 
         for round in 0..MAX_ROUNDS {
             // Calibrated Qwen3.5 / Ornith-1.5 GPU-native sampling:
@@ -1589,13 +1889,55 @@ async fn run_local_compat_loop(
             last_prompt_tokens_est =
                 enforce_context_budget(&mut messages, shrink_budget.max(1800), active_tools_chars);
 
-            let round_num = (round + 1) as u8;
-            let prefill_detail = format!(
-                "Prefilling ~{} tokens on GPU (Round {}/{})...",
-                last_prompt_tokens_est, round_num, MAX_ROUNDS
+            // Layer 2: 3-Tier Dynamic Reasoning Budget Router (`Off/Minimal` · `Low/Medium` · `High`)
+            let reasoning_tier = if force_fast_finish {
+                ReasoningTier::OffMinimal
+            } else {
+                classify_reasoning_tier(
+                    &latest_user_only,
+                    fast_mode,
+                    is_casual_turn,
+                    has_mutated,
+                    requires_mutation,
+                )
+            };
+            let think_budget = reasoning_tier.token_budget(effective_max_tokens);
+            llm.record_layer_telemetry(
+                None,
+                Some(reasoning_tier.as_str()),
+                None,
+                None,
+                None,
             );
+
+            let round_num = (round + 1) as u8;
+            let (phase_name, prefill_detail) = if reasoning_tier == ReasoningTier::High {
+                (
+                    "deep_reasoning",
+                    format!(
+                        "Deep Reasoning (Tier 2 · {} tok budget) — prefilling ~{} tok (Round {}/{})...",
+                        think_budget, last_prompt_tokens_est, round_num, MAX_ROUNDS
+                    ),
+                )
+            } else if reasoning_tier == ReasoningTier::LowMedium {
+                (
+                    "prefilling_kv",
+                    format!(
+                        "Balanced Reasoning (Tier 1 · {} tok) — prefilling ~{} tok (Round {}/{})...",
+                        think_budget, last_prompt_tokens_est, round_num, MAX_ROUNDS
+                    ),
+                )
+            } else {
+                (
+                    "prefilling_kv",
+                    format!(
+                        "Instant Mode (Tier 0) — prefilling ~{} tok on GPU (Round {}/{})...",
+                        last_prompt_tokens_est, round_num, MAX_ROUNDS
+                    ),
+                )
+            };
             llm.set_inference_phase(
-                "prefilling_kv",
+                phase_name,
                 prefill_detail.clone(),
                 round_num,
                 None,
@@ -1606,8 +1948,11 @@ async fn run_local_compat_loop(
                     "pulse://llm-engine-phase",
                     json!({
                         "request_id": req_id_str,
-                        "phase": "prefilling_kv",
+                        "phase": phase_name,
                         "detail": prefill_detail,
+                        "reasoning_tier": reasoning_tier.as_str(),
+                        "reasoning_budget": think_budget,
+                        "retrieval_ms": retrieval_ms,
                         "round": round_num,
                         "max_rounds": MAX_ROUNDS,
                         "prompt_tokens": last_prompt_tokens_est,
@@ -1657,13 +2002,11 @@ async fn run_local_compat_loop(
                     "\nAssistant:"
                 ],
             });
-            if fast_mode || force_fast_finish || is_casual_turn {
+            if think_budget == 0 {
                 body["chat_template_kwargs"] = json!({ "enable_thinking": false });
                 body["reasoning_budget"] = json!(0);
             } else {
-                // Always reserve at least 50% of max_tokens for the actual visible reply or tool call so Deep Think NEVER truncates before answering!
-                let think_cap = (effective_max_tokens / 2).clamp(384, 1024);
-                body["reasoning_budget"] = json!(think_cap);
+                body["reasoning_budget"] = json!(think_budget);
             }
             // KV-CACHE PRESERVATION: ALWAYS keep `body["tools"]` attached across rounds & casual turns.
             // Casual turns omit `tool_choice` so llama-server never injects "tool calling is disabled for this response";
@@ -1826,6 +2169,10 @@ async fn run_local_compat_loop(
 
                         if let Some(tps) = v.pointer("/timings/predicted_per_second").and_then(|x| x.as_f64()) {
                             reported_tps = (tps * 10.0).round() / 10.0;
+                        }
+                        if let Some(cn) = v.pointer("/timings/cache_n").and_then(|x| x.as_u64()) {
+                            last_kv_cached_tokens = cn as usize;
+                            llm.record_layer_telemetry(None, None, Some(last_kv_cached_tokens), None, None);
                         }
 
                         let Some(delta) = v.pointer("/choices/0/delta") else {
@@ -2332,6 +2679,10 @@ async fn run_local_compat_loop(
                             "tok_per_sec": final_tps,
                             "tokens": total_gen_tokens,
                             "prompt_tokens_est": last_prompt_tokens_est,
+                            "kv_cached_tokens": last_kv_cached_tokens,
+                            "retrieval_ms": retrieval_ms,
+                            "reasoning_tier": reasoning_tier.as_str(),
+                            "cache_hit": false,
                             "ctx_size": ctx_size
                         }
                     }),
@@ -3190,6 +3541,7 @@ async fn dispatch_provider_turn(
                 None,
                 None,
                 None,
+                0.0,
             )
             .await
         }
@@ -4371,7 +4723,408 @@ fn try_offline_command(db: &Database, prompt: &str) -> Option<AiChatMessage> {
     None
 }
 
-/// Deterministic parser for pure single-intent UI navigation commands (e.g. `"open telegram"`,
+/// Layer 3 Deterministic Structured Read Fast-Path (<2 ms SQLite lookup — zero GPU/LLM tokens!).
+/// Resolves clear, unambiguous read-only workspace queries directly in Rust while deferring
+/// ANY scheduling, creative, advice, mutation, or compound question to the LLM.
+pub fn try_direct_structured_read_command(
+    db: &Database,
+    prompt: &str,
+    voice_active: bool,
+    voice_persona: Option<&str>,
+) -> Option<(AiChatMessage, &'static str, f64)> {
+    let t0 = Instant::now();
+    let trimmed = prompt.trim();
+    if trimmed.is_empty() || trimmed.len() > 100 {
+        return None;
+    }
+
+    let mut s = trimmed
+        .trim_end_matches(['.', '!', '?'])
+        .trim()
+        .to_ascii_lowercase();
+    for filler in [
+        "hey darwin, ",
+        "hey darwin ",
+        "darwin, ",
+        "darwin ",
+        "please ",
+        "can you tell me ",
+        "could you tell me ",
+        "tell me ",
+        "can you show me ",
+        "can you list ",
+        "show me ",
+    ] {
+        if let Some(rest) = s.strip_prefix(filler) {
+            s = rest.trim().to_string();
+        }
+    }
+
+    // Never intercept mutations, scheduling, analysis, or multi-step compound prompts!
+    for block in [
+        " and ", " then ", "create", "add ", "make ", "build", "delete", "remove", "update",
+        "edit", "schedule", "plan ", "prioritize", "summarize", "explain", "why ", "how should",
+        "help me", "recommend", "write ", "draft ", "research",
+    ] {
+        if s.contains(block) {
+            return None;
+        }
+    }
+
+    let butler = voice_persona.unwrap_or("butler").eq_ignore_ascii_case("butler");
+    let today_str = Local::now().format("%Y-%m-%d").to_string();
+
+    // 1. Overdue tasks
+    if matches!(
+        s.as_str(),
+        "overdue"
+            | "overdue tasks"
+            | "my overdue tasks"
+            | "what are my overdue tasks"
+            | "what is overdue"
+            | "what's overdue"
+            | "do i have any overdue tasks"
+            | "how many overdue tasks do i have"
+            | "list my overdue tasks"
+            | "show overdue tasks"
+    ) {
+        let overdue: Vec<_> = db
+            .list_tasks()
+            .ok()?
+            .into_iter()
+            .filter(|t| {
+                t.status != "done"
+                    && t.status != "archived"
+                    && t.due_date.as_deref().map(|d| d < today_str.as_str()).unwrap_or(false)
+            })
+            .collect();
+        let content = if overdue.is_empty() {
+            if voice_active && butler {
+                "Not a single overdue task on your ledger, sir. Your schedule is completely clear.".to_string()
+            } else {
+                "Zero overdue tasks — your schedule is completely clear.".to_string()
+            }
+        } else if voice_active {
+            let names: Vec<String> = overdue.iter().take(4).map(|t| t.title.clone()).collect();
+            let lead = if butler {
+                format!("You have {} overdue task{} right now, sir: {}.", overdue.len(), if overdue.len() == 1 { "" } else { "s" }, names.join(", "))
+            } else {
+                format!("You have {} overdue task{}: {}.", overdue.len(), if overdue.len() == 1 { "" } else { "s" }, names.join(", "))
+            };
+            lead
+        } else {
+            let lines: Vec<String> = overdue
+                .iter()
+                .map(|t| format!("- **{}** (due `{}`)", t.title, t.due_date.as_deref().unwrap_or("?")))
+                .collect();
+            format!("### Overdue Tasks ({})\n\n{}", overdue.len(), lines.join("\n"))
+        };
+        let ms = (t0.elapsed().as_secs_f64() * 1000.0 * 100.0).round() / 100.0;
+        return Some((
+            AiChatMessage {
+                role: "assistant".to_string(),
+                content,
+                tool_calls: Some(vec![AiToolCallTrace {
+                    server_name: "Pulse Fast-Path".to_string(),
+                    tool_name: "pulse_list_tasks".to_string(),
+                    arguments: json!({ "filter": "overdue" }),
+                    result: json!({ "count": overdue.len(), "retrieval_ms": ms }),
+                    is_error: false,
+                }]),
+                timestamp: Utc::now().to_rfc3339(),
+            },
+            "structured_overdue",
+            ms,
+        ));
+    }
+
+    // 2. Today's / Open / Inbox / Week tasks
+    let task_scope: Option<&str> = match s.as_str() {
+        "tasks today" | "my tasks today" | "today's tasks" | "todays tasks"
+        | "what are my tasks today" | "what tasks do i have today" | "list my tasks today"
+        | "what's on my plate today" | "whats on my plate today" | "what is due today" => Some("today"),
+        "inbox tasks" | "my inbox" | "what is in my inbox" | "what's in my inbox" | "whats in my inbox"
+        | "list my inbox" | "list inbox tasks" => Some("inbox"),
+        "tasks this week" | "my tasks this week" | "what are my tasks this week"
+        | "what's on my schedule this week" | "list this week tasks" => Some("week"),
+        "my tasks" | "open tasks" | "my open tasks" | "all my tasks" | "list my tasks"
+        | "list open tasks" | "what are my tasks" | "what are my open tasks"
+        | "how many tasks do i have" | "how many open tasks do i have" => Some("open"),
+        _ => None,
+    };
+    if let Some(scope) = task_scope {
+        let all = db.list_tasks().ok()?;
+        let open: Vec<_> = all
+            .into_iter()
+            .filter(|t| t.status != "done" && t.status != "archived")
+            .collect();
+        let filtered: Vec<_> = match scope {
+            "today" => open
+                .iter()
+                .filter(|t| {
+                    t.horizon == "today"
+                        || t.due_date.as_deref() == Some(today_str.as_str())
+                        || t.scheduled_date.as_deref() == Some(today_str.as_str())
+                })
+                .collect(),
+            "inbox" => open.iter().filter(|t| t.horizon == "inbox").collect(),
+            "week" => open
+                .iter()
+                .filter(|t| t.horizon == "week" || t.horizon == "today")
+                .collect(),
+            _ => open.iter().collect(),
+        };
+        let label = match scope {
+            "today" => "Today's Tasks",
+            "inbox" => "Inbox Tasks",
+            "week" => "This Week's Tasks",
+            _ => "Open Tasks",
+        };
+        let content = if filtered.is_empty() {
+            if voice_active && butler {
+                format!("Your {} list is completely clear right now, sir.", label.to_ascii_lowercase())
+            } else {
+                format!("No items in **{label}** right now.")
+            }
+        } else if voice_active {
+            let names: Vec<String> = filtered.iter().take(4).map(|t| t.title.clone()).collect();
+            let extra = if filtered.len() > 4 {
+                format!(" plus {} more", filtered.len() - 4)
+            } else {
+                String::new()
+            };
+            if butler {
+                format!("You have {} item{} in {}, sir: {}{extra}.", filtered.len(), if filtered.len() == 1 { "" } else { "s" }, label, names.join(", "))
+            } else {
+                format!("You have {} item{} in {}: {}{extra}.", filtered.len(), if filtered.len() == 1 { "" } else { "s" }, label, names.join(", "))
+            }
+        } else {
+            let lines: Vec<String> = filtered
+                .iter()
+                .take(15)
+                .map(|t| {
+                    let due = t
+                        .due_date
+                        .as_deref()
+                        .map(|d| format!(" · due `{d}`"))
+                        .unwrap_or_default();
+                    format!("- [P{}] **{}** ({}){}", 4 - t.priority.clamp(1, 3), t.title, t.horizon, due)
+                })
+                .collect();
+            format!("### {label} ({})\n\n{}", filtered.len(), lines.join("\n"))
+        };
+        let ms = (t0.elapsed().as_secs_f64() * 1000.0 * 100.0).round() / 100.0;
+        return Some((
+            AiChatMessage {
+                role: "assistant".to_string(),
+                content,
+                tool_calls: Some(vec![AiToolCallTrace {
+                    server_name: "Pulse Fast-Path".to_string(),
+                    tool_name: "pulse_list_tasks".to_string(),
+                    arguments: json!({ "horizon": scope }),
+                    result: json!({ "count": filtered.len(), "retrieval_ms": ms }),
+                    is_error: false,
+                }]),
+                timestamp: Utc::now().to_rfc3339(),
+            },
+            "structured_tasks",
+            ms,
+        ));
+    }
+
+    // 3. Goals & OKRs
+    if matches!(
+        s.as_str(),
+        "my goals" | "what are my goals" | "list my goals" | "show my goals" | "goals progress" | "my okrs"
+    ) {
+        let goals = db.list_goals().ok()?;
+        let content = if goals.is_empty() {
+            "You haven't created any Goals yet.".to_string()
+        } else if voice_active {
+            let top: Vec<String> = goals
+                .iter()
+                .take(3)
+                .map(|g| format!("{} at {:.0} percent", g.title, g.progress_pct))
+                .collect();
+            if butler {
+                format!("You have {} active goal{}, sir: {}.", goals.len(), if goals.len() == 1 { "" } else { "s" }, top.join("; "))
+            } else {
+                format!("You have {} goal{}: {}.", goals.len(), if goals.len() == 1 { "" } else { "s" }, top.join("; "))
+            }
+        } else {
+            let lines: Vec<String> = goals
+                .iter()
+                .map(|g| format!("- **{}** — `{:.0}%` ({})", g.title, g.progress_pct, g.status))
+                .collect();
+            format!("### Goals & OKRs ({})\n\n{}", goals.len(), lines.join("\n"))
+        };
+        let ms = (t0.elapsed().as_secs_f64() * 1000.0 * 100.0).round() / 100.0;
+        return Some((
+            AiChatMessage {
+                role: "assistant".to_string(),
+                content,
+                tool_calls: Some(vec![AiToolCallTrace {
+                    server_name: "Pulse Fast-Path".to_string(),
+                    tool_name: "pulse_list_goals".to_string(),
+                    arguments: json!({}),
+                    result: json!({ "count": goals.len(), "retrieval_ms": ms }),
+                    is_error: false,
+                }]),
+                timestamp: Utc::now().to_rfc3339(),
+            },
+            "structured_goals",
+            ms,
+        ));
+    }
+
+    // 4. Storyboards
+    if matches!(
+        s.as_str(),
+        "my storyboards" | "list my storyboards" | "list storyboards" | "what storyboards do i have" | "show my storyboards"
+    ) {
+        let boards = db.list_storyboards().ok()?;
+        let content = if boards.is_empty() {
+            "No Storyboards created yet.".to_string()
+        } else if voice_active {
+            let names: Vec<String> = boards.iter().take(4).map(|b| b.name.clone()).collect();
+            format!("You currently have {} storyboard{}: {}.", boards.len(), if boards.len() == 1 { "" } else { "s" }, names.join(", "))
+        } else {
+            let lines: Vec<String> = boards
+                .iter()
+                .map(|b| format!("- **{}** (`{}`)", b.name, b.aspect_ratio))
+                .collect();
+            format!("### Storyboards ({})\n\n{}", boards.len(), lines.join("\n"))
+        };
+        let ms = (t0.elapsed().as_secs_f64() * 1000.0 * 100.0).round() / 100.0;
+        return Some((
+            AiChatMessage {
+                role: "assistant".to_string(),
+                content,
+                tool_calls: Some(vec![AiToolCallTrace {
+                    server_name: "Pulse Fast-Path".to_string(),
+                    tool_name: "pulse_list_storyboards".to_string(),
+                    arguments: json!({}),
+                    result: json!({ "count": boards.len(), "retrieval_ms": ms }),
+                    is_error: false,
+                }]),
+                timestamp: Utc::now().to_rfc3339(),
+            },
+            "structured_storyboards",
+            ms,
+        ));
+    }
+
+    // 5. Top Trends Radar clusters
+    if matches!(
+        s.as_str(),
+        "top trends" | "what are the top trends" | "what are the top trends right now"
+        | "what is trending" | "what's trending" | "whats trending" | "show top trends" | "list trends"
+    ) {
+        let clusters = db.list_trend_clusters(6).ok()?;
+        let content = if clusters.is_empty() {
+            "No trend clusters captured yet — run a Trends Radar sweep to populate live signals.".to_string()
+        } else if voice_active {
+            let top: Vec<String> = clusters
+                .iter()
+                .take(3)
+                .map(|c| format!("{} at momentum {:.0}", c.topic, c.momentum_score))
+                .collect();
+            if butler {
+                format!("Your top rising trends right now, sir: {}.", top.join("; "))
+            } else {
+                format!("Top rising trends right now: {}.", top.join("; "))
+            }
+        } else {
+            let lines: Vec<String> = clusters
+                .iter()
+                .map(|c| {
+                    let delta = if c.sparkline.len() <= 1 && c.velocity_delta_pct.round() as i64 == 0 {
+                        "NEW".to_string()
+                    } else if c.velocity_delta_pct >= 0.0 {
+                        format!("+{:.0}%", c.velocity_delta_pct)
+                    } else {
+                        format!("{:.0}%", c.velocity_delta_pct)
+                    };
+                    format!(
+                        "- **{}** — `{:.0}/100` ({}, {} · {} source{})",
+                        c.topic,
+                        c.momentum_score,
+                        delta,
+                        c.stage,
+                        c.convergence_count,
+                        if c.convergence_count == 1 { "" } else { "s" }
+                    )
+                })
+                .collect();
+            format!("### Top Trends Radar Breakouts ({})\n\n{}", clusters.len(), lines.join("\n"))
+        };
+        let ms = (t0.elapsed().as_secs_f64() * 1000.0 * 100.0).round() / 100.0;
+        return Some((
+            AiChatMessage {
+                role: "assistant".to_string(),
+                content,
+                tool_calls: Some(vec![AiToolCallTrace {
+                    server_name: "Pulse Fast-Path".to_string(),
+                    tool_name: "pulse_list_trends".to_string(),
+                    arguments: json!({ "limit": 6 }),
+                    result: json!({ "count": clusters.len(), "retrieval_ms": ms }),
+                    is_error: false,
+                }]),
+                timestamp: Utc::now().to_rfc3339(),
+            },
+            "structured_trends",
+            ms,
+        ));
+    }
+
+    // 6. Productivity stats
+    if matches!(
+        s.as_str(),
+        "my stats" | "productivity stats" | "show my stats" | "show my productivity stats"
+        | "how many tasks did i complete today" | "how much focus time today"
+    ) {
+        let a = db.get_analytics().ok()?;
+        let content = if voice_active {
+            format!(
+                "Today you completed {} task{} and logged {} minutes of focus, with {} overdue.",
+                a.completed_today,
+                if a.completed_today == 1 { "" } else { "s" },
+                a.focus_mins_today,
+                a.overdue_count
+            )
+        } else {
+            format!(
+                "### Live Productivity Telemetry\n\n- **Completed Today:** {}\n- **Completed This Week:** {}\n- **Overdue:** {}\n- **Focus Logged Today:** {} min ({:.1} hrs)\n- **Focus Logged This Week:** {} min ({:.1} hrs)",
+                a.completed_today,
+                a.completed_this_week,
+                a.overdue_count,
+                a.focus_mins_today,
+                a.focus_mins_today as f64 / 60.0,
+                a.focus_mins_week,
+                a.focus_mins_week as f64 / 60.0
+            )
+        };
+        let ms = (t0.elapsed().as_secs_f64() * 1000.0 * 100.0).round() / 100.0;
+        return Some((
+            AiChatMessage {
+                role: "assistant".to_string(),
+                content,
+                tool_calls: Some(vec![AiToolCallTrace {
+                    server_name: "Pulse Fast-Path".to_string(),
+                    tool_name: "pulse_get_analytics".to_string(),
+                    arguments: json!({}),
+                    result: json!({ "completed_today": a.completed_today, "retrieval_ms": ms }),
+                    is_error: false,
+                }]),
+                timestamp: Utc::now().to_rfc3339(),
+            },
+            "structured_stats",
+            ms,
+        ));
+    }
+
+    None
+}
 /// `"hey darwin, switch to tiktok #2"`, `"go to this week"`, `"open settings"`).
 /// Strictly returns `None` for compound commands, URLs, or data-query prompts so the full AI handles them!
 fn extract_direct_navigation_target(
@@ -8227,5 +8980,103 @@ mod tests {
         );
         // Pure tab navigation must NOT trigger a research execution on the word "tab"
         assert_eq!(extract_direct_deep_research_request("open deep research"), None);
+    }
+
+    #[test]
+    fn enforces_immutable_prefix_3tier_reasoning_history_pruning_and_structured_fast_paths() {
+        // 1. Immutable system prefix must contain ZERO mutable dates (e.g. YYYY-MM-DD)
+        let sys = darwin_static_local_system_prompt();
+        assert!(
+            !sys.contains("today: 20"),
+            "Static system prompt must not embed mutable calendar dates that bust KV prefix cache"
+        );
+
+        // 2. 3-Tier Dynamic Reasoning Classifier
+        assert_eq!(
+            classify_reasoning_tier("format this list into clean markdown bullets", false, false, false, false),
+            ReasoningTier::OffMinimal
+        );
+        assert_eq!(
+            classify_reasoning_tier("summarize my rust notes and draft a caption", false, false, false, false),
+            ReasoningTier::LowMedium
+        );
+        assert_eq!(
+            classify_reasoning_tier("debug this subtle race condition and compare trade-offs of WAL vs mmap architecture", false, false, false, false),
+            ReasoningTier::High
+        );
+        // Fast mode or post-mutation round always drops to Tier 0
+        assert_eq!(
+            classify_reasoning_tier("debug this subtle race condition", true, false, false, false),
+            ReasoningTier::OffMinimal
+        );
+        assert_eq!(
+            classify_reasoning_tier("debug this subtle race condition", false, false, true, false),
+            ReasoningTier::OffMinimal
+        );
+
+        // 3. History pruning strips `<think>` blocks AND compacts older turns into rolling snapshot
+        let mut long_hist = Vec::new();
+        for i in 0..5 {
+            long_hist.push(AiChatMessage {
+                role: "user".into(),
+                content: format!("Question {i}"),
+                tool_calls: None,
+                timestamp: String::new(),
+            });
+            long_hist.push(AiChatMessage {
+                role: "assistant".into(),
+                content: format!("<think>internal secret chain {i}</think>\nFinal reply {i}"),
+                tool_calls: None,
+                timestamp: String::new(),
+            });
+        }
+        long_hist.push(AiChatMessage {
+            role: "user".into(),
+            content: "Latest question".into(),
+            tool_calls: None,
+            timestamp: String::new(),
+        });
+        let msgs = build_kv_cached_local_messages("STATIC_SYS", Some("CLOCK=now"), None, &long_hist, 1200);
+        // Only system + 6 recent messages = 7 messages total (prevents quadratic context bloat!)
+        assert_eq!(msgs.len(), 7);
+        for m in &msgs {
+            let txt = m["content"].as_str().unwrap_or("");
+            assert!(!txt.contains("<think>"), "internal reasoning must be stripped from history: {txt}");
+        }
+        let trailing = msgs.last().unwrap()["content"].as_str().unwrap_or("");
+        assert!(trailing.contains("[EARLIER CONVERSATION SNAPSHOT]"));
+        assert!(trailing.contains("CLOCK=now"));
+
+        // 4. Deterministic Structured Read Fast-Path (<2 ms SQLite lookup, zero LLM tokens)
+        let tmp = std::env::temp_dir().join(format!("pulse-fastpath-{}.db", uuid::Uuid::new_v4()));
+        let db = Database::open(&tmp).expect("open db");
+        let _ = db.create_task(crate::models::CreateTaskInput {
+            title: "Ship 3-Layer AI Architecture".into(),
+            notes_md: None,
+            status: Some("todo".into()),
+            horizon: Some("today".into()),
+            priority: Some(1),
+            due_date: Some("2020-01-01".into()),
+            scheduled_date: None,
+            time_block_start: None,
+            time_block_end: None,
+            effort_mins: Some(30),
+            recurrence_rule: None,
+            goal_id: None,
+            social_account_id: None,
+            tag_names: None,
+        });
+        let (ov_msg, ov_kind, ov_ms) =
+            try_direct_structured_read_command(&db, "What are my overdue tasks?", false, None)
+                .expect("overdue fast-path must match");
+        assert_eq!(ov_kind, "structured_overdue");
+        assert!(ov_msg.content.contains("Ship 3-Layer AI Architecture"));
+        assert!(ov_ms < 50.0);
+        // Analytical / compound prompts MUST defer to LLM (never falsely intercepted!)
+        assert!(
+            try_direct_structured_read_command(&db, "What are my overdue tasks and prioritize them for me?", false, None)
+                .is_none()
+        );
+        let _ = std::fs::remove_file(&tmp);
     }
 }

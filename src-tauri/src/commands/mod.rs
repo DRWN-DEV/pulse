@@ -818,7 +818,26 @@ pub async fn get_ai_pc_telemetry(
         stalls_recovered: live_ai.stalls_recovered,
         tools_executed: live_ai.tools_executed,
         slot_processing,
+        kv_cached_tokens: live_ai.kv_cached_tokens,
+        retrieval_ms: live_ai.retrieval_ms,
+        reasoning_tier: live_ai.reasoning_tier,
+        cache_hit: live_ai.cache_hit,
+        fast_path: live_ai.fast_path,
+        spec_accelerator: llm.active_spec_accelerator(),
     })
+}
+
+#[tauri::command]
+pub async fn benchmark_local_llm_runtime(
+    state: State<'_, AppState>,
+) -> Result<crate::models::LlmRuntimeBenchmark, String> {
+    let t_ret = std::time::Instant::now();
+    let _ = state.brain.search_memory("priority tasks storyboard trends", None, 5);
+    let retrieval_ms = t_ret.elapsed().as_secs_f64() * 1000.0;
+    state
+        .llm
+        .benchmark_active_runtime(&state.db, retrieval_ms)
+        .await
 }
 
 #[tauri::command]

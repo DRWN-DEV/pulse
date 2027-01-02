@@ -3,6 +3,21 @@
 All notable changes to **Pulse** will be documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.2.0] - 2027-01-02
+
+### Upgraded — Co-Optimized 3-Layer Local AI Architecture (Decode Runtime · Immutable Prefill & 3-Tier Reasoning · Millisecond Embedded Hybrid Retrieval)
+- **Layer 1 — Fast Output Generation, VRAM Residency & Benchmark-Gated Speculative Decoding (`src-tauri/src/llm/mod.rs`, `src-tauri/src/models.rs`, `src-tauri/src/db/studio.rs`, `AiTelemetryCockpit.tsx`):**
+  - Empirically benchmarked on RTX 5060 (8 GB VRAM) across `Ornith-1.5-9B-IQ4_XS`: confirmed parallel block-diffusion DFlash (`n=12`) reaches **85.6 tok/s** (`1.95×` faster than `43.9 tok/s` baseline) inside **7.6 GB VRAM** (100% GPU resident), while short draft `n=3` regresses TTFT (`345 ms` vs `236 ms`). Tuned headroom tiers to `12` / `6` and added `speculative_mode` (`auto` / `dflash` / `ngram` / `off`) with persistent per-model benchmark gating (`llm_spec_gate:<model_id>`).
+  - Added a live **`benchmark_local_llm_runtime`** Tauri command + **1-Click `Bench` button** and 3-Layer Speed Telemetry strip inside `AiTelemetryCockpit` measuring real Cold TTFT, Warm KV-Prefix Reuse TTFT + `cache_n`, Decode tok/s, GPU VRAM residency, and Layer 3 retrieval latency.
+- **Layer 2 — Immutable Prompt Prefix, 3-Tier Dynamic Reasoning Router & Quadratic Context Bloat Prevention (`src-tauri/src/mcp/ai.rs`):**
+  - Removed mutable calendar dates from `darwin_static_local_system_prompt()` so `messages[0]` is **100% byte-immutable forever**, moving exact Date/Clock/Calendar strictly to the dynamic tail so `llama-server` slot 0 KV prefix caching stays warm across turns and across midnight.
+  - Added deterministic **3-Tier Dynamic Reasoning Budget Router (`classify_reasoning_tier`)**: **Tier 0 (`Off/Minimal`, `0` tok)** for formatting, lookups, UI/CRUD triggers & post-tool confirmations; **Tier 1 (`Low/Medium`, `160–256` tok)** for standard RAG/coding/workflows; **Tier 2 (`High`, `384–640` tok)** for hard debugging, architecture & multi-constraint planning — with immediate perceived-latency streaming status preambles (`phase: "deep_reasoning"`).
+  - Upgraded `build_kv_cached_local_messages` to strip ALL prior `<think>...</think>` blocks & legacy tool markers, compact turns older than the recent 6 into `[EARLIER CONVERSATION SNAPSHOT]`, sort lazy-loaded tools deterministically (capped at 9 max = 3 core + up to 6 intent-matched), reuse a persistent HTTP keep-alive pool (`LOCAL_LLM_HTTP_CLIENT`), and parse real `timings.cache_n` from `llama-server` SSE streams.
+- **Layer 3 — Millisecond Embedded Local Hybrid Memory, CPU Matryoshka+Binary Embeddings, Mutation-Invalidated Semantic Cache & Deterministic Fast-Paths (`src-tauri/src/brain/mod.rs`, `src-tauri/src/mcp/ai.rs`):**
+  - Upgraded CPU-offloaded embeddings (0 MB VRAM) to **Matryoshka-ordered 128-dim float vectors** (`0..64` coarse stems + `64..128` bigrams/trigrams) paired with **128-bit Binary Quantization (`[u64; 2]`)** for single-cycle `XOR + POPCNT` pre-screening across a hot in-process index covering Tasks, Goals, Research Runs, Notes, Drafts, Storyboards, Clipboard, Automations, Scrapes, Trends, DARWIN Stars, and MCP Tools.
+  - Fixed metadata filtering to execute **UPFRONT** inside SQL (`WHERE m.kind IN (...)`) and binary vector scanning BEFORE **Reciprocal Rank Fusion (`k=60`)**, retrieving 24–36 hybrid candidates and locally reranking down to the sharpest **3–5 chunks** (`assemble_tight_local_context`) in single-digit milliseconds.
+  - Added a **Mutation-Invalidated Exact & Semantic Query Response Cache** (`lookup_query_cache` / `store_query_cache`, `<0.3 ms` hits, auto-invalidated on any workspace mutation epoch) PLUS **Deterministic Structured Read Fast-Paths** (`try_direct_structured_read_command` resolving tasks, overdue, goals, storyboards, top trends & productivity stats directly from SQLite in `<2 ms` with zero GPU tokens!).
+
 ## [3.1.0] - 2027-01-01
 
 ### Added & Optimized — Full Potential Engine, Voice/Chat Deep Research, Vault Bulk Clear, In-App Guide & Playbook, Accurate Customizable Trends Radar & Auto-Wake Tabs

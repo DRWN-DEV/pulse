@@ -756,18 +756,24 @@ pub struct GpuHardwareInfo {
     pub recommended_backend: String, // "cuda13" | "cuda12" | "vulkan"
 }
 
+fn default_speculative_mode() -> String {
+    "auto".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LocalLlmConfig {
     pub backend: String,        // "cuda13" | "cuda12" | "vulkan"
     pub ctx_size: u32,          // 4096 | 8192 | 16384 | 32768
-    pub gpu_layers: i32,        // -1 = smart auto for 8GB VRAM, 0..99 explicit
+    pub gpu_layers: i32,        // -1 = smart auto for detected GPU VRAM, 0..99 explicit
     pub kv_cache_quant: String, // "q8_0" | "q4_0" | "f16"
     pub flash_attn: bool,
     pub threads: u32,
     pub temperature: f32,
     pub max_tokens: u32,
-    pub fast_mode: bool,        // true = direct instant output (no slow <think> block)
+    pub fast_mode: bool,        // true = Tier-0 direct instant output; false = Smart 3-Tier dynamic reasoning
     pub inject_live_tasks: bool,
+    #[serde(default = "default_speculative_mode")]
+    pub speculative_mode: String, // "auto" | "dflash" | "ngram" | "off"
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -782,6 +788,25 @@ pub struct UpdateLocalLlmConfigInput {
     pub max_tokens: Option<u32>,
     pub fast_mode: Option<bool>,
     pub inject_live_tasks: Option<bool>,
+    pub speculative_mode: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LlmRuntimeBenchmark {
+    pub model_id: String,
+    pub model_name: String,
+    pub backend: String,
+    pub spec_accelerator: Option<String>,
+    pub vram_used_mb: u64,
+    pub vram_free_mb: u64,
+    pub vram_total_mb: u64,
+    pub cold_ttft_ms: u64,
+    pub warm_kv_ttft_ms: u64,
+    pub kv_cached_tokens: usize,
+    pub decode_tok_per_sec: f64,
+    pub retrieval_ms: f64,
+    pub recommendation: String,
+    pub benchmarked_at: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -890,6 +915,18 @@ pub struct AiPcTelemetrySnapshot {
     pub stalls_recovered: u32,
     pub tools_executed: u32,
     pub slot_processing: Option<bool>,
+    #[serde(default)]
+    pub kv_cached_tokens: usize,
+    #[serde(default)]
+    pub retrieval_ms: f64,
+    #[serde(default)]
+    pub reasoning_tier: String,
+    #[serde(default)]
+    pub cache_hit: bool,
+    #[serde(default)]
+    pub fast_path: Option<String>,
+    #[serde(default)]
+    pub spec_accelerator: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

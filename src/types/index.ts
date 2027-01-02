@@ -535,6 +535,24 @@ export interface LocalLlmConfig {
   max_tokens: number;
   fast_mode: boolean;
   inject_live_tasks: boolean;
+  speculative_mode?: "auto" | "dflash" | "ngram" | "off" | string;
+}
+
+export interface LlmRuntimeBenchmark {
+  model_id: string;
+  model_name: string;
+  backend: string;
+  spec_accelerator: string | null;
+  vram_used_mb: number;
+  vram_free_mb: number;
+  vram_total_mb: number;
+  cold_ttft_ms: number;
+  warm_kv_ttft_ms: number;
+  kv_cached_tokens: number;
+  decode_tok_per_sec: number;
+  retrieval_ms: number;
+  recommendation: string;
+  benchmarked_at: string;
 }
 
 export interface LocalLlmModel {
@@ -628,6 +646,7 @@ export interface LlmEnginePhaseEvent {
     | "idle"
     | "assembling_context"
     | "prefilling_kv"
+    | "deep_reasoning"
     | "generating"
     | "running_tool"
     | "enforcing_action"
@@ -635,6 +654,9 @@ export interface LlmEnginePhaseEvent {
     | string;
   detail: string;
   active_tool?: string | null;
+  reasoning_tier?: "off_minimal" | "low_medium" | "high" | string;
+  reasoning_budget?: number;
+  retrieval_ms?: number;
   round: number;
   max_rounds: number;
   prompt_tokens?: number;
@@ -684,6 +706,12 @@ export interface AiPcTelemetrySnapshot {
   stalls_recovered: number;
   tools_executed: number;
   slot_processing: boolean | null;
+  kv_cached_tokens?: number;
+  retrieval_ms?: number;
+  reasoning_tier?: string;
+  cache_hit?: boolean;
+  fast_path?: string | null;
+  spec_accelerator?: string | null;
 }
 
 export interface LlmStreamDoneEvent {
@@ -694,6 +722,11 @@ export interface LlmStreamDoneEvent {
     tok_per_sec: number;
     tokens: number;
     prompt_tokens_est?: number;
+    kv_cached_tokens?: number;
+    retrieval_ms?: number;
+    reasoning_tier?: string;
+    cache_hit?: boolean;
+    fast_path?: string | null;
     ctx_size?: number;
   };
 }

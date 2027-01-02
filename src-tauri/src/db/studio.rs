@@ -1440,6 +1440,9 @@ impl Database {
             inject_live_tasks: get("llm_inject_live_tasks")
                 .map(|v| v != "false")
                 .unwrap_or(true),
+            speculative_mode: get("llm_speculative_mode")
+                .filter(|v| matches!(v.as_str(), "auto" | "dflash" | "ngram" | "off"))
+                .unwrap_or_else(|| "auto".to_string()),
         }
     }
 
@@ -1478,6 +1481,12 @@ impl Database {
         }
         if let Some(v) = input.inject_live_tasks {
             self.set_setting("llm_inject_live_tasks", if v { "true" } else { "false" })?;
+        }
+        if let Some(v) = input.speculative_mode {
+            let norm = v.trim().to_ascii_lowercase();
+            if matches!(norm.as_str(), "auto" | "dflash" | "ngram" | "off") {
+                self.set_setting("llm_speculative_mode", &norm)?;
+            }
         }
         Ok(self.get_local_llm_config(default_backend, default_threads))
     }

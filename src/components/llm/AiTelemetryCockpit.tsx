@@ -12,7 +12,11 @@ import {
 } from "lucide-react";
 import { springs } from "../../lib/motion";
 import { api } from "../../lib/tauri";
-import type { AiPcTelemetrySnapshot, LlmEnginePhaseEvent } from "../../types";
+import type {
+  AiPcTelemetrySnapshot,
+  LlmEnginePhaseEvent,
+  LlmRuntimeBenchmark,
+} from "../../types";
 
 interface AiTelemetryCockpitProps {
   streaming: boolean;
@@ -28,6 +32,7 @@ const PHASE_META: Record<string, { label: string; color: string; pulse: boolean 
   idle: { label: "Ready", color: "#34D399", pulse: false },
   assembling_context: { label: "Context", color: "#A5B4FC", pulse: true },
   prefilling_kv: { label: "Prefill", color: "#38BDF8", pulse: true },
+  deep_reasoning: { label: "Deep Think", color: "#C084FC", pulse: true },
   running_tool: { label: "Tool", color: "#FBBF24", pulse: true },
   enforcing_action: { label: "Verify", color: "#F472B6", pulse: true },
   generating: { label: "Streaming", color: "#22D3EE", pulse: true },
@@ -61,7 +66,23 @@ export const AiTelemetryCockpit: React.FC<AiTelemetryCockpitProps> = ({
   const [gpuHist, setGpuHist] = useState<number[]>(() => Array(20).fill(0));
   const [restarting, setRestarting] = useState(false);
   const [boosting, setBoosting] = useState(false);
+  const [benchmarking, setBenchmarking] = useState(false);
+  const [lastBench, setLastBench] = useState<LlmRuntimeBenchmark | null>(null);
+  const [benchErr, setBenchErr] = useState<string | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
+
+  const handleBenchmark = async () => {
+    setBenchmarking(true);
+    setBenchErr(null);
+    try {
+      const res = await api.benchmarkLocalLlmRuntime();
+      setLastBench(res);
+    } catch (e) {
+      setBenchErr(String(e));
+    } finally {
+      setBenchmarking(false);
+    }
+  };
 
   useEffect(() => {
     let alive = true;
@@ -355,6 +376,56 @@ export const AiTelemetryCockpit: React.FC<AiTelemetryCockpitProps> = ({
               </div>
             </div>
 
+            {/* 3-Layer Speed Telemetry Strip (Decode · Prefill/Reasoning · Local Retrieval) */}
+            <div className="grid grid-cols-3 gap-1.5 font-mono text-[9.5px]">
+              <div className="px-2 py-1 rounded-lg bg-white/[0.04] border border-white/10">
+                <div className="text-slate-500 text-[8.5px] uppercase">L1 Decode</div>
+                <div className="text-emerald-300 font-semibold truncate">
+                  {snap && snap.ttft_ms > 0 ? `TTFT ${snap.ttft_ms}ms` : snap?.spec_accelerator ?? "100% GPU"}
+                </div>
+              </div>
+              <div className="px-2 py-1 rounded-lg bg-white/[0.04] border border-white/10">
+                <div className="text-slate-500 text-[8.5px] uppercase">L2 Prefill/Think</div>
+                <div className="text-cyan-300 font-semibold truncate">
+                  {snap?.kv_cached_tokens
+                    ? `KV ${snap.kv_cached_tokens}t`
+                    : snap?.reasoning_tier === "high"
+                      ? "Tier 2 High"
+                      : snap?.reasoning_tier === "low_medium"
+                        ? "Tier 1 Med"
+                        : "Tier 0 Fast"}
+                </div>
+              </div>
+              <div className="px-2 py-1 rounded-lg bg-white/[0.04] border border-white/10">
+                <div className="text-slate-500 text-[8.5px] uppercase">L3 Memory</div>
+                <div className="text-violet-300 font-semibold truncate">
+                  {snap?.cache_hit
+                    ? `Cache ${snap.retrieval_ms?.toFixed(1) ?? "0.1"}ms`
+                    : snap?.fast_path
+                      ? `Direct ${snap.retrieval_ms?.toFixed(1) ?? "1.0"}ms`
+                      : `${(snap?.retrieval_ms ?? 0).toFixed(1)}ms RRF`}
+                </div>
+              </div>
+            </div>
+
+            {lastBench && (
+              <div className="p-2 rounded-xl border border-cyan-400/30 bg-cyan-950/30 font-mono text-[9.5px] space-y-1">
+                <div className="flex items-center justify-between text-cyan-200 font-semibold">
+                  <span>Live 3-Layer Benchmark</span>
+                  <span>{lastBench.decode_tok_per_sec.toFixed(1)} tok/s</span>
+                </div>
+                <div className="text-slate-300">
+                  Cold {lastBench.cold_ttft_ms}ms · Warm KV {lastBench.warm_kv_ttft_ms}ms ({lastBench.kv_cached_tokens}t cached) · L3 {lastBench.retrieval_ms.toFixed(2)}ms · VRAM {(lastBench.vram_used_mb / 1024).toFixed(1)}/{(lastBench.vram_total_mb / 1024).toFixed(1)}G
+                </div>
+                <div className="text-emerald-300/90 text-[9px]">{lastBench.recommendation}</div>
+              </div>
+            )}
+            {benchErr && (
+              <div className="text-[9.5px] font-mono text-rose-300 px-2 py-1 rounded-lg bg-rose-500/10 border border-rose-500/25">
+                {benchErr}
+              </div>
+            )}
+
             {/* Process Footprint + Hardware Controls */}
             <div className="pt-1.5 border-t flex items-center justify-between gap-2 text-[10px] font-mono text-slate-400" style={{ borderColor: "rgba(148,163,184,0.14)" }}>
               <span>
@@ -362,6 +433,18 @@ export const AiTelemetryCockpit: React.FC<AiTelemetryCockpitProps> = ({
                 {snap ? `${snap.sys_ram_used_gb.toFixed(1)}/${snap.sys_ram_total_gb.toFixed(0)}G` : "—"}
               </span>
               <div className="flex items-center gap-1.5 shrink-0">
+                {!isCloudProvider && snap?.engine_state === "ready" && (
+                  <button
+                    type="button"
+                    disabled={benchmarking || streaming}
+                    onClick={() => void handleBenchmark()}
+                    className="flex items-center gap-1 px-2 py-0.5 rounded-lg bg-cyan-500/15 text-cyan-300 hover:bg-cyan-500/25 cursor-pointer disabled:opacity-40"
+                    title="Measure live TTFT, KV prefix hit, tok/s, VRAM residency & local retrieval latency"
+                  >
+                    <Gauge className="w-3 h-3" />
+                    {benchmarking ? "Testing..." : "Bench"}
+                  </button>
+                )}
                 <button
                   type="button"
                   disabled={boosting || streaming}
